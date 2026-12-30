@@ -15,6 +15,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             }
             if s.has_panel() { side_panel(s, k, mut v) }
         }
+        scroll_bar(s, k, mut v)
         match s.over {
             .None => if !s.hints.shown.is_empty() { hint_list(s, k, mut v) } else {
                 latest_button(s, k, mut v)

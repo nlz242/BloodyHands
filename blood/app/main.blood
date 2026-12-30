@@ -186,6 +186,16 @@ priv fn follow(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, last: f32) 
         if most == last { s.follow = at >= most - 4.0 } else if !s.follow && most > last { s.fresh = true }
         if s.to_end { s.follow = true }
         s.to_end = false
+        if s.scroll_to is .Some(to) {
+            s.follow = to >= most - 4.0
+            let by = std.num.clamp(to, 0.0, most) - at
+            if by != 0.0 && !s.follow {
+                let _ = slot.session.scene.eph.scroll_by(id, by, most, slot.session.scene.now_ns)
+                slot.session.invalidate()
+                r.wake_now()
+            }
+        }
+        s.scroll_to = .None
         if s.follow { s.fresh = false }
         // The way back to the end comes or goes.
         if s.follow != was { slot.session.invalidate(); r.wake_now() }
@@ -195,7 +205,12 @@ priv fn follow(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, last: f32) 
             slot.session.invalidate()
             r.wake_now()
         }
-    }
+        if slot.session.scene.rect_of(id) is .Some(view) {
+            let seen = slot.session.scene.eph.scroll_at(id, slot.session.scene.now_ns).x
+            let bar = Track { x: view.x, y: view.y, w: view.w, h: view.h, at: seen, most }
+            if s.bar != bar { s.bar = bar; slot.session.invalidate(); r.wake_now() }
+        }
+    } else { s.bar = Track {}; s.scroll_to = .None }
     r.restore_slot(ix, move slot)
     most
 }

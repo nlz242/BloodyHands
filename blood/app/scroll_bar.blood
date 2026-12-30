@@ -1,0 +1,102 @@
+/// The conversation's scroll bar. The window has none of its own, so this one is drawn over the right edge as the
+/// browser draws FreeHand's: thin, with an arrow at each end.
+namespace bloodyhands
+
+/// Where the conversation is and how far it is scrolled, as the window last showed it.
+@derive(Copy, Eq)
+pub struct Track {
+    pub x: f32 = 0.0, pub y: f32 = 0.0, pub w: f32 = 0.0, pub h: f32 = 0.0,
+    pub at: f32 = 0.0, pub most: f32 = 0.0,
+}
+
+@derive(Copy)
+pub enum BarMsg {
+    Grab
+    /// How far the pointer is from where it took hold.
+    Drag(f32)
+    /// Scrolls by so many points.
+    By(f32)
+}
+
+pub const BAR_W: f32 = 11.0
+const THUMB_W: f32 = 6.0
+/// Beside the thumb, towards the window's edge.
+const BAR_GAP: f32 = 2.0
+const ARROW_H: f32 = 13.0
+/// A long conversation still leaves something to take hold of.
+const LEAST_THUMB: f32 = 24.0
+/// What a click on an arrow scrolls by, as in the browser.
+const ARROW_STEP: f32 = 40.0
+
+pub fn Track.is_needed(b: Track) -> bool { b.most >= 1.0 && b.h > ARROW_H * 2.0 + LEAST_THUMB }
+
+/// The room above the thumb, its height, and the room below it, between the arrows.
+pub fn Track.parts(b: Track) -> (f32, f32, f32) {
+    let room = b.h - ARROW_H * 2.0
+    let thumb = std.num.max(room * b.h / (b.h + b.most), LEAST_THUMB)
+    let above = (room - thumb) * std.num.clamp(b.at / b.most, 0.0, 1.0)
+    (above, thumb, room - thumb - above)
+}
+
+pub fn State.on_bar(mut s: State, m: BarMsg) {
+    let b = s.bar
+    if !b.is_needed() { return }
+    match m {
+        .Grab => s.bar_held = b.at,
+        .Drag(dy) => {
+            let (above, _, below) = b.parts()
+            if above + below > 0.0 { s.scroll_to = .Some(s.bar_held + dy * b.most / (above + below)) }
+        },
+        .By(dy) => s.scroll_to = .Some(b.at + dy),
+    }
+}
+
+pub fn scroll_bar(s: State, k: Look, mut v: ui.View<Msg>) {
+    let b = s.bar
+    if s.current.is_empty() || !b.is_needed() { return }
+    let (above, thumb, below) = b.parts()
+    let page = b.h * 0.875
+    v.row("scroll-bar", ui.Box { h: .Fill }) { mut v =>
+        v.spacer("left", .Fixed(b.x + b.w - BAR_W), .Fixed(1.0))
+        v.col("bar", ui.Box { w: .Fixed(BAR_W) }) { mut v =>
+            v.spacer("top", .Fixed(1.0), .Fixed(b.y))
+            pressed_part(mut v, "up", ARROW_H, .Some(true), k, 0.0 - ARROW_STEP)
+            pressed_part(mut v, "above", above, .None, k, 0.0 - page)
+            let over = v.style(ui.Style { pad: ui.Insets { left: BAR_W - THUMB_W - BAR_GAP, top: 0.0, right: BAR_GAP,
+                bottom: 0.0, specified: true } })
+            v.row("thumb", ui.Box { h: .Fixed(thumb), style: over }) { mut v =>
+                let ink = v.style(ui.Style { radius: THUMB_W / 2.0, bg: .Some(bar_ink(k, 0.55)), inherit_hover: true,
+                    hover_bg: .Some(bar_ink(k, 0.65)), pressed_bg: .Some(bar_ink(k, 0.65)) })
+                v.rect("ink", ui.Box { h: .Fixed(thumb), style: ink })
+            }
+            v.on_drag { e =>
+                match e.kind {
+                    .Start => .Some(.Bar(.Grab)),
+                    .Move => .Some(.Bar(.Drag(e.y - e.start_y))),
+                    .End | .Cancel => .None,
+                }
+            }
+            pressed_part(mut v, "below", below, .None, k, page)
+            pressed_part(mut v, "down", ARROW_H, .Some(false), k, ARROW_STEP)
+        }
+    }
+}
+
+priv fn bar_ink(k: Look, much: f32) -> ui.Color { ui.Color.over_srgb(k.p.bg, k.p.faint, much) }
+
+/// A part that scrolls by `step` when it is pressed, with an arrow in it or nothing. It takes a drag and not a click,
+/// which would put it among what the Tab key stops at.
+priv fn pressed_part(mut v: ui.View<Msg>, key: str, high: f32, up: Option<bool>, k: Look, step: f32) {
+    v.col(key, ui.Box { h: .Fixed(high) }) { mut v =>
+        if up is .Some(is_up) {
+            let ink = bar_ink(k, 0.55)
+            v.canvas_static("arrow", ui.Size.new(BAR_W, ARROW_H)) { mut c =>
+                let left = BAR_W - THUMB_W - BAR_GAP
+                let (tip, base): (f32, f32) = if is_up { (4.5, 9.0) } else { (8.5, 4.0) }
+                c.tri_solid(ui.canvas.Pt.new(left, base), ui.canvas.Pt.new(left + THUMB_W, base),
+                    ui.canvas.Pt.new(left + THUMB_W / 2.0, tip), ink, 0)
+            }
+        }
+    }
+    v.on_drag { e => if e.kind is .Start { .Some(.Bar(.By(step))) } else { .None } }
+}
