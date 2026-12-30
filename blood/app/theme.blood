@@ -61,7 +61,7 @@ pub struct Look {
     /// The shortcut whose new keys are being pressed, or "".
     pub recording: str,
     /// Text can be selected here, see select.blood.
-    pub selects: bool = false,
+    pub zone: Option<Zone> = .None,
 }
 
 /// A text of the interface in the person's language. Words of their own, such as a title or a path, do not go through

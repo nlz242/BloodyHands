@@ -20,9 +20,9 @@ priv fn chat_page(s: State, k: Look, mut v: ui.View<Msg>) {
         let none = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()) })
         v.row("middle", ui.Box { justify: .Center, style: none }) { mut v =>
             let b = ui.Box { max_w: COLUMN_W, gap: 16.0, pad: ui.Insets.xy(0.0, 24.0) }
-            v.col("column", b) { mut v => talk(s, Look { selects: true, ..k.clone() }, mut v) }
+            v.col("column", b) { mut v => talk(s, Look { zone: .Some(.Talk), ..k.clone() }, mut v) }
         }
-        selectable(s, mut v)
+        selectable(s, .Talk, mut v)
     }
     composer(s, k, mut v)
 }
@@ -257,15 +257,7 @@ priv fn step(s: State, c: Command, find: Sought, k: Look, mut v: ui.View<Msg>) {
             let ink = if c.failed { k.p.red } else if running { k.p.accent } else { k.p.edge }
             let dot = v.style(ui.Style { radius: 3.5, bg: .Some(ink) })
             v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot })
-            let clip = v.style(ui.Style { clip_children: true })
-            v.row("said", ui.Box { style: clip }) { mut v =>
-                let said = command_line(c)
-                if s.selected.part(v.scope_id()) is .Some((from, to)) {
-                    mark_letters(mut v, said, 0, from, to, ui.Font.sized(12.0, ui.FACE_MONO), 18.0,
-                        select_ink(k.p.bg, k), 0.0)
-                }
-                one_line(mut v, "text", said, k.code)
-            }
+            pick_line(mut v, "said", command_line(c), ui.Font.sized(12.0, ui.FACE_MONO), k.code, s, k)
             let took = if running { "" } else { " · ${agent.fixed(c.seconds, 1)}s" }
             let red = v.style(ui.Style { color: .Some(k.p.red), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
             v.text_box("state", k.say("${c.state}$took"), .Hug, .Hug, if c.failed { red } else { k.t12_faint })

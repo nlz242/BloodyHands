@@ -127,7 +127,7 @@ blood = [
     "app/icons.blood", "app/view.blood", "app/chat.blood", "app/conversation.blood", "app/review.blood",
     "app/ask.blood", "app/diff.blood", "app/connections.blood", "app/picks.blood", "app/manage.blood",
     "app/usage.blood", "app/keys.blood", "app/notify.blood", "app/links.blood", "app/pasted.blood",
-    "app/select.blood",
+    "app/select.blood", "app/panel_text.blood",
 ]
 commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 

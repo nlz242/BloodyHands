@@ -509,7 +509,7 @@ priv fn State.follow_up(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .Write { act, top } => {
             s.draft.top = top
-            if act is .All && s.selected.here { s.select_all(); return }
+            if act is .All && s.selected.here && s.select_all() { return }
             // The window has one selection, as a page in the browser has.
             if !(act is .Focus(_) | .Scroll(_) | .Release) { s.unselect() }
             match act {

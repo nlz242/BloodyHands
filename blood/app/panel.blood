@@ -94,9 +94,9 @@ pub fn side_panel(s: State, k: Look, mut v: ui.View<Msg>) {
         match s.panel {
             .Activity => activity_page(s, k, mut v),
             .Context => inside_page(s, k, mut v),
-            .Changes => review_page(s, k, mut v),
+            .Changes => review_page(s, wide, k, mut v),
             .Files => files_page(s, k, mut v),
-            .Git => git_page(s, k, mut v),
+            .Git => git_page(s, wide, k, mut v),
             .Preview => web_page(s, wide, k, mut v),
             .None => (),
         }
