@@ -34,16 +34,103 @@ test "clicking a conversation opens it" {
     assert s.todo.len() == 1 && s.todo[0] is .Load
 }
 
-test "Send asks for a turn with the message and the pasted text" {
+test "Send asks for a turn with the message, whose lines are kept" {
     let s = sample()
     s.draft.set("Fix this:")
-    s.keep_paste("Fix this:", "one\r\ntwo\r\n")
-    assert s.draft.value == "Fix this:" && s.pastes.len() == 1
+    s.draft.act(.Insert("\n\none\r\ntwo\r\n"))
     let w = scene(s)
     let box_id = main_id().child("write").child("composer").child("box")
     w.input_with(mut s, .Activate { id: box_id.child("line").child("send") }, draw, on)
     assert s.todo.len() == 1
     assert s.todo[0] is .Start { message, folder } && message == "Fix this:\n\none\ntwo" && folder == "/work"
+}
+
+priv fn even(text: str) -> Vec<f32> { [10.0f32 for _c in text.chars()] }
+
+test "a message wraps between words, and inside one that is too long" {
+    let text = "one two three\n\nabcdefghij é"
+    let l = wrap(text, even(text), 80.0)
+    let rows = [text[r.from..r.to].clone() for r in l.rows]
+    assert rows == ["one two ", "three", "", "abcdefgh", "ij é"]
+    // The caret before "three" stands at the start of its row, and every place finds itself.
+    assert l.stop(8).row == 1 && l.stop(8).x == 0.0
+    for s in l.stops { assert l.place(s.row, s.x) == s.at }
+    assert wrap("", [], 80.0).rows.len() == 1
+}
+
+priv fn press(mut w: Writer, key: ui.KeyIn, mods: ui.Mods) {
+    let l = wrap(w.text, even(w.text), 80.0)
+    if key_act(w, l, key, mods) is .Some(a) { w.act(a) }
+}
+
+test "the message box edits as a text box does" {
+    let w = Writer {}
+    for x in ["h", "é"] { w.act(.Insert(x.clone())) }
+    press(mut w, .Space, ui.Mods {})
+    w.act(.Insert("you"))
+    press(mut w, .Enter, ui.Mods { shift: true })
+    w.act(.Insert("ok"))
+    assert w.text == "hé you\nok"
+    press(mut w, .Up, ui.Mods {})
+    assert w.caret == 3
+    press(mut w, .Left, ui.Mods { shift: true })
+    assert w.selected() == "é"
+    press(mut w, .Backspace, ui.Mods {})
+    assert w.text == "h you\nok"
+    w.act(.Undo)
+    assert w.text == "hé you\nok"
+    w.act(.Redo)
+    assert w.text == "h you\nok"
+    press(mut w, .End, ui.Mods {})
+    assert w.caret == 5
+    press(mut w, .Enter, ui.Mods {})
+    assert w.text == "h you\nok"
+    w.act(.Word(3))
+    assert w.selected() == "you"
+    // Past the end of a line, the next one is left alone.
+    w.act(.Word(5))
+    assert w.selected() == "you"
+    w.act(.All)
+    w.act(.Insert("x"))
+    assert w.text == "x"
+    // A drag selects, and a pointer that only passes over does not.
+    w.act(.Drag(0))
+    assert w.selected().is_empty()
+    w.act(.Press { to: 1, extend: false })
+    w.act(.Drag(0))
+    assert w.selected() == "x"
+    w.act(.Release)
+    // An offset from before the text changed is refused.
+    w.act(.Erase { from: 0, to: 9 })
+    w.act(.Move { to: 40, extend: false })
+    assert w.text == "x" && w.caret == 1
+    // A dead key shows its accent until the letter comes.
+    w.act(.Compose("^"))
+    assert w.text == "x" && w.shown() == "x^"
+    w.act(.Insert("ê"))
+    assert w.text == "xê" && w.composing.is_empty()
+}
+
+test "typing is undone by the word, and a long message keeps the caret in view" {
+    let w = Writer {}
+    for x in ["a", "b", " ", "c", "d"] { w.act(.Insert(x.clone())) }
+    w.act(.Undo)
+    assert w.text == "ab "
+    w.act(.Undo)
+    assert w.text.is_empty()
+    assert first_row(w, 30, 29, 12) == 18 && first_row(w, 5, 4, 5) == 0
+    w.act(.Scroll(4))
+    assert first_row(w, 30, 29, 12) == 4
+}
+
+test "keys reach the message box in the window" {
+    let s = sample()
+    let w = scene(s)
+    w.input_with(mut s, .Focus { id: draft_id() }, draw, on)
+    assert s.draft.focused
+    w.input_with(mut s, .Commit { text: "a" }, draw, on)
+    w.input_with(mut s, .Key { key: .Space, mods: ui.Mods {} }, draw, on)
+    assert s.draft.text == "a "
 }
 
 test "nothing is sent without a message or while the conversation works" {

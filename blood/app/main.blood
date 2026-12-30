@@ -24,6 +24,7 @@ priv fn window() -> u8 needs { Files, std.sys.Stdio, ui.WindowHost } {
         { s, mut sh =>
             sh.window(ui.app.MAIN, "BloodyHands", 1280.0, 860.0)
             if !s.working.is_empty() || s.choosing || s.looking { sh.every("tick", std.time.millis(150), .Tick) }
+            if !s.greeted { sh.every("greet", std.time.millis(1), .Greet) }
             sh.every("minute", std.time.seconds(60), .Minute)
         },
         { _w, s, mut v => draw(s, mut v) },
@@ -55,18 +56,15 @@ priv fn window() -> u8 needs { Files, std.sys.Stdio, ui.WindowHost } {
     0
 }
 
-/// The text box joins the lines of a pasted text, but the window's clipboard still has them. Copying needs it too.
+/// Copies and pastes, which only the window can.
 priv fn use_clipboard(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } {
     for t in s.todo.clone() {
-        if t is .Copy(text) && r.find_slot(ui.app.MAIN) is .Some(ix) && r.take_slot(ix) is .Some(slot) {
-            let _ = slot.sh.clipboard_write(text)
-            r.restore_slot(ix, slot)
-            continue
-        }
-        if t is .Paste { before } && r.find_slot(ui.app.MAIN) is .Some(ix) && r.take_slot(ix) is .Some(slot) {
-            s.keep_paste(before, slot.session.scene.clipboard)
-            r.restore_slot(ix, slot)
-        }
+        if !(t is .Copy(_) | .Paste) { continue }
+        let .Some(ix) = r.find_slot(ui.app.MAIN) else { return }
+        let .Some(slot) = r.take_slot(ix) else { return }
+        if t is .Copy(text) { let _ = slot.sh.clipboard_write(text) }
+        if t is .Paste && slot.sh.clipboard_read() is .Some(text) { s.draft.act(.Insert(text)) }
+        r.restore_slot(ix, slot)
     }
 }
 

@@ -97,7 +97,7 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
             refresh(mut s)
         },
         // The clipboard belongs to the window, so main handles it.
-        .Paste { .. } | .Copy(_) => (),
+        .Paste | .Copy(_) => (),
     }
 }
 
@@ -128,7 +128,6 @@ priv fn Worker.start(mut w: Worker, mut s: State, message: str, folder: str) nee
     w.running.push(Running { id: s.current.clone(), pid, since_ms: w.clock.elapsed_ms() })
     s.working.push(s.current.clone())
     s.draft.set("")
-    s.pastes = []
     // Shown at once; the journal has it a moment later.
     s.entries.push(.User { text: message.clone() })
 }

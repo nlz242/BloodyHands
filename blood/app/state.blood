@@ -21,7 +21,10 @@ pub enum Msg {
     NewIn(str)
     Open(str)
     Settings(Section)
-    Draft(ui.FieldChange)
+    /// The window has opened: the person can write at once.
+    Greet
+    /// A key or the mouse in the message box, whose first row in view was `top`.
+    Write { act: Act, top: u64 }
     Folder(ui.FieldChange)
     Key(ui.FieldChange)
     Model(ui.FieldChange)
@@ -35,7 +38,6 @@ pub enum Msg {
     Save
     Toggle(str)
     Earlier
-    DropPaste(u64)
     Pick(u64)
     Search
     Models
@@ -75,8 +77,8 @@ pub enum Task {
     ToTrash(str)
     Restore(str)
     Delete(str)
-    /// The box lost the line breaks of a pasted text; the clipboard still has them.
-    Paste { before: str }
+    /// Puts the clipboard in the message box.
+    Paste
     Copy(str)
 }
 
@@ -106,8 +108,8 @@ pub struct State {
     /// The ids of the conversations that are working.
     pub working: Vec<str> = [],
     pub stopping: Vec<str> = [],
-    pub draft: ui.TextField = ui.TextField {},
-    pub pastes: Vec<str> = [],
+    pub draft: Writer = Writer {},
+    pub greeted: bool = false,
     /// Where a new conversation works, or "" for a workspace of its own.
     pub place: str = "",
     /// The box for a folder's path in the list of places.
@@ -144,7 +146,7 @@ pub struct State {
 }
 
 /// As in package.blood.
-pub const VERSION: str = "0.0.3"
+pub const VERSION: str = "0.0.4"
 
 /// How many entries a conversation shows until earlier ones are asked for.
 pub const PAGE: u64 = 60
@@ -211,16 +213,11 @@ pub const SECTIONS: [(str, Section); 11] = [
     ("Workspaces", .Workspaces), ("Trash", .Trash), ("About", .About),
 ]
 
-/// The message to send: the text in the box, then what was pasted with line breaks.
-pub fn State.message(s: State) -> str {
-    let parts: Vec<str> = []
-    if !s.draft.value.trim().is_empty() { parts.push(s.draft.value.trim()) }
-    for p in s.pastes { parts.push(p.clone()) }
-    std.text.join(parts, "\n\n")
-}
+/// The message to send.
+pub fn State.message(s: State) -> str { s.draft.text.trim() }
 
 pub fn main_id() -> ui.Id { ui.key("root").child("app").child("main") }
-pub fn draft_id() -> ui.Id { main_id().child("write").child("composer").child("box").child("draft") }
+pub fn draft_id() -> ui.Id { main_id().child("write").child("composer").child("box").child("around").child("draft") }
 pub fn query_id() -> ui.Id {
     let panel = ui.key("root").child("search").child("at").child("across").child("panel")
     panel.child("query-row").child("query")
@@ -253,10 +250,19 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.effort = effort_index(s.settings.effort)
             }
         },
-        .Draft(change) => {
-            let before = s.draft.value.clone()
-            let _ = s.draft.apply_change(change)
-            if change.operation is .Paste { s.todo.push(.Paste { before }) }
+        .Greet => {
+            s.greeted = true
+            cmds.focus(draft_id())
+        },
+        .Write { act, top } => {
+            s.draft.top = top
+            match act {
+                .Copy => s.todo.push(.Copy(s.draft.selected())),
+                .Cut => s.todo.push(.Copy(s.draft.selected())),
+                .Paste => s.todo.push(.Paste),
+                _ => (),
+            }
+            s.draft.act(act)
         },
         .Folder(change) => { let _ = s.folder.apply_change(change) },
         .Key(change) => { let _ = s.key.apply_change(change) },
@@ -302,7 +308,6 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.follow = false
             s.shown += PAGE
         },
-        .DropPaste(i) => if i < s.pastes.len() { let _ = try s.pastes.remove(i) },
         .Search => {
             if s.over is .Search { s.over = .None; return }
             s.over = .Search
@@ -425,13 +430,6 @@ pub fn State.offer(mut s: State, address: str, models: Vec<str>) -> bool {
     s.settings.model = best.clone()
     s.settings.found = best
     true
-}
-
-/// Puts the box back as it was before a paste, and keeps the pasted text whole beside it.
-pub fn State.keep_paste(mut s: State, before: str, pasted: str) {
-    if !pasted.trim().contains("\n") { return }
-    s.draft.set(before)
-    s.pastes.push(agent.unix_lines(pasted).trim_end())
 }
 
 pub fn State.reset_view(mut s: State) {
