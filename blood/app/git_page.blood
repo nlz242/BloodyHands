@@ -263,7 +263,9 @@ pub fn State.take_git(mut s: State, j: Job, move a: Answer) {
             } else { s.git.commit == j.commit }
             if !wanted { return }
             s.git.reading = false
-            s.git.parts = if a.patch is .Some(p) { read_patch(p.patch) } else { [] }
+            s.git.parts = if a.patch is .Some(p) {
+                if j.untracked { read_new(j.path, p.patch) } else { read_patch(p.patch) }
+            } else { [] }
             s.git.cut = if a.patch is .Some(p) { p.cut } else { false }
             if !a.problem.is_empty() { s.git.said = a.problem.clone(); s.git.failed = true }
         },

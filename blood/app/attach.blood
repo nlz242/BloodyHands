@@ -342,7 +342,7 @@ priv fn sent(s: State, text: str, pictures: Vec<str>, at: u64, k: Look, mut v: u
     if words == ONLY_PICTURES && !pictures.is_empty() { words = "" }
     let id = "message$at"
     let long = agent.char_count(words) > SENT_SHOWN && !s.opened.contains(id)
-    v.col("sent", ui.Box { gap: 6.0, align: .End }) { mut v =>
+    v.col("sent", ui.Box { w: .Hug, gap: 6.0, align: .End }) { mut v =>
         if !pictures.is_empty() {
             v.row("pictures", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
                 let room = 600.0 / pictures.len().to_f32() - 8.0

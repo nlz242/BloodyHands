@@ -225,7 +225,9 @@ priv fn new_file(file: str) -> str needs { std.sys.Fs } fails { Refused } {
         let to = std.sys.Fs.read_link(file) catch { std.sys.IoError { .. } => fail refused(unreadable) }
         return "+$to"
     }
-    require(info.kind is .File && info.len <= 1_000_000, "This file is too large to show as a diff.")?
+    if info.kind is .Dir { return "New folder. Stage it to see its files." }
+    if !(info.kind is .File) { return "Not a regular file." }
+    if info.len > 1_000_000 { return "This file is too large to show as a diff." }
     let body = std.sys.Fs.read_text(file) catch {
         std.Malformed { .. } => return "Binary file. Open the file preview instead.",
         std.sys.IoError { .. } => fail refused(unreadable),
