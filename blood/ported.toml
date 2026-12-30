@@ -122,3 +122,31 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 upstream = "src/freehand/workbench.py"
 blood = ["git/actions.blood", "git/status.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# The terminal. Blood's own libraries (pty, vt and ui.terminal) stand in for winpty.py and for most of terminal.js;
+# what is ours follows upstream's rules, limits, colours and keys.
+[[port]]
+upstream = "src/freehand/terminals.py"
+blood = ["terminal/terminals.blood", "terminal/shells.blood", "terminal/shell.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+[[port]]
+upstream = "src/freehand/winpty.py"
+blood = ["terminal/shells.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+[[port]]
+upstream = "src/freehand/web/terminal.js"
+blood = ["terminal/keys.blood", "terminal/terminals.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# The terminal drawer only. The side panel, Git and project scripts are not in it.
+[[port]]
+upstream = "src/freehand/web/panels.js"
+blood = ["terminal/drawer.blood", "terminal/terminals.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+[[port]]
+upstream = "src/freehand/web/panels.css"
+blood = ["terminal/drawer.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"

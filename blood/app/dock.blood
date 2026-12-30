@@ -1,0 +1,55 @@
+/// The terminals in the window: where their drawer goes, and what passes between them and the rest.
+namespace bloodyhands
+
+pub fn dock_id() -> ui.Id { main_id().child("dock").child("drawer") }
+
+/// How much of the window's height the drawer takes.
+pub fn State.dock_height(s: State, window: f32) -> f32 {
+    if s.terms.open { s.terms.shown_height(window) } else { 0.0 }
+}
+
+priv fn dock(s: State, mut v: ui.View<Msg>) {
+    if !s.terms.open { return }
+    let height = s.dock_height(v.height())
+    v.scope("dock", { move m: terminals.Msg => .Terminal(move m) }) { mut v =>
+        terminals.draw(s.terms, "drawer", height, mut v)
+    }
+}
+
+pub fn State.on_terminal(mut s: State, move m: terminals.Msg) {
+    let opens = m is .New || (m is .Toggle && !s.terms.open)
+    let dropped = m is .Drop
+    if opens && s.current.is_empty() {
+        // A terminal belongs to a conversation, so this makes one, without a word to the model.
+        // The drawer opens once it is there: the folder may have to be trusted first.
+        s.shell_waits = true
+        s.todo.push(.Begin)
+    } else { s.terms.update(move m) }
+    if dropped {
+        s.settings.drawer = s.terms.height.to_f64().to_u64()
+        s.todo.push(.SaveLook)
+    }
+}
+
+/// Lets the shells and the window catch up with each other, between two pictures of the window.
+priv fn serve_terminals(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut shells: terminals.Shells)
+    needs { Files, pty.PtySys, std.os.Libc, ui.WindowHost } {
+    let now = std.sys.Clock.now()
+    s.terms.belong(s.current, s.work_folder())
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return }
+    let .Some(slot) = r.take_slot(ix) else { return }
+    if s.terms.copied is .Some(text) { let _ = slot.sh.clipboard_write(text) }
+    s.terms.copied = .None
+    if s.terms.wants_paste && slot.sh.clipboard_read() is .Some(text) { s.terms.paste(text) }
+    s.terms.wants_paste = false
+    let changed = shells.run(mut s.terms, now)
+    if s.terms.open {
+        let room: Option<(f32, f32)> = .None
+        if slot.session.scene.rect_of(terminals.screen_id(dock_id())) is .Some(at) { room = .Some((at.w, at.h)) }
+        changed = s.terms.tick(now, .Some(terminals.measure(slot.sh)), room) || changed
+    }
+    r.restore_slot(ix, slot)
+    if changed { r.invalidate(ui.app.MAIN) }
+    if s.terms.focus.is_some() { let _ = r.send(mut s, ui.app.MAIN, .Settle, update) }
+    r.set_idle_wait_ms(shells.wait_ms(s.terms, now) ?? ui.app.DEFAULT_IDLE_WAIT_MS)
+}

@@ -520,3 +520,34 @@ test "a new conversation has the settings, the folder and its title" {
     assert context_block("/nowhere", "/", false).contains("cwd: /\n")
     }
 }
+
+test "Ctrl+J opens a terminal under the conversation, and hides it" {
+    let s = sample()
+    s.current = "b"
+    s.terms.belong("b", s.work_folder())
+    let w = scene(s)
+    let ctrl = ui.Mods { cmd: true }
+    w.input_with(mut s, .Key { key: .Char { ch: 'j' }, mods: ctrl }, draw, on)
+    assert s.terms.open && s.terms.tabs.len() == 1 && s.terms.tabs[0].cwd == "/two"
+    on(mut s, .Settle, ui.Cmds.new<Msg>())
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert w.rect_of(terminals.screen_id(dock_id())) is .Some(at) && at.w > 700.0 && at.h > 150.0
+    // Deleting the conversation would leave its shell alone.
+    on(mut s, .ToTrash("b"), ui.Cmds.new<Msg>())
+    assert s.notice.contains("terminals")
+    w.input_with(mut s, .Key { key: .Char { ch: 'j' }, mods: ctrl }, draw, on)
+    assert !s.terms.open && s.terms.tabs.len() == 1
+}
+
+test "a terminal on the page of a new conversation makes the conversation" {
+    let s = sample()
+    on(mut s, .Terminal(.Toggle), ui.Cmds.new<Msg>())
+    assert !s.terms.open && s.todo.len() == 1 && s.todo[0] is .Begin
+    // In a new folder the question of trust comes first, and what is being written stays in the box.
+    s.todo = []
+    s.over = .Trust
+    s.draft.set("Hello")
+    on(mut s, .Trust(true), ui.Cmds.new<Msg>())
+    assert s.todo.len() == 2 && s.todo[0] is .Trust { yes: true, .. } && s.todo[1] is .Begin
+}

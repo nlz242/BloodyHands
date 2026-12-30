@@ -1,0 +1,330 @@
+/// The terminals of all conversations: what each shows, and what the drawer's buttons and keys do. Nothing here touches
+/// a shell; that is left in `todo` for `Shells`.
+namespace terminals
+
+/// More would be hard to tell apart, and each is a program that runs.
+pub const MOST: u64 = 12
+/// The size of a terminal until the drawer has measured itself.
+pub const ROWS: u64 = 30
+pub const COLS: u64 = 100
+/// How much a terminal takes in one go.
+pub const INPUT_MAX: u64 = 65536
+
+pub struct Tab {
+    pub id: u64,
+    /// The conversation that it belongs to, and the folder that it started in.
+    pub owner: str,
+    pub cwd: str,
+    pub name: str,
+    pub pane: ui.terminal.PaneState,
+    /// The exit code, once its shell has ended.
+    pub ended: Option<i64> = .None,
+    /// The room it was last fitted to.
+    room_w: f32 = 0.0,
+    room_h: f32 = 0.0,
+    /// Parts of a line that the wheel turned.
+    turned: f32 = 0.0,
+}
+
+/// What a shell must be told.
+pub enum Order {
+    Start { id: u64, cwd: str, line: str }
+    Send { id: u64, bytes: std.bytes.Bytes }
+    Resize { id: u64, size: vt.GridSize, pixels: Option<vt.PixelSize> }
+    Close(u64)
+}
+
+pub enum Msg {
+    Toggle
+    Hide
+    New
+    Pick(u64)
+    Close(u64)
+    Interrupt
+    Clear
+    /// The drawer's top edge is held, with the drawer's height then, and dragged so far down.
+    Grab(f32)
+    Drag(f32)
+    Drop
+    Key { key: vt.Key, mods: vt.KeyMods, repeat: bool }
+    Wheel { lines: f32, x: f32, y: f32, mods: vt.KeyMods }
+    Copy
+    Paste
+    Input(ui.terminal.PaneInput)
+}
+
+pub struct Terminals {
+    pub open: bool = false,
+    pub height: f32 = 260.0,
+    pub tabs: Vec<Tab> = [],
+    /// The tab in view.
+    pub current: u64 = 0,
+    /// Why the last thing did not work.
+    pub problem: str = "",
+    pub todo: Vec<Order> = [],
+    /// What only the window can do: put text on the clipboard, read it, or move the keyboard to the screen (true) or
+    /// back to the message box (false).
+    pub copied: Option<str> = .None,
+    pub wants_paste: bool = false,
+    pub focus: Option<bool> = .None,
+    held: f32 = 260.0,
+    owner: str = "",
+    cwd: str = "",
+    made: u64 = 0,
+    metrics: ui.terminal.CellMetrics = ui.terminal.CellMetrics.default_mono(),
+    now: u64 = 0,
+}
+
+/// The drawer's colours, which are dark in the light theme too, as in upstream's panels.css and terminal.js.
+pub fn theme() -> ui.terminal.Theme {
+    ui.terminal.Theme {
+        fg: rgb(0xe4e4e7), bg: rgb(0x111113), cursor: rgb(0xe4e4e7), cursor_text: rgb(0x111113),
+        ansi: [
+            rgb(0x1e1e1e), rgb(0xcd3131), rgb(0x0dbc79), rgb(0xe5e510), rgb(0x2472c8), rgb(0xbc3fbc), rgb(0x11a8cd),
+            rgb(0xe5e5e5), rgb(0x666666), rgb(0xf14c4c), rgb(0x23d18b), rgb(0xf5f543), rgb(0x3b8eea), rgb(0xd670d6),
+            rgb(0x29b8db), rgb(0xffffff),
+        ],
+        ..ui.terminal.Theme.dark()
+    }
+}
+
+priv fn rgb(x: u32) -> vt.Rgb {
+    vt.Rgb { r: ((x >> 16) & 255).to_u8(), g: ((x >> 8) & 255).to_u8(), b: (x & 255).to_u8() }
+}
+
+/// The conversation in view and its folder. An empty id means a new one, which has no terminals yet.
+pub fn Terminals.belong(mut t: Terminals, owner: str, cwd: str) {
+    if t.owner == owner && t.cwd == cwd { return }
+    let moved = t.owner != owner
+    t.owner = owner.clone()
+    t.cwd = cwd.clone()
+    if !moved { return }
+    t.problem = ""
+    t.current = 0
+    for x in t.tabs { if x.owner == owner { t.current = x.id; break } }
+    if t.open && t.current == 0 && !owner.is_empty() { t.start("", "") }
+}
+
+pub fn Terminals.mine(t: Terminals) -> Vec<u64> { [x.id for x in t.tabs if x.owner == t.owner] }
+
+pub fn Terminals.at(t: Terminals, id: u64) -> Option<u64> {
+    for i in 0..t.tabs.len() { if t.tabs[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// How many terminals of a conversation still run, or of all of them for "".
+pub fn Terminals.running(t: Terminals, owner: str) -> u64 {
+    let n: u64 = 0
+    for x in t.tabs { if x.ended.is_none() && (owner.is_empty() || x.owner == owner) { n += 1 } }
+    n
+}
+
+pub fn Tab.label(x: Tab, i: u64) -> str { if x.name.is_empty() { "Terminal ${i + 1}" } else { x.name.clone() } }
+
+/// Opens a terminal in the conversation's folder. `line` is a command to type into it, for a project's script.
+pub fn Terminals.start(mut t: Terminals, line: str, name: str) {
+    t.open = true
+    t.focus = .Some(true)
+    if t.owner.is_empty() {
+        t.problem = "A terminal belongs to a conversation. Send a first message, or open one."
+        return
+    }
+    if t.tabs.len() >= MOST {
+        t.problem = "Close a terminal before opening another (maximum $MOST)."
+        return
+    }
+    t.problem = ""
+    t.made += 1
+    let pane = ui.terminal.PaneState.with_scrollback(ROWS, COLS, .Dark, 3000, ui.terminal.HostPlatform.current())
+    pane.set_custom_theme(theme(), .Dark)
+    pane.set_metrics(t.metrics, FONT)
+    t.tabs.push(Tab { id: t.made, owner: t.owner.clone(), cwd: t.cwd.clone(), name: name.clone(), pane })
+    t.current = t.made
+    t.todo.push(.Start { id: t.made, cwd: t.cwd.clone(), line: line.trim().clone() })
+}
+
+/// Forgets a conversation that was deleted, with its terminals.
+pub fn Terminals.forget(mut t: Terminals, owner: str) {
+    for id in [x.id for x in t.tabs if x.owner == owner] { t.close(id) }
+}
+
+priv fn Terminals.close(mut t: Terminals, id: u64) {
+    let .Some(i) = t.at(id) else { return }
+    let _ = t.tabs.try_remove(i)
+    t.todo.push(.Close(id))
+    if t.current != id { return }
+    let left = t.mine()
+    t.current = if left.is_empty() { 0 } else { left[0] }
+    if left.is_empty() { t.hide() } else { t.focus = .Some(true) }
+}
+
+priv fn Terminals.hide(mut t: Terminals) {
+    t.open = false
+    t.focus = .Some(false)
+}
+
+pub fn Terminals.update(mut t: Terminals, move msg: Msg) {
+    match move msg {
+        .Toggle => if t.open { t.hide() } else {
+            t.open = true
+            t.focus = .Some(true)
+            if t.current == 0 { t.start("", "") }
+        },
+        .Hide => t.hide(),
+        .New => t.start("", ""),
+        .Pick(id) => if t.at(id).is_some() {
+            t.current = id
+            t.problem = ""
+            t.focus = .Some(true)
+        },
+        .Close(id) => t.close(id),
+        .Interrupt => {
+            t.send_text("\x03")
+            t.focus = .Some(true)
+        },
+        .Clear => {
+            if t.at(t.current) is .Some(i) { t.take(i, std.bytes.of_str("\x1b[H\x1b[2J\x1b[3J")) }
+            t.send_text("\x0c")
+            t.focus = .Some(true)
+        },
+        .Grab(h) => t.held = h,
+        .Drag(dy) => t.height = if t.held - dy < 120.0 { 120.0 } else { t.held - dy },
+        .Drop => t.focus = .Some(true),
+        .Key { key, mods, repeat } => {
+            let action: vt.KeyAction = if repeat { .Repeat } else { .Press }
+            let text = if key == .Char(' ') && !mods.ctrl && !mods.alt { " " } else { "" }
+            t.input(.Key(vt.KeyEvent { key, mods, action, text }))
+        },
+        .Wheel { lines, x, y, mods } => t.wheel(lines, x, y, mods),
+        .Copy => {
+            t.input(.Copy)
+            // The next Ctrl+C is for the program again.
+            if t.at(t.current) is .Some(i) {
+                t.tabs[i].pane.selection = .None
+                // The pane copies the selection back from its emulator at each output.
+                t.tabs[i].pane.term.clear_selection()
+                t.tabs[i].pane.dirty = true
+            }
+        },
+        .Paste => t.wants_paste = true,
+        .Input(i) => t.input(i),
+    }
+}
+
+/// Text from the clipboard.
+pub fn Terminals.paste(mut t: Terminals, text: str) {
+    if text.len() > INPUT_MAX { t.problem = "Terminal input is limited to 64 KB."; return }
+    let .Some(i) = t.at(t.current) else { return }
+    // A program that asks to be told of pastes does not run their lines; the screen's own question is for the others.
+    if t.tabs[i].pane.term.modes().bracketed_paste && t.tabs[i].pane.overlay is .None
+        && vt.check_paste(text) is .Unsafe { has_control: false, has_bracket_end: false, .. } {
+        let bytes = std.bytes.Bytes.new()
+        vt.encode_paste_into(text, true, mut bytes)
+        t.send(t.current, move bytes)
+    } else if !text.is_empty() { t.input(.Paste(text.clone())) }
+}
+
+priv fn Terminals.wheel(mut t: Terminals, lines: f32, x: f32, y: f32, mods: vt.KeyMods) {
+    let .Some(i) = t.at(t.current) else { return }
+    let sum = t.tabs[i].turned + lines
+    let whole = std.f32.trunc(sum)
+    t.tabs[i].turned = sum - whole
+    if whole == 0.0 { return }
+    let (col, row) = t.metrics.hit_cell(x, y, t.tabs[i].pane.term.size())
+    t.input(.Scroll { delta_lines: whole.to_i64(), mods, col, row, x_pt: x, y_pt: y })
+}
+
+priv fn Terminals.send_text(mut t: Terminals, text: str) {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(text)
+    t.send(t.current, move bytes)
+}
+
+priv fn Terminals.send(mut t: Terminals, id: u64, move bytes: std.bytes.Bytes) {
+    let .Some(i) = t.at(id) else { return }
+    if t.tabs[i].ended.is_some() {
+        t.problem = "This terminal has exited. Start a new terminal."
+        return
+    }
+    t.problem = ""
+    t.todo.push(.Send { id, bytes: move bytes })
+}
+
+priv fn Terminals.input(mut t: Terminals, input: ui.terminal.PaneInput) {
+    let .Some(i) = t.at(t.current) else { return }
+    let actions: Vec<ui.terminal.PaneAction> = []
+    t.tabs[i].pane.handle_input(input, t.now, mut actions)
+    t.follow(i, move actions, true)
+}
+
+/// Shows what a shell printed.
+pub fn Terminals.take(mut t: Terminals, i: u64, bytes: [u8]) {
+    let actions: Vec<ui.terminal.PaneAction> = []
+    t.tabs[i].pane.feed_deferred(bytes, t.now, mut actions)
+    t.follow(i, move actions, false)
+}
+
+/// Does what a screen asks for. Only the person may put something on the clipboard, never a program's output.
+priv fn Terminals.follow(mut t: Terminals, i: u64, move actions: Vec<ui.terminal.PaneAction>, by_hand: bool) {
+    let id = t.tabs[i].id
+    let running = t.tabs[i].ended.is_none()
+    for a in move actions {
+        match move a {
+            // What a screen answers by itself must not complain about a shell that has ended.
+            .SendBytes(bytes) => if by_hand || running { t.send(id, move bytes) },
+            .ResizePty { size, pixels } => t.todo.push(.Resize { id, size, pixels }),
+            .CopyText(text) => if by_hand { t.copied = .Some(text) },
+            .RequestPaste => if by_hand { t.wants_paste = true },
+            _ => (),
+        }
+    }
+}
+
+/// Measures and times the tab in view. Returns whether it must be drawn again.
+pub fn Terminals.tick(mut t: Terminals, now: u64, metrics: Option<ui.terminal.CellMetrics>, room: Option<(f32, f32)>)
+    -> bool {
+    t.now = now
+    if metrics is .Some(m) {
+        let old = t.metrics
+        if m.cell_w != old.cell_w || m.cell_h != old.cell_h || m.scale_factor != old.scale_factor {
+            t.metrics = m
+            for x in mut t.tabs {
+                x.pane.set_metrics(m, FONT)
+                x.room_w = 0.0
+            }
+        }
+    }
+    let .Some(i) = t.at(t.current) else { return false }
+    if room is .Some(r) {
+        if (t.tabs[i].room_w != r.0 || t.tabs[i].room_h != r.1) && r.0 > 0.0 && r.1 > 0.0 {
+            t.tabs[i].room_w = r.0
+            t.tabs[i].room_h = r.1
+            t.input(.Resize { width_pt: r.0, height_pt: r.1 })
+        }
+    }
+    let actions: Vec<ui.terminal.PaneAction> = []
+    t.tabs[i].pane.tick(now, mut actions)
+    t.follow(i, move actions, false)
+    let dirty = t.tabs[i].pane.dirty
+    if dirty {
+        t.tabs[i].pane.mark_presented()
+        t.tabs[i].pane.dirty = false
+    }
+    dirty
+}
+
+/// How long until the tab in view changes by itself, for example its cursor.
+pub fn Terminals.wait_ms(t: Terminals) -> Option<u64> {
+    if !t.open { return .None }
+    let .Some(i) = t.at(t.current) else { return .None }
+    let .Some(at) = t.tabs[i].pane.next_tick_deadline_ns(t.now) else { return .None }
+    .Some(if at <= t.now { 0 } else { (at - t.now) / 1000000 + 1 })
+}
+
+/// The line under the screen.
+pub fn Terminals.status(t: Terminals) -> str {
+    if !t.problem.is_empty() { return t.problem.clone() }
+    let .Some(i) = t.at(t.current) else { return "" }
+    if t.tabs[i].ended is .Some(code) { return "Exited ($code) · ${t.tabs[i].cwd}" }
+    t.tabs[i].cwd.clone()
+}

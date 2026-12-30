@@ -1,0 +1,28 @@
+/// Which shell a new terminal starts.
+namespace terminals
+
+@derive(Eq, Show)
+pub struct Command { pub program: str, pub args: Vec<str> }
+
+/// The person's own shell. On Windows this is $SHELL when it names a program (Git Bash sets it for what is started from
+/// it), else PowerShell, else cmd.
+pub fn find_shell() -> Command needs { std.sys.Env, std.sys.Fs } {
+    let named = std.sys.Env.var("SHELL") ?? ""
+    if !(std.os.target() is .Windows) {
+        return Command { program: if named.is_empty() { "/bin/bash" } else { named }, args: ["-i"] }
+    }
+    if !named.is_empty() && (std.sys.Fs.exists(named) ?? false) { return windows_shell(named) }
+    for name in ["pwsh", "powershell"] {
+        if std.sys.which(name, .BinaryOnly) is .Some(found) { return Command { program: found, args: ["-NoLogo"] } }
+    }
+    Command { program: std.sys.Env.var("COMSPEC") ?? "C:\\Windows\\System32\\cmd.exe", args: [] }
+}
+
+pub fn windows_shell(program: str) -> Command {
+    let from: u64 = 0
+    for i in 0..program.len() { if program.byte(i) == '/' || program.byte(i) == '\\' { from = i + 1 } }
+    let name = std.text.ascii_lower_str(program[from..program.len()].clone())
+    let stem = if name.ends_with(".exe") { name[0..name.len() - 4].clone() } else { name.clone() }
+    let args: Vec<str> = if stem == "bash" || stem == "zsh" || stem == "sh" { ["--login", "-i"] } else { [] }
+    Command { program: program.clone(), args }
+}

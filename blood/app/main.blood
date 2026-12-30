@@ -3,7 +3,7 @@ namespace bloodyhands
 
 pub fn main() -> u8 needs { std.sys.Env } {
     let args = std.os.args()
-    provide { std.sys.Host, http.tls.Live, http.DnsLookup, ui.WindowHost } {
+    provide { std.sys.Host, http.tls.Live, http.DnsLookup, ui.WindowHost, pty.PtySys, std.os.Libc } {
         // The window starts this program again for each turn and for each list of models.
         if args.len() == 2 && args[0] == "--turn" { return work(args[1]) }
         if args.len() == 2 && args[0] == "--models" { return look_up(args[1]) }
@@ -13,10 +13,12 @@ pub fn main() -> u8 needs { std.sys.Env } {
     }
 }
 
-priv fn window() -> u8 needs { Files, std.sys.Stdio, ui.WindowHost } {
+priv fn window() -> u8 needs { Files, pty.PtySys, std.os.Libc, std.sys.Stdio, ui.WindowHost } {
     let s = State {}
     let w = Worker { clock: std.time.Timer.start() }
     w.open(mut s, app_home())
+    let shells = terminals.Shells {}
+    defer terminals.Shells.close(move shells)
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     let opened = false
@@ -48,6 +50,7 @@ priv fn window() -> u8 needs { Files, std.sys.Stdio, ui.WindowHost } {
             r.invalidate(ui.app.MAIN)
             r.wake_now()
         }
+        serve_terminals(mut r, mut s, mut shells)
         last = follow(mut r, mut s, last)
     }
     // Without a window nobody can see or stop what the agent does.

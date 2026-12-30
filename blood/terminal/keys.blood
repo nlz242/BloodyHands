@@ -1,0 +1,72 @@
+/// The keys and the mouse, from the window's terms to a terminal's.
+namespace terminals
+
+priv fn mods_of(m: ui.Mods) -> vt.KeyMods {
+    // `cmd` is the system's main key for shortcuts, which outside macOS is Ctrl.
+    if std.os.target() is .MacOs { vt.KeyMods { shift: m.shift, alt: m.opt, ctrl: m.ctrl, super_key: m.cmd } } else {
+        vt.KeyMods { shift: m.shift, alt: m.opt, ctrl: m.cmd, super_key: m.ctrl }
+    }
+}
+
+priv fn key_of(k: ui.KeyIn) -> Option<vt.Key> {
+    let key: vt.Key = match k {
+        .Tab => .Tab, .Enter => .Enter, .Escape => .Escape, .Backspace => .Backspace, .Space => .Char(' '),
+        .Insert => .Insert, .Delete => .Delete, .Home => .Home, .End => .End, .PageUp => .PageUp,
+        .PageDown => .PageDown, .Left => .Left, .Right => .Right, .Up => .Up, .Down => .Down,
+        .F { n } => .F(n), .Char { ch } => .Char(ch), .Hotkey { .. } => return .None,
+    }
+    .Some(key)
+}
+
+/// What a key does here. Every key is the shell's, but the ones that copy, paste, or hide the drawer or the side panel.
+pub fn key_msg(k: ui.KeyIn, m: ui.Mods, repeat: bool, selected: bool, windows: bool) -> Option<Msg> {
+    let .Some(key) = key_of(k) else { return .None }
+    let mods = mods_of(m)
+    let only_ctrl = mods.ctrl && !mods.alt && !mods.super_key
+    if key is .Char(c) && only_ctrl {
+        let low = if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+        if low == 'j' && !mods.shift { return .None }
+        if low == 'c' && (selected || mods.shift) { return if selected { .Some(.Copy) } else { .Some(.Input(.Copy)) } }
+        // On Windows Ctrl+V pastes in every terminal; elsewhere it belongs to the program.
+        if low == 'v' && (mods.shift || windows) { return .Some(.Paste) }
+        if low == 'f' && mods.shift { return .Some(.Input(.OpenFind)) }
+        if low != c { return .Some(.Key { key: .Char(low), mods, repeat }) }
+    }
+    if key is .Char('b' | 'B') && mods.ctrl && mods.alt { return .None }
+    if key is .Insert && mods.shift && !mods.ctrl { return .Some(.Paste) }
+    .Some(.Key { key, mods, repeat })
+}
+
+priv fn button_of(b: ui.Button) -> vt.MouseButton { match b { .Left => .Left, .Right => .Right, .Middle => .Middle } }
+
+/// What happens on the screen.
+priv fn input(t: Terminals, move e: ui.InputEvent) -> ui.Reply<Msg> {
+    let .Some(i) = t.at(t.current) else { return .Pass }
+    let mods = mods_of(e.mods)
+    let size = t.tabs[i].pane.term.size()
+    let (col, row) = t.metrics.hit_cell(e.x, e.y, size)
+    let (x_pt, y_pt) = (e.x, e.y)
+    let msg: Option<Msg> = match e.kind {
+        .Down { button, clicks } => {
+            let times: ui.terminal.ClickKind = if clicks == 1 { .Single } else if clicks == 2 { .Double } else { .Triple }
+            .Some(.Input(.PointerDown { button: button_of(button), col, row, x_pt, y_pt, clicks: times, mods }))
+        },
+        .Move => .Some(.Input(.PointerMove { col, row, x_pt, y_pt, mods })),
+        .Up { button } => .Some(.Input(.PointerUp { button: button_of(button), col, row, x_pt, y_pt, mods })),
+        .Cancel => .Some(.Input(.PointerUp { button: .Left, col, row, x_pt, y_pt, mods })),
+        .Wheel { dy, precise, .. } => {
+            let lines = if precise { -dy / t.metrics.cell_h } else { -dy * 3.0 / 40.0 }
+            .Some(.Wheel { lines, x: e.x, y: e.y, mods })
+        },
+        .Key { key, repeat } => {
+            key_msg(key, e.mods, repeat, t.tabs[i].pane.selection.is_some(), std.os.target() is .Windows)
+        },
+        // Alt with a letter comes as a key too, and the app's own shortcuts use it.
+        .Text { text } => if e.mods.opt { .None } else { .Some(.Input(.Commit { text: text.clone(), composed: false })) },
+        .Composing { text, caret } => .Some(.Input(.Preedit { text: text.clone(), cursor: caret })),
+        .Focus => .Some(.Input(.Focus(true))),
+        .Blur => .Some(.Input(.Focus(false))),
+        _ => .None,
+    }
+    if move msg is .Some(m) { .Send(m) } else { .Pass }
+}

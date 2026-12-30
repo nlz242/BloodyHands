@@ -1,0 +1,14 @@
+/// The built-in terminal: shells that the person types in, and the drawer that shows them. The agent sees none of it.
+Package {
+    name: "terminals"
+    deps: [
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.terminal", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "vt", source: .Blood }
+    ]
+    // `ui.terminal` can also show terminals of other computers, which needs the last three; nothing here does.
+    caps: [.Clock, .Env, .Fs, .Process, .Net, .Random, .Scheduler]
+    test_caps: [.Stdio]
+    ffi: Ffi {}
+}

@@ -16,7 +16,7 @@ const HEADER_H: f32 = 62.0
 /// The space above the logo of a new conversation, which is as large as the one below its composer.
 priv fn slack(s: State, mut v: ui.View<Msg>) -> f32 {
     let written = s.writing(mut v)
-    let left = v.height() - HEADER_H - START_H - s.composer_height(written) - LIFT
+    let left = v.height() - HEADER_H - START_H - s.composer_height(written) - LIFT - s.dock_height(v.height())
     if left > 0.0 { left / 2.0 } else { 0.0 }
 }
 
@@ -72,7 +72,7 @@ priv fn path_end(path: str) -> str {
 
 priv fn model_menu(s: State, k: Look, mut v: ui.View<Msg>) {
     let (left, wide) = column(s, v.width())
-    let bottom = if s.current.is_empty() { slack(s, mut v) + LIFT } else { 0.0 }
+    let bottom = if s.current.is_empty() { slack(s, mut v) + LIFT } else { 0.0 } + s.dock_height(v.height())
     let b = ui.Box { w: .Fixed(410.0), gap: 4.0, pad: ui.Insets.all(6.0) }
     over(mut v, "models", left + wide - 53.0 - 410.0, bottom + 84.0, true, b, k, .None) { mut v =>
         let on = s.active()
@@ -147,6 +147,8 @@ priv fn chat_menu(s: State, k: Look, mut v: ui.View<Msg>) {
     over(mut v, "menu", v.width() - edge - 230.0 - 48.0, 54.0, false, b, k, .None) { mut v =>
         choice_row(mut v, 0, "folder", "Open folder", "", false, k, .OpenFolder(x.folder.clone()))
         choice_row(mut v, 1, "copy", "Copy folder path", "", false, k, .Copy(x.folder.clone()))
+        choice_row(mut v, 3, "terminal", if s.terms.open { "Hide terminal" } else { "Terminal" }, "Ctrl+J", false, k,
+            .Terminal(.Toggle))
         choice_row(mut v, 2, "trash", "Move to trash", "", false, k, .ToTrash(x.id.clone()))
     }
 }
