@@ -8,6 +8,8 @@ pub enum Then {
     Trash(str)
     /// Suggestions for the next message.
     Suggest
+    /// Installing the Codex CLI.
+    Codex
 }
 
 /// One question. With a `hint` it has a box to type in, whose text goes to the part of the request that `into` names.
@@ -79,6 +81,7 @@ pub fn State.on_ask(mut s: State, move m: AskMsg) {
                     s.over = .Settings
                     s.todo.push(.SaveLook)
                 },
+                .Codex => s.install_codex(),
                 .Git(asked) => {
                     let r = asked.clone()
                     if !a.hint.is_empty() {

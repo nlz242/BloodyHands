@@ -167,6 +167,9 @@ pub fn usage_view(s: State, k: Look, mut v: ui.View<Msg>) {
             }
         }
     }
+    // Shown until another service is chosen: a plan has limits before its first conversation.
+    let chosen = s.usage.service.clone() ?? ""
+    if chosen.is_empty() || chosen == "ChatGPT plan" { limits_card(s, k, mut v) }
     let p = s.usage.period
     let today = (s.now + s.zone) / 86400
     let from = first_day(p, today, 0) * 86400 - s.zone

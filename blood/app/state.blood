@@ -90,6 +90,7 @@ pub enum Msg {
     /// The button of the word at the bottom of the window.
     ToastAct
     Usage(UsageMsg)
+    Limits(LimitMsg)
     Keys(KeyMsg)
     Notify(bool)
     /// Changes how conversations talk.
@@ -129,6 +130,8 @@ pub enum Task {
     Job(Job)
     /// Opens a web page in the browser.
     OpenSite(str)
+    /// Reads what is left of a plan, and asks for it when that is old, or in any case.
+    Limits(bool)
     Trust { folder: str, yes: bool }
     /// Reads the commands and the files that can be named in a message.
     Hints(str)
@@ -185,6 +188,7 @@ pub struct State {
     pub toast: Option<Toast> = .None,
     pub toasts: u64 = 0,
     pub usage: UsagePage = UsagePage {},
+    pub limits: Limits = Limits {},
     /// This computer's distance from UTC, in seconds.
     pub zone: i64 = 0,
     /// The person's own shortcuts, and the one that is being changed.
@@ -371,6 +375,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.summaries.said = ""
                 s.todo.push(.ReadSummaries)
             }
+            if section is .Usage { s.todo.push(.Limits(false)) }
             if section is .Servers { s.todo.push(.Server(.List)) }
             if section is .Models {
                 s.links.open = ""
@@ -555,6 +560,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .Restore(id) => s.todo.push(.Restore(id)),
         .Usage(m) => s.on_usage(move m),
+        .Limits(m) => s.on_limits(m),
         .Keys(m) => s.on_keys(move m, mut cmds),
         .Notify(on) => {
             s.settings.notify = on

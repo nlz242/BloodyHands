@@ -16,7 +16,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             if s.has_panel() { side_panel(s, k, mut v) }
         }
         match s.over {
-            .None => if !s.hints.shown.is_empty() { hint_list(s, k, mut v) },
+            .None => if !s.hints.shown.is_empty() { hint_list(s, k, mut v) } else { limits_hint(s, k, mut v) },
             .Search => search_box(s, k, mut v),
             .Models => model_menu(s, k, mut v),
             .Places => place_menu(s, k, mut v),
@@ -84,9 +84,7 @@ priv fn sidebar(s: State, k: Look, mut v: ui.View<Msg>) {
             v.on_click(.Settings(.General))
             icon(mut v, "icon", "gear", 16.0, k.p.muted)
             v.text_box("label", "Settings", .Hug, .Hug, k.t13)
-            let right = v.style(ui.Style { color: .Some(k.p.muted), text_align: .Some(.Right),
-                font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
-            one_line(mut v, "service", s.active_name(), right)
+            service_mark(s, k, mut v)
         }
     }
     let edge = v.style(ui.Style { bg: .Some(k.p.hair) })

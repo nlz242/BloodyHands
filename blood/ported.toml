@@ -75,6 +75,12 @@ upstream = "src/freehand/model-metadata.json"
 blood = ["agent/model_data.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
+# What is left of a ChatGPT plan, as the Codex CLI tells it.
+[[port]]
+upstream = "src/freehand/limits.py"
+blood = ["providers/limits.blood", "app/limits.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
 # GitHub's own program answers for Copilot. Python reaches it through GitHub's SDK and a second Python; here the app
 # speaks the program's protocol itself, and fetches the program from npm when the person first signs in.
 [[port]]

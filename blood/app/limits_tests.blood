@@ -1,0 +1,26 @@
+namespace bloodyhands
+
+test "how a plan's limits read" {
+    assert limit_name(300) == "5h limit" && limit_name(10080) == "Weekly limit" && limit_name(0) == "Limit"
+    assert limit_name(4320) == "3-day limit"
+    assert resets_in(1000.0 + 93784.0, 1000) == "Resets in 1d 2h"
+    assert resets_in(1000.0 + 7500.0, 1000) == "Resets in 2h 5m" && resets_in(5.0, 1000) == "Resets in 0m"
+}
+
+test "installing the Codex CLI waits for a yes" {
+    let s = State {}
+    s.on_limits(.Install)
+    assert s.todo.is_empty() && s.over is .Ask && !s.limits.installing
+    s.on_ask(.Yes)
+    assert s.limits.installing && s.over is .Settings && s.todo.len() == 1
+    s.took_limits(Job { chore: .Codex }, Answer { problem: "npm was not found." })
+    assert !s.limits.installing && s.limits.said.contains("npm was not found.")
+    assert s.todo[1] is .Limits(again) && again
+}
+
+test "a read that failed is not repeated by itself" {
+    let s = State {}
+    s.limits.asking = true
+    s.took_limits(Job { chore: .Limits }, Answer { problem: "No space left" })
+    assert !s.limits.asking && s.todo.is_empty() && s.limits.said == "No space left"
+}

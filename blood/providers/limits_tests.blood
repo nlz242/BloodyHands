@@ -1,0 +1,41 @@
+namespace providers
+
+priv fn told(raw: str) -> PlanLimits { limits_from(limits_said(std.json.Value.parse(raw) ?? .Null)) }
+
+test "what is left of a plan" {
+    let l = told(
+        """
+        {"id": 2, "result": {"rateLimits": {}, "rateLimitsByLimitId": {"codex": {"planType": "plus",
+            "primary": {"usedPercent": 4, "windowDurationMins": 300, "resetsAt": 1796487151},
+            "secondary": {"usedPercent": 141.5, "windowDurationMins": null}}}}}
+        """)
+    assert l.state is .Ok && l.plan == "plus" && l.windows.len() == 2
+    assert l.windows[0].minutes == 300 && l.windows[0].used_percent == 4.0 && l.windows[0].resets_at == 1796487151.0
+    assert l.windows[1].minutes == 0 && l.windows[1].used_percent == 100.0 && l.windows[1].resets_at == 0.0
+}
+
+test "why nothing is known about a plan" {
+    let out = told("{\"error\": {\"message\": \"failed: 401 Unauthorized; body\\nmore\"}}")
+    assert out.state is .SignedOut && out.reason == "failed: 401 Unauthorized; body"
+    let broken = told("{\"error\": {\"message\": \"no network\"}}")
+    assert broken.state is .Failed && broken.reason == "no network"
+    let none = told("{\"result\": {}}")
+    assert none.state is .Failed && none.reason.contains("no limits")
+}
+
+test "only a connection that ChatGPT signs has a plan to ask about" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("limits")?
+        defer dir.close_quiet()
+        let home = dir.path().clone()
+        let local = std.json.object()
+        local.push("model", agent.text("qwen"))
+        local.push("api_base", agent.text("http://127.0.0.1:8080/v1"))
+        std.sys.write_text("$home/settings.json", local.finish().encode())?
+        assert plan_limits(home, connections(home)?.items[0]).is_none()
+        let copilot = std.json.object()
+        copilot.push("provider", agent.text(agent.COPILOT))
+        assert plan_limits(home, Connection { id: "a", name: "Copilot", config: copilot.finish() }).is_none()
+        assert limits_due(PlanLimits {}) && !limits_due(PlanLimits { checked: seconds_now() })
+    }
+}

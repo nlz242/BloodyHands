@@ -120,7 +120,9 @@ priv fn ask_beside(home: str, session: str, instructions: str, words: str, set: 
         agent.BadTranscript { reason } => { std.sys.Stdio.eprintln(reason); return "" },
         std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
     }
-    let reply = a.ask_alone(instructions, words) catch { agent.Unfit { .. } => "" }
+    let reply = a.ask_alone(instructions, words) catch {
+        agent.Unfit { why } => { std.sys.Stdio.eprintln(why); "" },
+    }
     if a.stopping() { "" } else { reply }
 }
 

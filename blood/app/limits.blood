@@ -1,0 +1,258 @@
+/// What is left of a subscription, on the Usage page and beside Settings. Asking takes seconds, so a job does it and
+/// leaves the answer in a file.
+namespace bloodyhands
+
+pub struct Limits {
+    /// What was last read. None when no connection here uses a plan that can be asked about.
+    pub known: Option<providers.PlanLimits> = .None,
+    /// The connections that use the plan.
+    pub links: Vec<str> = [],
+    pub asking: bool = false,
+    pub installing: bool = false,
+    /// Why the Codex CLI was not installed.
+    pub said: str = "",
+}
+
+pub enum LimitMsg { Again, Install, Manage }
+
+const SOURCE: str = "Codex CLI"
+
+/// Takes what was last read, and asks again when that is old, or when the person wants it.
+pub fn read_limits(mut s: State, again: bool) needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let l = s.limits
+    l.links = []
+    l.known = .None
+    for c in s.links.all {
+        if providers.plan_limits(s.home, c) is .Some(x) {
+            l.links.push(c.id.clone())
+            l.known = .Some(x)
+        }
+    }
+    if l.asking || l.installing { s.limits = l; return }
+    if l.known is .Some(x) && (again || providers.limits_due(x)) {
+        l.asking = true
+        s.todo.push(.Job(Job { chore: .Limits }))
+    }
+    s.limits = l
+}
+
+pub fn State.on_limits(mut s: State, m: LimitMsg) {
+    match m {
+        .Again => { s.limits.said = ""; s.todo.push(.Limits(true)) },
+        .Manage => s.todo.push(.OpenSite(providers.PLAN_PAGE)),
+        // What will run is spelled out, and nothing runs until the person agrees.
+        .Install => s.put(Ask {
+            title: "Install the Codex CLI?",
+            text: agent.joined([
+                "BloodyHands will run “${providers.CODEX_INSTALL}” on this computer. That downloads OpenAI's Codex ",
+                "command-line program from the npm registry and installs it for your user account, next to your ",
+                "other global npm programs. Nothing else is changed, and BloodyHands does not read Codex's sign-in. ",
+                "Afterwards, run “${providers.CODEX_LOGIN}” in a terminal to sign in. You can remove it later with ",
+                "“npm uninstall -g @openai/codex”.",
+            ]), button: "Install", then: .Codex,
+        }),
+    }
+}
+
+pub fn State.install_codex(mut s: State) {
+    s.over = .Settings
+    if s.limits.installing { return }
+    s.limits.installing = true
+    s.limits.said = ""
+    s.todo.push(.Job(Job { chore: .Codex }))
+}
+
+pub fn State.took_limits(mut s: State, j: Job, a: Answer) {
+    if j.chore is .Codex {
+        s.limits.installing = false
+        if !a.problem.is_empty() { s.limits.said = "The Codex CLI was not installed. ${a.problem}" }
+        s.todo.push(.Limits(true))
+        return
+    }
+    s.limits.asking = false
+    // A job that failed left nothing new, and asking again at once would fail again.
+    if !a.problem.is_empty() { s.limits.said = a.problem.clone(); return }
+    s.todo.push(.Limits(false))
+}
+
+pub fn limit_name(minutes: u64) -> str {
+    if minutes >= 10080 { "Weekly limit" } else if minutes >= 1440 { "${(minutes + 720) / 1440}-day limit" }
+    else if minutes > 0 { "${(minutes + 30) / 60}h limit" } else { "Limit" }
+}
+
+pub fn resets_in(at: f64, now: i64) -> str {
+    let all = ((at - now.to_f64()) / 60.0 + 0.5).floor()
+    let mins: u64 = if all > 0.0 { all.to_u64() } else { 0 }
+    let (d, h, m) = (mins / 1440, mins % 1440 / 60, mins % 60)
+    "Resets in ${if d > 0 { "${d}d ${h}h" } else if h > 0 { "${h}h ${m}m" } else { "${m}m" }}"
+}
+
+priv fn percent_left(w: providers.PlanWindow) -> u64 { (100.0 - w.used_percent + 0.5).floor().to_u64() }
+
+/// What is used empties the ring clockwise from the top; what is left is the coloured rest.
+priv fn quota_ring(mut v: ui.View<Msg>, left: u64, size: f32, width: f32, k: Look) {
+    let ink = if left <= 10 { k.p.red } else { k.p.ok }
+    let rest = k.p.strong
+    v.canvas_static("ring", ui.Size.new(size, size)) { mut c =>
+        let used = (100 - std.num.min(left, 100)).to_f64() / 100.0
+        for (from, to, color) in [(0.0f64, used, rest), (used, 1.0f64, ink)] {
+            let steps = ((to - from) * 32.0).ceil().to_u64()
+            for i in 0..steps {
+                let step = (to - from) / steps.to_f64()
+                let x = from + step * i.to_f64()
+                let end = x + step + (if i + 1 < steps { 0.004 } else { 0.0 })
+                let turn = 6.283185307179586
+                c.arc(ui.canvas.Pt.new(size / 2.0, size / 2.0), (size - width) / 2.0, ((x - 0.25) * turn).to_f32(),
+                    ((end - 0.25) * turn).to_f32(), ui.canvas.StrokeStyle { width, ink: color })
+            }
+        }
+    }
+}
+
+pub fn limits_card(s: State, k: Look, mut v: ui.View<Msg>) {
+    let .Some(l) = s.limits.known.clone() else { return }
+    heading(mut v, "limits-title", "Plan limits", k)
+    card(mut v, "limits", k) { mut v =>
+        v.col("inside", ui.Box { gap: 10.0, pad: ui.Insets.xy(24.0, 18.0) }) { mut v =>
+            v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("name", "ChatGPT", .Hug, .Hug, k.t14_strong)
+                if !l.plan.is_empty() {
+                    let st = v.style(ui.Style { radius: 10.0, bg: .Some(k.p.fill), pad: ui.Insets.xy(7.0, 1.0) })
+                    v.row("plan", ui.Box { w: .Hug, style: st }) { mut v =>
+                        v.text_box("text", capital(l.plan), .Hug, .Hug, k.t12_muted)
+                    }
+                }
+                v.spacer("push", .Fill, .Fixed(1.0))
+                if s.limits.asking && l.checked > 0.0 { v.text_box("asking", "Checking…", .Hug, .Hug, k.t12_faint) }
+            }
+            if l.checked == 0.0 {
+                let said = if s.limits.asking { "Asking the $SOURCE…" } else { "Nothing was read yet." }
+                v.text("wait", said, k.t13_muted)
+            } else if l.state is .Ok {
+                for i in 0..l.windows.len() {
+                    let w = l.windows[i]
+                    if i > 0 {
+                        let line = v.style(ui.Style { bg: .Some(k.p.hair) })
+                        v.col_ix(i + 100, ui.Box {}) { mut v =>
+                            v.rect("line", ui.Box { w: .Fill, h: .Fixed(1.0), style: line })
+                        }
+                    }
+                    v.row_at("window", i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                        v.col("what", ui.Box { gap: 2.0 }) { mut v =>
+                            one_line(mut v, "name", limit_name(w.minutes), k.t13_strong)
+                            if w.resets_at > 0.0 {
+                                one_line(mut v, "when", resets_in(w.resets_at, s.now), k.t12_muted)
+                            }
+                        }
+                        v.text_box("left", "${percent_left(w)}% left", .Hug, .Hug, k.t13_strong)
+                        quota_ring(mut v, percent_left(w), 22.0, 4.0, k)
+                    }
+                }
+            } else { no_limits(s, l, k, mut v) }
+            if !s.limits.said.is_empty() { v.text("said", s.limits.said, k.t13_muted) }
+            let foot = if l.state is .Ok && l.checked > 0.0 {
+                "Reported by the $SOURCE for the account it is signed in to."
+            } else { "" }
+            v.row("foot", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                one_line(mut v, "text", foot, k.t12_muted)
+                push_button(mut v, "manage", "Manage plan", .Quiet, k, .Limits(.Manage))
+            }
+        }
+    }
+}
+
+priv fn capital(name: str) -> str {
+    if name.is_empty() { return "" }
+    let first = agent.head(name, 1)
+    "${std.text.upper(first)}${name[first.len()..name.len()]}"
+}
+
+/// Why there are no numbers, and what to do about it.
+priv fn no_limits(s: State, l: providers.PlanLimits, k: Look, mut v: ui.View<Msg>) {
+    let missing = l.state is .Missing
+    let why = if missing {
+        agent.joined(["ChatGPT reports what is left of a plan only through the $SOURCE, which is not installed on this ",
+            "computer. Install it and sign in to see your limits here."])
+    } else if l.state is .SignedOut { "The $SOURCE is installed but not signed in." } else {
+        let more = if l.reason.is_empty() { "" } else { " ${l.reason}" }
+        "The $SOURCE could not report your limits.$more"
+    }
+    v.text("why", why, k.t13_muted)
+    let commands: Vec<str> = if missing { [providers.CODEX_INSTALL, providers.CODEX_LOGIN] } else {
+        [providers.CODEX_LOGIN]
+    }
+    let st = v.style(ui.Style { radius: 6.0, bg: .Some(k.p.codebg), border_w: 1.0, border: .Some(k.p.hair),
+        hover_bg: .Some(k.p.hover), pad: ui.Insets.xy(9.0, 4.0) })
+    v.row("commands", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        for i in 0..commands.len() {
+            v.row_at("command", i, ui.Box { w: .Hug, style: st }) { mut v =>
+                v.on_click(.Copy(commands[i].clone()))
+                v.describe_label("Copy ${commands[i]}")
+                v.text_box("text", commands[i], .Hug, .Hug, k.code)
+            }
+        }
+    }
+    v.row("steps", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        if s.limits.installing { v.text_box("busy", "Installing the $SOURCE…", .Hug, .Hug, k.t13_muted) }
+        else if missing && l.can_install {
+            push_button(mut v, "install", "Install Codex CLI…", .Primary, k, .Limits(.Install))
+        }
+        if !s.limits.installing {
+            push_button(mut v, "again", if s.limits.asking { "Checking…" } else { "Check again" }, .Quiet, k,
+                .Limits(.Again))
+        }
+    }
+}
+
+priv fn how_long(w: providers.PlanWindow) -> u64 { if w.minutes == 0 { 1000000000 } else { w.minutes } }
+
+/// The limits of the plan that the conversation in view uses, the shortest first: a long task runs into that one first.
+priv fn State.limits_here(s: State) -> Vec<providers.PlanWindow> {
+    if !s.limits.links.contains(s.link()) { return [] }
+    let .Some(l) = s.limits.known.clone() else { return [] }
+    if !(l.state is .Ok) { return [] }
+    let all = [w for w in l.windows]
+    all.sort_by({ (a: providers.PlanWindow, b: providers.PlanWindow) -> Ordering => how_long(a).cmp(how_long(b)) })
+    all
+}
+
+/// The service that the conversation in view uses, at the end of the sidebar's last row.
+pub fn service_mark(s: State, k: Look, mut v: ui.View<Msg>) {
+    let all = s.limits_here()
+    let right = v.style(ui.Style { color: .Some(k.p.muted), text_align: .Some(.Right),
+        font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
+    one_line(mut v, "service", s.link_name(), right)
+    if !all.is_empty() { quota_ring(mut v, percent_left(all[0]), 14.0, 3.0, k) }
+}
+
+/// Every limit of that plan, above the row while the pointer is over it.
+pub fn limits_hint(s: State, k: Look, mut v: ui.View<Msg>) {
+    let all = s.limits_here()
+    let row = ui.key("root").child("app").child("side").child("settings")
+    if !s.sidebar || all.is_empty() || !v.hover_within(row) { return }
+    let plan = if s.limits.known is .Some(l) && !l.plan.is_empty() { " · ${capital(l.plan)}" } else { "" }
+    v.col("limits", ui.Box { h: .Fill }) { mut v =>
+        v.spacer("top", .Fixed(1.0), .Fill)
+        v.row("across", ui.Box {}) { mut v =>
+            v.spacer("left", .Fixed(SIDE_W - 242.0), .Fixed(1.0))
+            let st = v.style(ui.Style { overlay: true, radius: 12.0, bg: .Some(k.p.raised), border_w: 1.0,
+                border: .Some(k.p.hair), shadow_blur: 24.0, shadow_dy: 10.0, shadow_alpha: 0.35 })
+            v.col("panel", ui.Box { w: .Fixed(230.0), gap: 8.0, pad: ui.Insets.xy(14.0, 12.0), style: st }) { mut v =>
+                one_line(mut v, "title", "ChatGPT$plan", k.t13_strong)
+                for i in 0..all.len() {
+                    v.row_at("window", i, ui.Box { gap: 9.0, align: .Center }) { mut v =>
+                        quota_ring(mut v, percent_left(all[i]), 14.0, 3.0, k)
+                        v.col("what", ui.Box {}) { mut v =>
+                            one_line(mut v, "name", limit_name(all[i].minutes), k.t12)
+                            if all[i].resets_at > 0.0 {
+                                one_line(mut v, "when", resets_in(all[i].resets_at, s.now), k.t12_muted)
+                            }
+                        }
+                        v.text_box("left", "${percent_left(all[i])}% left", .Hug, .Hug, k.t12)
+                    }
+                }
+            }
+        }
+        v.spacer("bottom", .Fixed(1.0), .Fixed(56.0))
+    }
+}

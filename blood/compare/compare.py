@@ -829,8 +829,72 @@ def compare_device_sign_in(binary):
     return "\n".join(problems) or None
 
 
+WINDOW = {"usedPercent": 4, "windowDurationMins": 300, "resetsAt": 1796487151}
+PLANS = {
+    "two windows": {"result": {"rateLimits": {}, "rateLimitsByLimitId": {"codex": {
+        "planType": "plus", "primary": WINDOW, "secondary": {**WINDOW, "usedPercent": 41.5, "resetsAt": None}}}}},
+    "the older form": {"result": {"rateLimits": {"planType": None, "secondary": {"usedPercent": 130}}}},
+    "nothing": {"result": {"rateLimits": {"primary": {"usedPercent": None}}}},
+    "signed out": {"error": {"code": -32603, "message": "failed to fetch: 401 Unauthorized; é\nbody=secret"}},
+    "an error": {"error": {"code": -32603, "message": "x" * 300}},
+    "an error without words": {"error": {"code": -32603}},
+    "no answer": None,
+}
+
+
+def compare_limits(binary):
+    """What is left of a ChatGPT plan, as a scripted Codex tells it. "manage" and the like are the page's own text."""
+    problems = []
+    folder = Path(tempfile.mkdtemp(prefix="compare-"))
+    program = fake_copilot.program(folder / "bin", "codex = fake_codex:main")
+    for name, reply in PLANS.items():
+        seen = []
+        for which in ("python", "blood"):
+            log = folder / f"{which}-{name}.log"
+            (folder / "plan.json").write_text(json.dumps({"log": str(log), "reply": reply}))
+            env = {**os.environ, "FAKE_CODEX": str(folder / "plan.json"), "PYTHONPATH": str(Path(__file__).parent.resolve()),
+                   "PATH": str(program.parent) + os.pathsep + os.environ["PATH"]}
+            if which == "blood":
+                got = json.loads(subprocess.run([str(binary), "limits", "-"], env=env, capture_output=True,
+                                                encoding="utf-8", check=True).stdout)
+            else:
+                got = json.loads(subprocess.run(
+                    [sys.executable, "-c", "import json; from freehand import limits; print(json.dumps(limits.chatgpt()))"],
+                    env={**env, "PYTHONPATH": os.pathsep.join((str(REPO / "src"), env["PYTHONPATH"]))},
+                    capture_output=True, encoding="utf-8", check=True).stdout)
+            got = {k: v for k, v in got.items() if k not in ("source", "manage", "service", "login")}
+            seen.append((got, log.read_text("utf-8").splitlines()))
+        if seen[0] != seen[1]:
+            problems.append(f"{name}:\n  python {seen[0]}\n  blood  {seen[1]}")
+    fake_copilot.program(folder / "bin", "npm = fake_codex:npm")
+    for ended in ([0, "a warning"], [1, "\n".join(f"line {i}" for i in range(9)) + "\n"], [1, ""]):
+        seen = []
+        for which in ("python", "blood"):
+            log = folder / f"{which}-npm-{ended[0]}-{len(ended[1])}.log"
+            (folder / "plan.json").write_text(json.dumps({"log": str(log), "npm": ended}))
+            env = {**os.environ, "FAKE_CODEX": str(folder / "plan.json"), "PYTHONPATH": str(Path(__file__).parent.resolve()),
+                   "PATH": str(program.parent) + os.pathsep + os.environ["PATH"]}
+            if which == "blood":
+                got = json.loads(subprocess.run([str(binary), "limits", "install"], env=env, capture_output=True,
+                                                encoding="utf-8", check=True).stdout)
+            else:
+                got = json.loads(subprocess.run(
+                    [sys.executable, "-c", "import json; from freehand import limits; print(json.dumps(limits.install_codex()))"],
+                    env={**env, "PYTHONPATH": os.pathsep.join((str(REPO / "src"), env["PYTHONPATH"]))},
+                    capture_output=True, encoding="utf-8", check=True).stdout)
+                got = "" if got["ok"] else got["detail"]
+            seen.append((got, log.read_text("utf-8").splitlines()))
+        if seen[0] != seen[1]:
+            problems.append(f"npm {ended}:\n  python {seen[0]}\n  blood  {seen[1]}")
+    return "\n".join(problems) or None
+
+
 TABLES = {"sign-in": compare_sign_in, "copilot sign-in": compare_device_sign_in, "prices": compare_prices,
+<<<<<<< HEAD
           "models": compare_models, "request bodies": compare_bodies, "questions": compare_questions}
+=======
+          "models": compare_models, "plan limits": compare_limits, "request bodies": compare_bodies}
+>>>>>>> pr9
 
 
 def main():

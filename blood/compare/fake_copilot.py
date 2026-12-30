@@ -46,14 +46,14 @@ PLAN = {
 }
 
 
-def program(folder):
-    """An executable that runs this file, whose folder must be in PYTHONPATH. Windows starts only .exe files, which pip
-    knows how to make from a script."""
+def program(folder, what="copilot = fake_copilot:main"):
+    """An executable that runs a function of a file here, whose folder must be in PYTHONPATH. Windows starts only .exe
+    files, which pip knows how to make from a script."""
     from pip._vendor.distlib.scripts import ScriptMaker
     folder.mkdir(parents=True, exist_ok=True)
     maker = ScriptMaker(None, str(folder))
     maker.variants = {""}
-    return Path(maker.make("copilot = fake_copilot:main")[0])
+    return Path(maker.make(what)[0])
 
 
 def main():

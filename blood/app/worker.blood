@@ -39,6 +39,7 @@ pub fn Worker.open(mut w: Worker, mut s: State, home: str) needs { Files } {
     // Another model may have been loaded in the person's own server since the last time.
     let on = s.links.active.clone()
     if s.links.find_link(on) is .Some(c) && service_for(c).is_none() && is_ready(c) { do_links(mut s, .Ask(on), 0) }
+    read_limits(mut s, false)
     for x in s.sessions {
         if busy(session_dir(home, x.id)) {
             s.working.push(x.id.clone())
@@ -179,6 +180,7 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
             save_suggestion(dir, agent.whole(json_at("$dir/.state/meta.json"), "turn"), "")?
         },
         .OpenSite(url) => open_site(url)?,
+        .Limits(again) => read_limits(mut s, again),
     }
 }
 
@@ -325,11 +327,12 @@ priv fn leave(mut s: State, message: str, after: bool) needs { Files } fails { s
 }
 
 /// Reads the lists again: ages, usage and the trash.
-priv fn refresh(mut s: State) needs { std.sys.Clock, std.sys.Fs } {
+priv fn refresh(mut s: State) needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
     s.zone = clock_offset()
     s.now = std.time.wall_ns() / 1000000000
     s.sessions = sessions(s.home)
     s.trash = sessions(s.home, "trash")
+    if s.limits.links.contains(s.link()) { read_limits(mut s, false) }
 }
 
 /// Reads what the working conversations wrote since the last look, and notices the ones that ended.
@@ -407,7 +410,7 @@ priv fn Worker.fetched(mut w: Worker, mut s: State) needs { Files } fails { std.
 
 /// Starts a job, in the place of one that asks the same.
 priv fn Worker.begin(mut w: Worker, mut s: State, j: Job) needs { Files } fails { std.sys.IoError } {
-    let asks = !(j.chore is .Act | .Undo | .Revert | .PutBack | .Rewind | .Branch | .Close)
+    let asks = !(j.chore is .Act | .Undo | .Revert | .PutBack | .Rewind | .Branch | .Close | .Codex)
     if asks {
         // Only its answer is no longer waited for: it ends by itself.
         w.jobs = [Waiting { name: x.name.clone(), job: x.job.clone(), since_ms: x.since_ms } for x in w.jobs
@@ -452,6 +455,7 @@ pub fn State.take_answer(mut s: State, j: Job, move a: Answer) {
             s.todo.push(.Refresh)
             s.todo.push(.Manage(.Show(a.text.clone())))
         },
+        .Limits | .Codex => s.took_limits(j, a),
         // Without a title, the conversation keeps its first line.
         .Title => for x in mut s.sessions {
             if x.id == j.session && !a.text.is_empty() { x.title = a.text.clone() }
