@@ -47,3 +47,20 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 upstream = "src/freehand/runtime/auth.py"
 blood = ["agent/models.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# The window's look: colours, sizes, icons, layout and the names of its pages. The side panel has Activity only, and
+# Context, MCP servers and Skills say that they are not here yet.
+[[port]]
+upstream = "src/freehand/web/app.css"
+blood = ["app/theme.blood", "app/view.blood", "app/chat.blood", "app/menus.blood", "app/settings.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+[[port]]
+upstream = "src/freehand/web/app.js"
+blood = ["app/icons.blood", "app/view.blood", "app/chat.blood", "app/conversation.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+[[port]]
+upstream = "src/freehand/web/workbench.css"
+blood = ["app/menus.blood", "app/settings.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"

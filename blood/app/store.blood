@@ -14,12 +14,18 @@ pub struct Settings {
     /// The model that was chosen because the service offers it. Unlike a name that the person typed, it can be replaced
     /// when the service offers another.
     pub found: str = "",
+    pub light: bool = false,
+    pub compact: bool = false,
+    /// The size of conversation text, in pixels.
+    pub size: u64 = 14,
 }
 
 pub const FIRST_MODEL: str = "gpt-6-astra"
 
 pub const OPENAI: str = "https://api.openai.com/v1"
-pub const EFFORTS: [str; 4] = ["low", "medium", "high", "xhigh"]
+pub const EFFORTS: [str; 5] = ["low", "medium", "high", "xhigh", "max"]
+pub const EFFORT_NAMES: [str; 5] = ["Low", "Medium", "High", "Extra high", "Max"]
+pub const SIZES: [u64; 5] = [12, 13, 14, 15, 16]
 
 /// A separate folder from FreeHand's until the files are proven to work with both.
 pub fn app_home() -> str needs { std.sys.Env } {
@@ -28,7 +34,7 @@ pub fn app_home() -> str needs { std.sys.Env } {
     std.path.join(std.sys.home_dir() ?? ".", ".bloodyhands")
 }
 
-priv fn json_at(path: str) -> std.json.Value needs { std.sys.Fs } {
+fn json_at(path: str) -> std.json.Value needs { std.sys.Fs } {
     let raw = agent.read_optional(path) catch { std.sys.IoError { .. } => return .Null }
     std.json.Value.parse(raw ?? "") ?? .Null
 }
@@ -40,6 +46,10 @@ pub fn load_settings(home: str) -> Settings needs { std.sys.Fs } {
     if !agent.field(v, "reasoning_effort").is_empty() { s.effort = agent.field(v, "reasoning_effort") }
     if !agent.field(v, "api_base").is_empty() { s.api_base = agent.field(v, "api_base") }
     s.found = agent.field(v, "model_found")
+    s.light = agent.field(v, "theme") == "light"
+    s.compact = agent.field(v, "density") == "compact"
+    let size = agent.whole(v, "font_size")
+    for n in SIZES { if n == size { s.size = size } }
     s
 }
 
@@ -51,6 +61,9 @@ pub fn save_settings(home: str, s: Settings) needs { std.sys.Fs } fails { std.sy
     agent.put(mut v, "reasoning_effort", agent.text(s.effort))
     agent.put(mut v, "api_base", agent.text(s.api_base))
     agent.put(mut v, "model_found", agent.text(s.found))
+    agent.put(mut v, "theme", agent.text(if s.light { "light" } else { "dark" }))
+    agent.put(mut v, "density", agent.text(if s.compact { "compact" } else { "comfortable" }))
+    agent.put(mut v, "font_size", agent.count(s.size))
     let _ = agent.write_json("$home/settings.json", v)?
 }
 
@@ -98,23 +111,69 @@ pub struct Session {
     pub id: str,
     pub title: str,
     pub folder: str,
+    /// It belongs to no project: its folder is one that the app made for it.
+    pub own: bool = false,
+    /// When it last changed, in seconds since 1970.
+    pub changed: i64 = 0,
+    /// Its last turn ended in an error.
+    pub failed: bool = false,
+    pub model: str = "",
+    pub cost: Option<f64> = .None,
+    pub sent: u64 = 0,
+    pub received: u64 = 0,
 }
 
 pub fn session_dir(home: str, id: str) -> str { agent.native("$home/sessions/$id") }
+pub fn workspace_dir(home: str, id: str) -> str { agent.native("$home/workspaces/$id") }
 
-/// Every conversation, newest first.
-pub fn sessions(home: str) -> Vec<Session> needs { std.sys.Fs } {
-    let names: Vec<str> = []
-    let found = std.sys.Fs.list("$home/sessions") catch { std.sys.IoError { .. } => return [] }
-    for e in found { names.push(e.name.clone()) }
-    names.sort_by({ (a: str, b: str) -> Ordering => b.cmp(a) })
+priv fn changed_at(path: str) -> i64 needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.modified.ns / 1000000000 } catch { std.sys.IoError { .. } => 0 }
+}
+
+/// Every conversation in `sessions` or `trash`, the one that changed last first.
+pub fn sessions(home: str, part: str = "sessions") -> Vec<Session> needs { std.sys.Fs } {
     let out: Vec<Session> = []
-    for id in names {
-        let info = json_at("$home/sessions/$id/session.json")
+    let found = std.sys.Fs.list("$home/$part") catch { std.sys.IoError { .. } => return [] }
+    for e in found {
+        let id = e.name.clone()
+        let dir = "$home/$part/$id"
+        let info = json_at("$dir/session.json")
         if !info.is_object() { continue }
-        out.push(Session { id: id.clone(), title: agent.field(info, "title"), folder: agent.field(info, "cwd") })
+        let meta = json_at("$dir/.state/meta.json")
+        let config = json_at("$dir/config.json")
+        let changed = changed_at("$dir/log/journal.jsonl")
+        let folder = agent.field(info, "cwd")
+        // Prices are OpenAI's, so they say nothing about a model that another service runs.
+        let priced = (agent.child(meta, "cost_known").as_bool() ?? false)
+            && key_name(agent.field(config, "api_base")) == "OPENAI_API_KEY"
+        out.push(Session {
+            id: id.clone(), title: agent.field(info, "title"), own: folder == workspace_dir(home, id), folder,
+            changed: if changed > 0 { changed } else { changed_at("$dir/session.json") },
+            failed: agent.field(json_at("$dir/.state/done.json"), "status") == "error",
+            model: agent.field(config, "model"),
+            cost: if priced { .Some(agent.real(meta, "cost_usd")) } else { .None },
+            sent: agent.whole(meta, "input_tokens"), received: agent.whole(meta, "output_tokens"),
+        })
     }
+    out.sort_by({ (a: Session, b: Session) -> Ordering =>
+        if a.changed == b.changed { b.id.cmp(a.id) } else { b.changed.cmp(a.changed) }
+    })
     out
+}
+
+/// Moves a conversation to the trash, or back.
+pub fn move_session(home: str, id: str, from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(agent.native("$home/$to"))?
+    std.sys.Fs.rename(agent.native("$home/$from/$id"), agent.native("$home/$to/$id"))?
+}
+
+/// Deletes a conversation in the trash, and the workspace that was made for it. A project's folder is never touched.
+pub fn delete_session(home: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Ids come from the names of folders. Anything else must not become a path to delete.
+    if id.is_empty() || id.contains("/") || id.contains("\\") || id.contains("..") { return }
+    std.sys.Fs.remove_tree(agent.native("$home/trash/$id"))?
+    let made = workspace_dir(home, id)
+    if std.sys.Fs.exists(made)? { std.sys.Fs.remove_tree(made)? }
 }
 
 /// The first line of a message, short enough for the list.
@@ -157,6 +216,7 @@ pub fn without_context(message: str) -> str {
     message[at + 10..message.len()].trim()
 }
 
+/// Makes a conversation that works in `folder`, or in a workspace of its own when that is empty.
 pub fn create_session(home: str, folder: str, title: str, s: Settings) -> Session
     needs { Files } fails { std.sys.IoError } {
     let at = std.time.format_civil(std.time.local(std.sys.Clock.wall())?, "%Y%m%d-%H%M%S")
@@ -165,6 +225,9 @@ pub fn create_session(home: str, folder: str, title: str, s: Settings) -> Sessio
     for b in raw { tail.push_hex(b.to_u64(), 2, .Lower) }
     let id = "$at-${tail.into_str_lossy()}"
     let dir = session_dir(home, id)
+    let own = folder.is_empty()
+    let folder = if own { workspace_dir(home, id) } else { folder.clone() }
+    if own { std.sys.Fs.make_dir_all(folder)? }
     std.sys.Fs.make_dir_all("$dir/.state")?
     std.sys.write_text("$dir/prompt.md", prompt())?
     let cfg = agent.default_config()
@@ -184,7 +247,17 @@ pub fn create_session(home: str, folder: str, title: str, s: Settings) -> Sessio
     info.push("title", agent.text(title))
     info.push("interactive", agent.flag(true))
     let _ = agent.write_json("$dir/session.json", info.finish())?
-    Session { id, title: title.clone(), folder: folder.clone() }
+    Session { id, title: title.clone(), folder, own, changed: std.time.wall_ns() / 1000000000, model: s.model.clone() }
+}
+
+/// Changes the model and effort of an open conversation, which its next turn reads.
+pub fn change_model(home: str, id: str, model: str, effort: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "${session_dir(home, id)}/config.json"
+    let cfg = json_at(path)
+    if !cfg.is_object() { return }
+    agent.put(mut cfg, "model", agent.text(model))
+    agent.put(mut cfg, "reasoning_effort", agent.text(effort))
+    let _ = agent.write_json(path, cfg)?
 }
 
 pub fn forget(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {

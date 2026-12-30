@@ -1,0 +1,242 @@
+/// Draws a conversation, the start of a new one and the box that messages are written in.
+namespace bloodyhands
+
+priv fn chat_page(s: State, k: Look, mut v: ui.View<Msg>) {
+    header(s, k, mut v)
+    if s.current.is_empty() {
+        v.spacer("above", .Fixed(1.0), .Fill)
+        start(s, k, mut v)
+        composer(s, k, mut v)
+        // A little above the middle, where FreeHand has it.
+        v.spacer("below", .Fixed(1.0), .Fill)
+        v.spacer("lift", .Fixed(1.0), .Fixed(LIFT))
+        return
+    }
+    let side = v.style(ui.Style { pad: ui.Insets.xy(24.0, 0.0) })
+    v.scroll("talk", ui.Box { h: .Fill, style: side }) { mut v =>
+        // A scrolling box puts what it holds at its left, so a row centres the column.
+        v.row("middle", ui.Box { justify: .Center }) { mut v =>
+            let b = ui.Box { max_w: COLUMN_W, gap: 16.0, pad: ui.Insets.xy(0.0, 24.0) }
+            v.col("column", b) { mut v => talk(s, k, mut v) }
+        }
+    }
+    composer(s, k, mut v)
+}
+
+/// Room left under a new conversation.
+const LIFT: f32 = 60.0
+
+priv fn header(s: State, k: Look, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { pad: ui.Insets { left: 24.0, top: 0.0, right: 16.0, bottom: 0.0, specified: true } })
+    v.row("head", ui.Box { h: .Fixed(62.0), align: .Center, gap: 4.0, style: st }) { mut v =>
+        if !s.sidebar { icon_button(mut v, "side", "side", 32.0, "Show the sidebar", false, k, .Sidebar) }
+        v.col("titles", ui.Box { gap: 4.0 }) { mut v =>
+            if s.open() is .Some(x) {
+                let place = if x.own { "No project" } else { folder_name(x.folder) }
+                one_line(mut v, "crumb", if s.cost.is_empty() { place } else { "$place · ${s.cost}" }, k.t12_muted)
+            }
+            one_line(mut v, "title", s.title(), k.t14_strong)
+        }
+        if !s.current.is_empty() {
+            icon_button(mut v, "more", "more", 32.0, "More", s.over is .Menu, k, .Menu)
+        }
+        icon_button(mut v, "panel", "panel", 32.0, "Activity", s.activity, k, .Activity)
+    }
+}
+
+priv fn start(s: State, k: Look, mut v: ui.View<Msg>) {
+    v.col("start", ui.Box { align: .Center }) { mut v =>
+        brand(mut v, "name", s.logo.large, 71.0, k)
+        v.spacer("s1", .Fixed(1.0), .Fixed(40.0))
+        let st = v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(12.0, 0.0), hover_bg: .Some(k.p.hover) })
+        v.row("place", ui.Box { w: .Hug, h: .Fixed(34.0), gap: 8.0, align: .Center, style: st }) { mut v =>
+            v.on_click(.Places)
+            icon(mut v, "icon", "folder", 16.0, k.p.muted)
+            let name = if s.place.is_empty() { "Conversation" } else { folder_name(s.place) }
+            v.text_box("name", name, .Hug, .Hug, k.t14_strong)
+            icon(mut v, "open", "down", 14.0, k.p.muted)
+        }
+        v.spacer("s2", .Fixed(1.0), .Fixed(16.0))
+    }
+}
+
+priv fn talk(s: State, k: Look, mut v: ui.View<Msg>) {
+    let from = if s.entries.len() > s.shown { s.entries.len() - s.shown } else { 0 }
+    if from > 0 { push_button(mut v, "earlier", "Show earlier ($from)", .Quiet, k, .Earlier) }
+    for i in from..s.entries.len() {
+        v.col_ix(i, ui.Box {}) { mut v => entry(s, s.entries[i], k, mut v) }
+    }
+    if !s.live.is_empty() { v.col("live", ui.Box { gap: 10.0 }) { mut v => markdown(s.live, k, mut v) } }
+    if s.is_working() {
+        v.row("working", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            ui.kit.spinner(mut v, "spin", 13.0, k.p.muted)
+            let what = if s.stopping.contains(s.current) { "Stopping" } else { "Working" }
+            v.text_box("what", what, .Hug, .Hug, k.t13_muted)
+        }
+    }
+}
+
+/// The composer's parts, whose heights also place the menus above it.
+const BOX_H: f32 = 94.0
+const PASTE_H: f32 = 30.0
+const HINT_H: f32 = 40.0
+
+pub fn State.composer_height(s: State) -> f32 {
+    let notice: f32 = if s.notice.is_empty() { 0.0 } else { 30.0 }
+    BOX_H + HINT_H + s.pastes.len().to_f64().to_f32() * PASTE_H + notice
+}
+
+priv fn composer(s: State, k: Look, mut v: ui.View<Msg>) {
+    let side = v.style(ui.Style { pad: ui.Insets.xy(24.0, 0.0) })
+    v.row("write", ui.Box { justify: .Center, style: side }) { mut v => composer_box(s, k, mut v) }
+}
+
+priv fn composer_box(s: State, k: Look, mut v: ui.View<Msg>) {
+    v.col("composer", ui.Box { max_w: COLUMN_W }) { mut v =>
+        if !s.notice.is_empty() {
+            v.row("notice", ui.Box { h: .Fixed(30.0), align: .Center }) { mut v =>
+                one_line(mut v, "text", s.notice, k.problem)
+            }
+        }
+        for i in 0..s.pastes.len() {
+            v.row_ix(i, ui.Box { h: .Fixed(PASTE_H), gap: 8.0, align: .Center }) { mut v =>
+                icon(mut v, "icon", "copy", 14.0, k.p.muted)
+                one_line(mut v, "what", "Pasted text, ${s.pastes[i].lines().len()} lines", k.t12_muted)
+                icon_button(mut v, "drop", "close", 24.0, "Remove", false, k, .DropPaste(i))
+            }
+        }
+        let fresh = s.current.is_empty()
+        let st = v.style(ui.Style { radius: 16.0, bg: .Some(k.p.raised), border_w: 1.0,
+            border: .Some(if fresh { k.p.edge } else { k.p.hair }),
+            pad: ui.Insets { left: 6.0, top: 10.0, right: 10.0, bottom: 9.0, specified: true } })
+        v.col("box", ui.Box { h: .Fixed(BOX_H), style: st }) { mut v =>
+            let ink = if s.draft.value.is_empty() { k.p.faint } else { k.p.ink }
+            let field = v.style(ui.Style { bg: .Some(k.p.raised), hover_bg: .Some(k.p.raised), color: .Some(ink),
+                caret_ink: .Some(k.p.ink), pad: ui.Insets.xy(10.0, 8.0),
+                font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+            let hint = "Ask anything, or describe a task"
+            v.text_field("draft", hint, s.draft, ui.FieldSpec { h: .Fixed(40.0), style: field }) { move c =>
+                Msg.Draft(move c)
+            }
+            v.on_key(.Enter, ui.Mods {}, .Send)
+            v.spacer("push", .Fixed(1.0), .Fill)
+            v.row("line", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.spacer("push", .Fill, .Fixed(1.0))
+                model_button(s, k, mut v)
+                send_button(s, k, mut v)
+            }
+        }
+        let low = v.style(ui.Style { pad: ui.Insets { left: 6.0, top: 9.0, right: 0.0, bottom: 0.0, specified: true } })
+        v.row("hint", ui.Box { h: .Fixed(HINT_H), style: low }) { mut v =>
+            one_line(mut v, "text", "Enter sends · Commands run on this computer without asking first", k.t12_faint)
+        }
+    }
+}
+
+priv fn model_button(s: State, k: Look, mut v: ui.View<Msg>) {
+    let on = s.active()
+    let st = v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(9.0, 0.0), hover_bg: .Some(k.p.hover),
+        bg: if s.over is .Models { .Some(k.p.hover) } else { .None } })
+    v.row("model", ui.Box { w: .Hug, h: .Fixed(28.0), gap: 5.0, align: .Center, style: st }) { mut v =>
+        v.on_click(.Models)
+        let name = model_label(on.model)
+        if agent.char_count(name) > 46 { name = "${agent.head(name, 45)}…" }
+        v.text_box("name", name, .Hug, .Hug, k.t12)
+        let effort = EFFORT_NAMES[effort_index(on.effort)]
+        v.text_box("note", "· ${service_name(on.api_base)} · $effort", .Hug, .Hug, k.t12_muted)
+        icon(mut v, "open", "down", 13.0, k.p.muted)
+    }
+}
+
+priv fn send_button(s: State, k: Look, mut v: ui.View<Msg>) {
+    let stop = s.is_working()
+    let ready = if stop { !s.stopping.contains(s.current) } else { !s.message().is_empty() }
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(if ready { k.p.ink } else { k.p.edge }) })
+    let b = ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center, style: st }
+    v.row(if stop { "stop" } else { "send" }, b) { mut v =>
+        v.on_click(if stop { .Stop } else { .Send })
+        v.describe_label(if stop { "Stop" } else { "Send" })
+        icon(mut v, "icon", if stop { "stop" } else { "send" }, if stop { 24.0 } else { 16.0 }, k.p.bg)
+    }
+}
+
+priv fn entry(s: State, e: Entry, k: Look, mut v: ui.View<Msg>) {
+    match e {
+        .User { text } => v.row("user", ui.Box { justify: .End }) { mut v =>
+            let st = v.style(ui.Style { radius: 16.0, bg: .Some(k.p.strong), pad: ui.Insets.xy(15.0, 9.0) })
+            v.col("bubble", ui.Box { w: .Hug, max_w: 600.0, style: st }) { mut v =>
+                v.text_box("text", text, .Hug, .Hug, k.body)
+            }
+        },
+        .Reply { text, at } => v.col("reply", ui.Box { gap: 10.0 }) { mut v =>
+            markdown(text, k, mut v)
+            if !at.is_empty() {
+                v.row("foot", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    let done = s.copied == text
+                    let sign = if done { "check" } else { "copy" }
+                    icon_button(mut v, "copy", sign, 26.0, "Copy", false, k, .Copy(text.clone()))
+                    v.text_box("at", at, .Hug, .Hug, k.t12_faint)
+                }
+            }
+        },
+        .Note { text } => v.text("note", text, k.t13_muted),
+        .Problem { text } => v.text("problem", text, k.problem),
+        .Command(c) => step(s.opened.contains(c.id), c, k, mut v),
+    }
+}
+
+/// One command: a line that opens on what it printed.
+priv fn step(opened: bool, c: Command, k: Look, mut v: ui.View<Msg>) {
+    let running = c.state == "Running"
+    v.col("command", ui.Box { gap: 6.0 }) { mut v =>
+        let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(k.p.hover), pad: ui.Insets.xy(6.0, 0.0) })
+        v.row("top", ui.Box { h: .Fixed(26.0), gap: 10.0, align: .Center, style: st }) { mut v =>
+            v.on_click(.Toggle(c.id.clone()))
+            let ink = if c.failed { k.p.red } else if running { k.p.accent } else { k.p.edge }
+            let dot = v.style(ui.Style { radius: 3.5, bg: .Some(ink) })
+            v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot })
+            let lines = c.command.lines()
+            let first = if lines.is_empty() { "" } else { lines[0].clone() }
+            one_line(mut v, "text", if lines.len() > 1 { "$first …" } else { first }, k.code)
+            let took = if running { "" } else { " · ${agent.fixed(c.seconds, 1)}s" }
+            let red = v.style(ui.Style { color: .Some(k.p.red), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+            v.text_box("state", "${c.state}$took", .Hug, .Hug, if c.failed { red } else { k.t12_faint })
+            icon(mut v, "open", if opened { "down" } else { "chev" }, 13.0, k.p.faint)
+        }
+        // What is happening now needs no click.
+        let whole = if c.command.contains("\n") { "${c.command}\n\n${c.output}" } else { c.output.clone() }
+        let shown = if opened { whole.trim_end() } else if running { last_lines(c.output, 8) } else { "" }
+        if opened && shown.is_empty() { shown = "No output" }
+        if !shown.is_empty() { code_block(shown, k, mut v) }
+    }
+}
+
+priv fn code_block(text: str, k: Look, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(k.p.codebg), border_w: 1.0, border: .Some(k.p.hair),
+        pad: ui.Insets.xy(14.0, 10.0) })
+    v.col("code", ui.Box { style: st }) { mut v => v.text("text", text, k.code) }
+}
+
+pub fn last_lines(s: str, most: u64) -> str {
+    let lines = s.lines()
+    if lines.len() <= most { return s.clone() }
+    std.text.join(lines.slice(lines.len() - most, lines.len()), "\n")
+}
+
+priv fn markdown(text: str, k: Look, mut v: ui.View<Msg>) {
+    let parts = blocks(text)
+    for i in 0..parts.len() {
+        let b = parts[i]
+        v.row_at("part", i, ui.Box { gap: 8.0 }) { mut v =>
+            match b.kind {
+                .Paragraph => v.text("p", b.text, k.body),
+                .Heading => v.text("h", b.text, k.body_strong),
+                .Bullet => {
+                    v.text_box("dot", "•", .Fixed(12.0), .Hug, k.body)
+                    v.text("li", b.text, k.body)
+                },
+                .Code => code_block(b.text, k, mut v),
+            }
+        }
+    }
+}

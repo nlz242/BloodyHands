@@ -27,4 +27,8 @@ blood run upstream.main            # what changed on origin/main since each file
 The app keeps its settings, API keys and conversations in `~/.bloodyhands` (or `BLOODYHANDS_HOME`), apart from
 FreeHand's own folder. Closing the window stops the agent. Commands run in bash, so on Windows it needs Git for Windows.
 
+The window follows FreeHand's look. The logo is BloodyHands' own: its pictures are in `app/logo`, and
+`python3 app/logo/embed.py` puts them in the program after a change. The lettering is EB Garamond (SIL Open Font
+License), as outlines.
+
 On Linux, the window needs Clang 19, `wgpu-native` v29 and some system libraries: the workflow has the list.

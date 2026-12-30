@@ -2,21 +2,34 @@
 /// `todo`, which `Worker.run` carries out between frames.
 namespace bloodyhands
 
+/// What is open on top of the conversation.
 @derive(Copy, Eq)
-pub enum Page { Chat, Settings }
+pub enum Over { None, Search, Models, Places, Menu, Settings }
+
+@derive(Copy, Eq)
+pub enum Section {
+    General, Appearance, Shortcuts, Models, Context, Servers, Skills, Usage, Workspaces, Trash, About
+}
+
+@derive(Copy, Eq)
+pub enum Shown { Running, Failed, All }
 
 pub enum Msg {
     Tick
-    New
-    Open(u64)
-    Settings
+    Minute
+    /// A new conversation in a folder, or in none for "".
+    NewIn(str)
+    Open(str)
+    Settings(Section)
     Draft(ui.FieldChange)
     Folder(ui.FieldChange)
     Key(ui.FieldChange)
     Model(ui.FieldChange)
     Address(ui.FieldChange)
+    Query(ui.FieldChange)
     Effort(u64)
     ChooseFolder
+    UseFolder
     Send
     Stop
     Save
@@ -24,36 +37,86 @@ pub enum Msg {
     Earlier
     DropPaste(u64)
     Pick(u64)
+    Search
+    Models
+    Places
+    Menu
+    Close
+    Sidebar
+    Activity
+    Show(Shown)
+    Up
+    Down
+    Enter
+    /// The model and effort of the conversation in view.
+    Use { model: str, effort: str }
+    Copy(str)
+    Copied
+    Light(bool)
+    Compact(bool)
+    Size(u64)
+    OpenFolder(str)
+    ToTrash(str)
+    Restore(str)
+    Delete(str)
 }
 
 pub enum Task {
     Poll
+    Refresh
     Load
     ChooseFolder
     Start { message: str, folder: str }
     Stop
     Save
+    SaveLook
+    Use { model: str, effort: str }
+    OpenFolder(str)
+    ToTrash(str)
+    Restore(str)
+    Delete(str)
     /// The box lost the line breaks of a pasted text; the clipboard still has them.
     Paste { before: str }
+    Copy(str)
 }
 
 pub struct State {
+    pub logo: Logo = Logo {},
     pub home: str = "",
-    pub page: Page = .Chat,
+    pub over: Over = .None,
+    pub section: Section = .General,
+    pub sidebar: bool = true,
+    pub activity: bool = false,
+    pub showing: Shown = .Running,
+    /// The time, in seconds since 1970, for the ages in the lists.
+    pub now: i64 = 0,
     pub sessions: Vec<Session> = [],
+    pub trash: Vec<Session> = [],
+    /// The conversation in the trash whose deletion waits for a second click.
+    pub doomed: str = "",
     /// The open conversation's id, or "" for a new one.
     pub current: str = "",
     pub entries: Vec<Entry> = [],
     /// The reply that is arriving.
     pub live: str = "",
-    /// Which service answers, and what it cost.
-    pub service: str = "",
+    /// The open conversation's own model, effort and address.
+    pub chat: Settings = Settings {},
+    /// What the open conversation cost, where that is known.
+    pub cost: str = "",
     /// The ids of the conversations that are working.
     pub working: Vec<str> = [],
     pub stopping: Vec<str> = [],
     pub draft: ui.TextField = ui.TextField {},
     pub pastes: Vec<str> = [],
+    /// Where a new conversation works, or "" for a workspace of its own.
+    pub place: str = "",
+    /// The box for a folder's path in the list of places.
     pub folder: ui.TextField = ui.TextField {},
+    /// What is searched for, and which result Enter opens.
+    pub query: ui.TextField = ui.TextField {},
+    pub picked: u64 = 0,
+    /// The text that was copied a moment ago.
+    pub copied: str = "",
     pub key: ui.TextField = ui.TextField {},
     pub model: ui.TextField = ui.TextField {},
     pub address: ui.TextField = ui.TextField {},
@@ -80,6 +143,9 @@ pub struct State {
     pub follow: bool = true,
 }
 
+/// As in package.blood.
+pub const VERSION: str = "0.0.3"
+
 /// How many entries a conversation shows until earlier ones are asked for.
 pub const PAGE: u64 = 60
 
@@ -92,10 +158,58 @@ pub fn State.title(s: State) -> str {
 
 pub fn Session.label(x: Session) -> str { if x.title.is_empty() { "Untitled" } else { x.title.clone() } }
 
-pub fn State.current_folder(s: State) -> str {
-    for x in s.sessions { if x.id == s.current { return x.folder.clone() } }
-    s.folder.value.trim()
+/// The open conversation, if there is one.
+pub fn State.open(s: State) -> Option<Session> {
+    for x in s.sessions { if x.id == s.current { return .Some(x.clone()) } }
+    .None
 }
+
+/// The model, effort and address that the next message in view goes to.
+pub fn State.active(s: State) -> Settings { if s.current.is_empty() { s.settings.clone() } else { s.chat.clone() } }
+
+/// The folders that conversations worked in, the latest first, without the workspaces that the app made.
+pub fn State.projects(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in s.sessions { if !x.own && !out.contains(x.folder) { out.push(x.folder.clone()) } }
+    if !s.place.is_empty() && !out.contains(s.place) { out.push(s.place.clone()) }
+    out
+}
+
+/// The last part of a path, which is what a project is called.
+pub fn folder_name(path: str) -> str {
+    let parts = [p.clone() for p in path.replace("\\", "/").split("/") if !p.is_empty()]
+    if parts.is_empty() { path.clone() } else { parts[parts.len() - 1].clone() }
+}
+
+pub struct Found { pub group: str, pub title: str, pub note: str, pub msg: Msg }
+
+/// What the search box finds: conversations, projects and what the app can do.
+pub fn State.found(s: State) -> Vec<Found> {
+    let all: Vec<Found> = []
+    for x in s.sessions {
+        let note = if x.own { "No project" } else { folder_name(x.folder) }
+        all.push(Found { group: "Sessions", title: x.label(), note, msg: .Open(x.id.clone()) })
+    }
+    for p in s.projects() {
+        all.push(Found { group: "Projects", title: folder_name(p), note: p.clone(), msg: .NewIn(p.clone()) })
+    }
+    let act = "Actions"
+    all.push(Found { group: act.clone(), title: "New conversation", note: "Start without a project", msg: .NewIn("") })
+    all.push(Found { group: act.clone(), title: "Activity", note: "Side panel", msg: .Activity })
+    all.push(Found { group: act.clone(), title: "Show or hide the sidebar", note: "Ctrl+B", msg: .Sidebar })
+    for i in 0..SECTIONS.len() {
+        let (name, section) = SECTIONS[i]
+        all.push(Found { group: act.clone(), title: name.clone(), note: "Settings", msg: .Settings(section) })
+    }
+    let q = std.text.ascii_lower_str(s.query.value.trim())
+    [f.clone() for f in all if std.text.ascii_lower_str("${f.title} ${f.note}").contains(q)]
+}
+
+pub const SECTIONS: [(str, Section); 11] = [
+    ("General", .General), ("Appearance", .Appearance), ("Shortcuts", .Shortcuts), ("Models", .Models),
+    ("Context", .Context), ("MCP servers", .Servers), ("Skills", .Skills), ("Usage", .Usage),
+    ("Workspaces", .Workspaces), ("Trash", .Trash), ("About", .About),
+]
 
 /// The message to send: the text in the box, then what was pasted with line breaks.
 pub fn State.message(s: State) -> str {
@@ -105,34 +219,39 @@ pub fn State.message(s: State) -> str {
     std.text.join(parts, "\n\n")
 }
 
-pub fn draft_id() -> ui.Id { ui.key("root").child("main").child("composer").child("draft") }
+pub fn main_id() -> ui.Id { ui.key("root").child("app").child("main") }
+pub fn draft_id() -> ui.Id { main_id().child("write").child("composer").child("box").child("draft") }
+pub fn query_id() -> ui.Id {
+    let panel = ui.key("root").child("search").child("at").child("across").child("panel")
+    panel.child("query-row").child("query")
+}
 
 pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Tick => s.todo.push(.Poll),
-        .New => {
-            s.page = .Chat
-            s.current = ""
-            s.reset_view()
-            cmds.focus(draft_id())
-        },
-        .Open(i) => {
-            if i >= s.sessions.len() { return }
-            s.page = .Chat
-            s.current = s.sessions[i].id.clone()
+        .Minute => s.todo.push(.Refresh),
+        .NewIn(folder) => s.start_new(folder, mut cmds),
+        .Open(id) => {
+            s.over = .None
+            s.current = id
             s.reset_view()
             s.todo.push(.Load)
             cmds.focus(draft_id())
         },
-        .Settings => {
-            s.page = .Settings
+        .Settings(section) => {
+            s.over = .Settings
+            s.section = section
             s.notice = ""
-            s.key.set("")
-            s.model.set(s.settings.model)
-            s.filled = s.settings.found.clone()
-            s.address.set(s.settings.api_base)
-            s.look_up(s.settings.api_base)
-            for i in 0..EFFORTS.len() { if EFFORTS[i] == s.settings.effort { s.effort = i } }
+            s.doomed = ""
+            s.todo.push(.Refresh)
+            if section is .Models {
+                s.key.set("")
+                s.model.set(s.settings.model)
+                s.filled = s.settings.found.clone()
+                s.address.set(s.settings.api_base)
+                s.look_up(s.settings.api_base)
+                s.effort = effort_index(s.settings.effort)
+            }
         },
         .Draft(change) => {
             let before = s.draft.value.clone()
@@ -142,6 +261,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Folder(change) => { let _ = s.folder.apply_change(change) },
         .Key(change) => { let _ = s.key.apply_change(change) },
         .Model(change) => { let _ = s.model.apply_change(change) },
+        .Query(change) => {
+            let _ = s.query.apply_change(change)
+            s.picked = 0
+        },
         .Address(change) => {
             let before = s.address.value.clone()
             let _ = s.address.apply_change(change)
@@ -153,16 +276,18 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .Effort(i) => s.effort = i,
         .ChooseFolder => s.todo.push(.ChooseFolder),
+        .UseFolder => if !s.folder.value.trim().is_empty() {
+            s.place = s.folder.value.trim()
+            s.over = .None
+            cmds.focus(draft_id())
+        },
         .Send => {
             let message = s.message()
             if message.is_empty() || s.is_working() { return }
-            if s.current_folder().is_empty() {
-                s.notice = "Choose the folder to work in first."
-                return
-            }
             s.notice = ""
             s.follow = true
-            s.todo.push(.Start { message, folder: s.current_folder() })
+            let folder = if s.open() is .Some(x) { x.folder.clone() } else { s.place.clone() }
+            s.todo.push(.Start { message, folder })
         },
         .Stop => {
             if !s.is_working() || s.stopping.contains(s.current) { return }
@@ -178,7 +303,89 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.shown += PAGE
         },
         .DropPaste(i) => if i < s.pastes.len() { let _ = try s.pastes.remove(i) },
+        .Search => {
+            if s.over is .Search { s.over = .None; return }
+            s.over = .Search
+            s.query.set("")
+            s.picked = 0
+            cmds.focus(query_id())
+        },
+        .Models => {
+            s.over = if s.over is .Models { .None } else { .Models }
+            let at = plain_address(s.active().api_base)
+            if s.over is .Models && s.models_at != at { s.look_up(at) }
+        },
+        .Places => {
+            s.over = if s.over is .Places { .None } else { .Places }
+            s.folder.set("")
+        },
+        .Menu => s.over = if s.over is .Menu { .None } else { .Menu },
+        .Close => {
+            s.over = .None
+            s.doomed = ""
+            cmds.focus(draft_id())
+        },
+        .Sidebar => {
+            s.over = .None
+            s.sidebar = !s.sidebar
+        },
+        .Activity => {
+            s.over = .None
+            s.activity = !s.activity
+            s.todo.push(.Refresh)
+        },
+        .Show(which) => s.showing = which,
+        .Up => if s.picked > 0 { s.picked -= 1 },
+        .Down => if s.picked + 1 < s.found().len() { s.picked += 1 },
+        .Enter => {
+            let all = s.found()
+            if s.picked < all.len() { update(mut s, all[s.picked].msg.clone(), mut cmds) }
+        },
+        .Use { model, effort } => s.todo.push(.Use { model, effort }),
+        .Copy(text) => {
+            s.copied = text.clone()
+            s.todo.push(.Copy(text))
+            cmds.after(std.time.millis(1500), .Copied)
+        },
+        .Copied => s.copied = "",
+        .Light(on) => {
+            s.settings.light = on
+            s.todo.push(.SaveLook)
+        },
+        .Compact(on) => {
+            s.settings.compact = on
+            s.todo.push(.SaveLook)
+        },
+        .Size(i) => {
+            s.settings.size = SIZES[i]
+            s.todo.push(.SaveLook)
+        },
+        .OpenFolder(path) => {
+            if !(s.over is .Settings) { s.over = .None }
+            s.todo.push(.OpenFolder(path))
+        },
+        .ToTrash(id) => {
+            s.over = .None
+            if s.working.contains(id) { s.notice = "Stop this conversation before you delete it."; return }
+            s.todo.push(.ToTrash(id))
+        },
+        .Restore(id) => s.todo.push(.Restore(id)),
+        // Deleting for good cannot be undone, so it takes a second click.
+        .Delete(id) => if s.doomed == id { s.todo.push(.Delete(id)) } else { s.doomed = id },
     }
+}
+
+priv fn State.start_new(mut s: State, folder: str, mut cmds: ui.Cmds<Msg>) {
+    s.over = .None
+    s.current = ""
+    s.place = folder.clone()
+    s.reset_view()
+    cmds.focus(draft_id())
+}
+
+pub fn effort_index(name: str) -> u64 {
+    for i in 0..EFFORTS.len() { if EFFORTS[i] == name { return i } }
+    2
 }
 
 /// Asks for the models at an address, once the typing pauses.
@@ -207,7 +414,7 @@ pub fn State.offer(mut s: State, address: str, models: Vec<str>) -> bool {
     s.models = models.clone()
     s.models_at = address.clone()
     let old = s.settings.found.clone()
-    if s.page is .Settings && plain_address(s.address.value) == address {
+    if s.over is .Settings && s.section is .Models && plain_address(s.address.value) == address {
         let name = choice(s.model.value.trim(), s.filled, models)
         s.model.set(name)
         if models.contains(name) { s.filled = name }
@@ -227,10 +434,10 @@ pub fn State.keep_paste(mut s: State, before: str, pasted: str) {
     s.pastes.push(agent.unix_lines(pasted).trim_end())
 }
 
-priv fn State.reset_view(mut s: State) {
+pub fn State.reset_view(mut s: State) {
     s.entries = []
     s.live = ""
-    s.service = ""
+    s.cost = ""
     s.notice = ""
     s.opened = []
     s.shown = PAGE

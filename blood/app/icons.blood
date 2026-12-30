@@ -1,0 +1,88 @@
+/// The interface's icons, drawn as strokes on a 24 by 24 grid. They are FreeHand's paths, with every curve written as a
+/// cubic one.
+namespace bloodyhands
+
+pub fn icon_path(name: str) -> str {
+    match name {
+        "plus" => "M 12 5 L 12 19 M 5 12 L 19 12",
+        "search" => agent.joined([
+            "M 17.5 11 C 17.5 14.59 14.59 17.5 11 17.5 C 7.41 17.5 4.5 14.59 4.5 11 C 4.5 7.41 7.41 4.5 11 ",
+            "4.5 C 14.59 4.5 17.5 7.41 17.5 11 M 20 20 L 15.6 15.6",
+        ]),
+        "send" => "M 12 19 L 12 5 M 5 12 L 12 5 L 19 12",
+        "more" => "M 12 5 L 12.01 5 M 12 12 L 12.01 12 M 12 19 L 12.01 19",
+        "stop" => "M 8.5 8.5 L 15.5 8.5 L 15.5 15.5 L 8.5 15.5 L 8.5 8.5",
+        "close" => "M 6 6 L 18 18 M 18 6 L 6 18",
+        "check" => "M 5 12.5 L 9.5 17 L 19 7.5",
+        "chev" => "M 9 6 L 15 12 L 9 18",
+        "down" => "M 7 10 L 12 15 L 17 10",
+        "up" => "M 7 14 L 12 9 L 17 14",
+        "monitor" => "M 4 5 L 20 5 L 20 16 L 4 16 L 4 5 M 9 20 L 15 20 M 12 16 L 12 20",
+        "sun" => agent.joined([
+            "M 12 16 C 14.21 16 16 14.21 16 12 C 16 9.79 14.21 8 12 8 C 9.79 8 8 9.79 8 12 C 8 14.21 9.79 16 ",
+            "12 16 M 12 2.5 L 12 4.5 M 12 19.5 L 12 21.5 M 4.6 4.6 L 6 6 M 18 18 L 19.4 19.4 M 2.5 12 L 4.5 ",
+            "12 M 19.5 12 L 21.5 12 M 4.6 19.4 L 6 18 M 18 6 L 19.4 4.6",
+        ]),
+        "moon" => agent.joined([
+            "M 20 14.5 C 16.99 15.78 13.51 15.11 11.2 12.8 C 8.89 10.49 8.22 7.01 9.5 4 C 6.19 5.41 4.23 8.86 ",
+            "4.72 12.43 C 5.2 16 8 18.8 11.57 19.28 C 15.14 19.77 18.59 17.81 20 14.5",
+        ]),
+        "globe" => agent.joined([
+            "M 12 21 C 16.97 21 21 16.97 21 12 C 21 7.03 16.97 3 12 3 C 7.03 3 3 7.03 3 12 C 3 16.97 7.03 21 ",
+            "12 21 M 3.5 9 L 20.5 9 M 3.5 15 L 20.5 15 M 12 3 C 14.4 5.5 15.6 8.5 15.6 12 C 15.6 15.5 14.4 ",
+            "18.5 12 21 C 9.6 18.5 8.4 15.5 8.4 12 C 8.4 8.5 9.6 5.5 12 3",
+        ]),
+        "trash" => agent.joined([
+            "M 4 7 L 20 7 M 10 11 L 10 17 M 14 11 L 14 17 M 6 7 L 7 20 L 17 20 L 18 7 M 9 7 L 9 4 L 15 4 L 15 ",
+            "7",
+        ]),
+        "copy" => "M 9 9 L 19 9 L 19 19 L 9 19 L 9 9 M 5 15 L 5 5 L 15 5",
+        "side" => "M 4 5 L 20 5 L 20 19 L 4 19 L 4 5 M 9.5 5 L 9.5 19",
+        "folder" => "M 3 7 L 3 5 L 9 5 L 11 7 L 21 7 L 21 20 L 3 20 L 3 7",
+        "refresh" => agent.joined([
+            "M 20 5 L 20 10 L 15 10 M 20 10 C 18.84 6.46 15.41 4.19 11.7 4.52 C 8 4.84 5 7.67 4.48 11.35 C ",
+            "3.95 15.04 6.03 18.59 9.5 19.94 C 12.96 21.29 16.9 20.07 19 17",
+        ]),
+        "panel" => "M 4 5 L 20 5 L 20 19 L 4 19 L 4 5 M 14.5 5 L 14.5 19",
+        "gear" => agent.joined([
+            "M 10.2 5.3 L 10.6 2.9 L 13.4 2.9 L 13.8 5.3 L 15.5 6 L 17.4 4.6 L 19.4 6.6 L 18 8.5 L 18.7 10.2 ",
+            "L 21.1 10.6 L 21.1 13.4 L 18.7 13.8 L 18 15.5 L 19.4 17.4 L 17.4 19.4 L 15.5 18 L 13.8 18.7 L ",
+            "13.4 21.1 L 10.6 21.1 L 10.2 18.7 L 8.5 18 L 6.6 19.4 L 4.6 17.4 L 6 15.5 L 5.3 13.8 L 2.9 13.4 ",
+            "L 2.9 10.6 L 5.3 10.2 L 6 8.5 L 4.6 6.6 L 6.6 4.6 L 8.5 6 L 10.2 5.3 M 15 12 C 15 13.66 13.66 15 ",
+            "12 15 C 10.34 15 9 13.66 9 12 C 9 10.34 10.34 9 12 9 C 13.66 9 15 10.34 15 12",
+        ]),
+        "activity" => "M 3 12 L 7 12 L 10 5 L 14 19 L 17 12 L 21 12",
+        _ => "",
+    }
+}
+
+/// Draws a path of `M x y`, `L x y` and `C x y x y x y` steps in a box of `size` points.
+priv fn trace(path: str, size: f32, ink: ui.Color, mut c: ui.canvas.Ctx) {
+    let k = size / 24.0
+    let st = ui.canvas.StrokeStyle { width: 1.7 * k, ink, caps: ui.CAP_ROUND }
+    let steps = path.split(" ")
+    let at = ui.canvas.Pt.new(0.0, 0.0)
+    let i: u64 = 0
+    while i < steps.len() {
+        let count: u64 = if steps[i] == "C" { 3 } else { 1 }
+        if i + count * 2 >= steps.len() { return }
+        let p: Vec<ui.canvas.Pt> = []
+        for j in 0..count {
+            let x = std.num.parse_f64(steps[i + 1 + j * 2]) ?? 0.0
+            let y = std.num.parse_f64(steps[i + 2 + j * 2]) ?? 0.0
+            p.push(ui.canvas.Pt.new(x.to_f32() * k, y.to_f32() * k))
+        }
+        match steps[i].clone() {
+            "L" => c.line(at, p[0], st),
+            "C" => c.cubic_bezier(at, p[0], p[1], p[2], st),
+            _ => (),
+        }
+        at = p[count - 1]
+        i += 1 + count * 2
+    }
+}
+
+pub fn icon(mut v: ui.View<Msg>, key: str, name: str, size: f32, ink: ui.Color) {
+    let path = icon_path(name)
+    v.canvas_static(key, ui.Size.new(size, size)) { mut c => trace(path, size, ink, mut c) }
+}

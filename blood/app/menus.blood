@@ -1,0 +1,193 @@
+/// Draws what opens over the conversation: the search, and the menus for the model, the place and the conversation.
+namespace bloodyhands
+
+/// The left edge and the width of the column that the conversation and the composer share.
+priv fn column(s: State, w: f32) -> (f32, f32) {
+    let left: f32 = if s.sidebar { SIDE_W } else { 0.0 }
+    let right: f32 = if s.activity { panel_width(w) + 1.0 } else { 0.0 }
+    let room = w - left - right
+    let wide = if room - 48.0 < COLUMN_W { room - 48.0 } else { COLUMN_W }
+    (left + (room - wide) / 2.0, wide)
+}
+
+const START_H: f32 = 161.0
+const HEADER_H: f32 = 62.0
+
+/// The space above the logo of a new conversation, which is as large as the one below its composer.
+priv fn slack(s: State, h: f32) -> f32 {
+    let left = h - HEADER_H - START_H - s.composer_height() - LIFT
+    if left > 0.0 { left / 2.0 } else { 0.0 }
+}
+
+/// Everything behind an open menu, which closes it.
+priv fn behind(mut v: ui.View<Msg>) {
+    // Without a colour of its own, or a click would tint it.
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    v.row("behind", ui.Box { h: .Fill, style: st }) { mut v => v.on_click(.Close) }
+}
+
+/// A panel over the window, `x` from the left and `y` from the top, or from the bottom when `up`.
+priv fn over(mut v: ui.View<Msg>, key: str, x: f32, y: f32, up: bool, b: ui.Box, k: Look, scrim: Option<ui.Color>,
+    body: (mut ui.View<Msg>) -> ()) {
+    let clear = v.style(ui.Style { overlay: true, blocks_input: true, bg: scrim })
+    v.stack(key, ui.Box { h: .Fill, style: clear }) { mut v =>
+        shortcuts(mut v)
+        v.key(.Escape, ui.Mods {}, .Close)
+        behind(mut v)
+        v.col("at", ui.Box { h: .Fill }) { mut v =>
+            v.spacer("top", .Fixed(1.0), if up { .Fill } else { .Fixed(y) })
+            v.row("across", ui.Box {}) { mut v =>
+                v.spacer("left", .Fixed(x), .Fixed(1.0))
+                let radius: f32 = if scrim.is_some() { 16.0 } else { 12.0 }
+                let st = v.style(ui.Style { overlay: true, blocks_input: true, radius, bg: .Some(k.p.raised),
+                    border_w: 1.0, border: .Some(k.p.hair), shadow_blur: 24.0, shadow_dy: 10.0, shadow_alpha: 0.35,
+                    clip_children: true })
+                v.col("panel", ui.Box { style: st, ..b }) { mut v => body(mut v) }
+            }
+            if up { v.spacer("bottom", .Fixed(1.0), .Fixed(y)) }
+        }
+    }
+}
+
+/// A line of a menu. `sign` is an icon, or "" for none.
+priv fn choice_row(mut v: ui.View<Msg>, i: u64, sign: str, title: str, note: str, on: bool, k: Look, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(10.0, 0.0), hover_bg: .Some(k.p.hover),
+        bg: if on { .Some(k.p.fill) } else { .None } })
+    v.row_at("choice", i, ui.Box { h: .Fixed(34.0), gap: 9.0, align: .Center, style: st }) { mut v =>
+        v.on_click(msg.clone())
+        if !sign.is_empty() { icon(mut v, "icon", sign, 15.0, k.p.muted) }
+        one_line(mut v, "title", title, k.t13)
+        if !note.is_empty() { v.text_box("note", note, .Hug, .Hug, k.t12_muted) }
+    }
+}
+
+/// How much of a path fits at the end of a row: its end says more than its start.
+priv fn path_end(path: str) -> str {
+    let n = agent.char_count(path)
+    if n <= 40 { return path.clone() }
+    let skip = agent.head(path, n - 39).len()
+    "…${path[skip..path.len()]}"
+}
+
+priv fn model_menu(s: State, k: Look, mut v: ui.View<Msg>) {
+    let (left, wide) = column(s, v.width())
+    let bottom = if s.current.is_empty() { slack(s, v.height()) + LIFT } else { 0.0 }
+    let b = ui.Box { w: .Fixed(410.0), gap: 4.0, pad: ui.Insets.all(6.0) }
+    over(mut v, "models", left + wide - 53.0 - 410.0, bottom + 84.0, true, b, k, .None) { mut v =>
+        let on = s.active()
+        v.row("service", ui.Box { h: .Fixed(36.0), gap: 9.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            icon(mut v, "icon", "globe", 15.0, k.p.muted)
+            one_line(mut v, "name", service_name(on.api_base), k.t13_strong)
+        }
+        let known = s.models_at == plain_address(on.api_base)
+        let all = if known { s.models.clone() } else { [] }
+        if !all.contains(on.model) { all.push(on.model.clone()) }
+        let height = if all.len() < 7 { all.len().to_f64().to_f32() * 34.0 } else { 238.0 }
+        v.scroll("list", ui.Box { h: .Fixed(height) }) { mut v =>
+            for i in 0..all.len() {
+                let here = all[i] == on.model
+                let use_it = Msg.Use { model: all[i].clone(), effort: on.effort.clone() }
+                choice_row(mut v, i, if here { "check" } else { "" }, model_label(all[i]), "", here, k, use_it)
+            }
+        }
+        if s.looking {
+            v.row("asking", ui.Box { h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                one_line(mut v, "text", "Asking the service for its models", k.t12_faint)
+            }
+        }
+        line(mut v, "line", k)
+        v.row("effort-name", ui.Box { h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            one_line(mut v, "text", "Reasoning effort", k.t12_muted)
+        }
+        let pad = ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 4.0, specified: true }
+        v.row("effort-row", ui.Box { pad }) { mut v =>
+            segments(mut v, "effort", names_of_efforts(), effort_index(on.effort), true, k) { i =>
+                .Use { model: on.model.clone(), effort: EFFORTS[i].clone() }
+            }
+        }
+    }
+}
+
+pub fn names_of_efforts() -> Vec<str> { [EFFORT_NAMES[i].clone() for i in 0..EFFORT_NAMES.len()] }
+
+priv fn place_menu(s: State, k: Look, mut v: ui.View<Msg>) {
+    let (left, wide) = column(s, v.width())
+    let top = HEADER_H + slack(s, v.height()) + 71.0 + 40.0 + 40.0
+    let b = ui.Box { w: .Fixed(420.0), gap: 2.0, pad: ui.Insets.all(6.0) }
+    over(mut v, "places", left + wide / 2.0 - 210.0, top, false, b, k, .None) { mut v =>
+        let none = s.place.is_empty()
+        choice_row(mut v, 0, if none { "check" } else { "folder" }, "Conversation", "A folder of its own", none, k,
+            .NewIn(""))
+        let all = s.projects()
+        for i in 0..all.len() {
+            if i >= 6 { break }
+            let on = all[i] == s.place
+            let sign = if on { "check" } else { "folder" }
+            choice_row(mut v, i + 1, sign, folder_name(all[i]), path_end(all[i]), on, k, .NewIn(all[i].clone()))
+        }
+        line(mut v, "line", k)
+        v.row("typed", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets.all(6.0) }) { mut v =>
+            let field = field_style(mut v, s.folder.value.is_empty(), k)
+            v.text_field("path", "Path of a project's folder", s.folder, ui.FieldSpec { style: field }) { move c =>
+                Msg.Folder(move c)
+            }
+            v.on_key(.Enter, ui.Mods {}, .UseFolder)
+            v.on_key(.Escape, ui.Mods {}, .Close)
+            push_button(mut v, "use", "Use", .Quiet, k, .UseFolder)
+            if std.os.target() is .Windows { push_button(mut v, "choose", "Browse", .Quiet, k, .ChooseFolder) }
+        }
+    }
+}
+
+priv fn chat_menu(s: State, k: Look, mut v: ui.View<Msg>) {
+    let .Some(x) = s.open() else { return }
+    let edge: f32 = if s.activity { panel_width(v.width()) + 1.0 } else { 0.0 }
+    let b = ui.Box { w: .Fixed(230.0), pad: ui.Insets.all(6.0) }
+    over(mut v, "menu", v.width() - edge - 230.0 - 48.0, 54.0, false, b, k, .None) { mut v =>
+        choice_row(mut v, 0, "folder", "Open folder", "", false, k, .OpenFolder(x.folder.clone()))
+        choice_row(mut v, 1, "copy", "Copy folder path", "", false, k, .Copy(x.folder.clone()))
+        choice_row(mut v, 2, "trash", "Move to trash", "", false, k, .ToTrash(x.id.clone()))
+    }
+}
+
+priv fn search_box(s: State, k: Look, mut v: ui.View<Msg>) {
+    let wide: f32 = if v.width() < 708.0 { v.width() - 48.0 } else { 660.0 }
+    let all = s.found()
+    over(mut v, "search", (v.width() - wide) / 2.0, 100.0, false, ui.Box { w: .Fixed(wide) }, k, .Some(k.p.scrim)) {
+        mut v =>
+        let pad = ui.Insets { left: 14.0, top: 14.0, right: 14.0, bottom: 0.0, specified: true }
+        v.col("top", ui.Box { gap: 10.0, pad }) { mut v =>
+            v.text_box("name", "Go anywhere", .Fill, .Hug, k.t12_muted)
+        }
+        let field = v.style(ui.Style { radius: 10.0, bg: .Some(k.p.bg), border_w: 1.0, border: .Some(k.p.edge),
+            hover_bg: .Some(k.p.bg), color: .Some(if s.query.value.is_empty() { k.p.faint } else { k.p.ink }),
+            caret_ink: .Some(k.p.ink), pad: ui.Insets.xy(14.0, 8.0), font: ui.Font.sized(16.0, ui.FACE_REGULAR) })
+        v.row("query-row", ui.Box { pad: ui.Insets.all(12.0) }) { mut v =>
+            let hint = "Search sessions, projects and actions"
+            v.text_field("query", hint, s.query, ui.FieldSpec { h: .Fixed(42.0), style: field }) { move c =>
+                Msg.Query(move c)
+            }
+            v.on_key(.Enter, ui.Mods {}, .Enter)
+            v.on_key(.Up, ui.Mods {}, .Up)
+            v.on_key(.Escape, ui.Mods {}, .Close)
+            v.on_key(.Down, ui.Mods {}, .Down)
+        }
+        v.scroll("list", ui.Box { h: .Fixed(430.0), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            if all.is_empty() { v.text("none", "Nothing found", k.t13_muted) }
+            let group = ""
+            for i in 0..all.len() {
+                if all[i].group != group {
+                    group = all[i].group.clone()
+                    v.row(group, ui.Box { h: .Fixed(30.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                        one_line(mut v, "text", group, k.t12_muted)
+                    }
+                }
+                choice_row(mut v, i, "", all[i].title, path_end(all[i].note), i == s.picked, k, all[i].msg.clone())
+            }
+        }
+        line(mut v, "line", k)
+        v.row("foot", ui.Box { h: .Fixed(38.0), align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            one_line(mut v, "text", "↑↓ to choose · Enter to open · Esc to close", k.t12_faint)
+        }
+    }
+}

@@ -7,14 +7,20 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
 
 priv fn sample() -> State {
     let s = State { has_key: true }
-    s.folder.set("/work")
-    s.sessions.push(Session { id: "a", title: "First", folder: "/one" })
+    s.place = "/work"
+    s.sessions.push(Session { id: "a", title: "First", folder: "/one", own: true })
     s.sessions.push(Session { id: "b", title: "Second", folder: "/two" })
     s
 }
 
+priv fn side() -> ui.Id { ui.key("root").child("app").child("side") }
+priv fn page(section: str) -> ui.Id {
+    let panel = ui.key("root").child("settings").child("at").child("across").child("panel")
+    panel.child("split").child("page").child("scroll").child(section)
+}
+
 priv fn scene(s: State) -> ui.Scene<Msg> {
-    let w = ui.Scene.open<Msg>(512, 1080.0, 720.0)
+    let w = ui.Scene.open<Msg>(512, 1080.0, 1400.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     w
@@ -23,7 +29,7 @@ priv fn scene(s: State) -> ui.Scene<Msg> {
 test "clicking a conversation opens it" {
     let s = sample()
     let w = scene(s)
-    w.input_with(mut s, .Activate { id: ui.key("root").child("side").child("sessions").index(1) }, draw, on)
+    w.input_with(mut s, .Activate { id: side().child("sessions").child("session-b") }, draw, on)
     assert s.current == "b"
     assert s.todo.len() == 1 && s.todo[0] is .Load
 }
@@ -34,20 +40,18 @@ test "Send asks for a turn with the message and the pasted text" {
     s.keep_paste("Fix this:", "one\r\ntwo\r\n")
     assert s.draft.value == "Fix this:" && s.pastes.len() == 1
     let w = scene(s)
-    let line = ui.key("root").child("main").child("composer").child("line")
-    w.input_with(mut s, .Activate { id: line.child("send") }, draw, on)
+    let box_id = main_id().child("write").child("composer").child("box")
+    w.input_with(mut s, .Activate { id: box_id.child("line").child("send") }, draw, on)
     assert s.todo.len() == 1
     assert s.todo[0] is .Start { message, folder } && message == "Fix this:\n\none\ntwo" && folder == "/work"
 }
 
-test "nothing is sent without a message, without a folder or while the conversation works" {
+test "nothing is sent without a message or while the conversation works" {
     let s = sample()
     let cmds = ui.Cmds.new<Msg>()
     update(mut s, .Send, mut cmds)
+    assert s.todo.is_empty()
     s.draft.set("hello")
-    s.folder.set("")
-    update(mut s, .Send, mut cmds)
-    assert !s.notice.is_empty()
     s.current = "a"
     s.working.push("a")
     update(mut s, .Send, mut cmds)
@@ -57,14 +61,113 @@ test "nothing is sent without a message, without a folder or while the conversat
     assert s.todo.len() == 1 && s.todo[0] is .Stop
 }
 
-test "the settings page draws and saves" {
+test "without a project, a message asks for a workspace" {
     let s = sample()
     let cmds = ui.Cmds.new<Msg>()
-    update(mut s, .Settings, mut cmds)
+    update(mut s, .NewIn(""), mut cmds)
+    s.draft.set("hello")
+    update(mut s, .Send, mut cmds)
+    assert s.todo[0] is .Start { folder, .. } && folder.is_empty()
+}
+
+test "the settings draw, every page, and save" {
+    let s = sample()
+    let cmds = ui.Cmds.new<Msg>()
+    s.trash.push(Session { id: "c", title: "Third", folder: "/two" })
+    for i in 0..SECTIONS.len() {
+        update(mut s, .Settings(SECTIONS[i].1), mut cmds)
+        let _ = scene(s)
+    }
+    update(mut s, .Settings(.Models), mut cmds)
+    s.todo = []
     assert s.model.value == "gpt-6-astra" && s.address.value == OPENAI && s.effort == 2
-    let w = scene(s)
-    w.input_with(mut s, .Activate { id: ui.key("root").child("main").child("form").child("save") }, draw, on)
+    update(mut s, .Save, mut cmds)
     assert s.todo.len() == 1 && s.todo[0] is .Save
+}
+
+test "the search finds conversations, projects and pages, and opens the chosen one" {
+    let s = sample()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Search, mut cmds)
+    let _ = scene(s)
+    assert s.over is .Search && s.found()[0].title == "First"
+    s.query.set("USAGE")
+    let hits = s.found()
+    assert hits.len() == 1 && hits[0].title == "Usage"
+    s.query.set("second")
+    update(mut s, .Down, mut cmds)
+    assert s.picked == 0
+    update(mut s, .Enter, mut cmds)
+    assert s.current == "b" && s.over is .None
+    // The project that was started in, the one of the second conversation, and no workspace.
+    s.place = "C:\\code\\mine"
+    assert s.projects() == ["/two", "C:\\code\\mine"] && folder_name(s.place) == "mine"
+}
+
+test "the menus and the activity panel draw" {
+    let s = sample()
+    let cmds = ui.Cmds.new<Msg>()
+    for m in [Msg.Models, Msg.Places, Msg.Activity, Msg.Sidebar] {
+        update(mut s, m.clone(), mut cmds)
+        let _ = scene(s)
+    }
+    update(mut s, .Open("a"), mut cmds)
+    update(mut s, .Menu, mut cmds)
+    let _ = scene(s)
+    assert s.over is .Menu && s.activity && !s.sidebar
+    s.working.push("a")
+    update(mut s, .ToTrash("a"), mut cmds)
+    assert !s.notice.is_empty()
+}
+
+test "deleting for good takes two clicks on the same conversation" {
+    let s = sample()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Delete("a"), mut cmds)
+    update(mut s, .Delete("b"), mut cmds)
+    assert s.todo.is_empty()
+    update(mut s, .Delete("b"), mut cmds)
+    assert s.todo.len() == 1 && s.todo[0] is .Delete(id) && id == "b"
+}
+
+test "a deleted conversation takes its own workspace with it, but never a project's folder" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("trash")?
+        defer std.test.TempDir.close_quiet(move t)
+        let home = "${t.path()}/home"
+        let project = agent.native("${t.path()}/project")
+        std.sys.Fs.make_dir_all(project)?
+        let one = create_session(home, "", "One", Settings {})?
+        let two = create_session(home, project, "Two", Settings {})?
+        assert one.own && !two.own && std.sys.Fs.exists(one.folder)?
+        change_model(home, two.id, "other", "low")?
+        for x in sessions(home) { assert x.own == (x.id == one.id) && (x.model == "other") == !x.own }
+        for x in [one.clone(), two.clone()] { move_session(home, x.id, "sessions", "trash")? }
+        assert sessions(home).is_empty() && sessions(home, "trash").len() == 2
+        move_session(home, two.id, "trash", "sessions")?
+        assert sessions(home).len() == 1
+        move_session(home, two.id, "sessions", "trash")?
+        delete_session(home, "..")?
+        for x in [one.clone(), two.clone()] { delete_session(home, x.id)? }
+        assert sessions(home, "trash").is_empty() && !(std.sys.Fs.exists(one.folder)?) && std.sys.Fs.exists(project)?
+        assert std.sys.Fs.exists("$home/trash")?
+    }
+}
+
+test "names and ages read as in FreeHand" {
+    assert model_label("gpt-6-astra") == "GPT-6 Astra"
+    assert model_label("qwen4-35b-a3b-gsq-rco-q4_k_s-abliterated") == "Qwen4 35b A3b Gsq Rco Q4_k_s Abliterated"
+    assert model_label("acme/glm-5") == "GLM 5" && model_label("") == ""
+    assert age(1000, 990) == "now" && age(8000, 0) == "2h" && age(8000, 7600) == "6m" && age(700000, 0) == "1w"
+    assert service_name("http://127.0.0.1:8080/v1") == "127.0.0.1:8080"
+}
+
+test "every icon has a path, and the logo's pictures can be read" {
+    for n in ["plus", "search", "send", "more", "stop", "close", "check", "chev", "down", "globe", "trash", "copy",
+        "side", "folder", "refresh", "panel", "gear", "activity"] { assert icon_path(n).starts_with("M ") }
+    for p in [SMALL_DARK_PNG, SMALL_LIGHT_PNG, LARGE_DARK_PNG, LARGE_LIGHT_PNG, TILE_PNG] {
+        assert picture(p) is .Some(x) && x.pixels.len() == x.w.to_u64() * x.h.to_u64() * 4
+    }
 }
 
 test "the journal becomes a conversation" {
@@ -110,22 +213,22 @@ test "the folder dialog's answer goes in the folder box" {
         let t = std.test.TempDir.with_prefix("pick")?
         defer std.test.TempDir.close_quiet(move t)
         let s = State { home: t.path(), choosing: true }
-        s.folder.set("/before")
+        s.place = "/before"
         chosen_folder(mut s)?
-        assert s.choosing && s.folder.value == "/before"
+        assert s.choosing && s.place == "/before"
         std.sys.write_text("${s.home}/folder.txt", "/after")?
         chosen_folder(mut s)?
-        assert !s.choosing && s.folder.value == "/after"
+        assert !s.choosing && s.place == "/after"
         std.sys.write_text("${s.home}/folder.txt", "")?
         chosen_folder(mut s)?
-        assert s.folder.value == "/after"
+        assert s.place == "/after"
     }
 }
 
 test "an amount is shown only for OpenAI's own service" {
-    assert service_text(OPENAI, .Some(0.021)) == "api.openai.com  ·  $$0.02"
-    assert service_text(OPENAI, .None) == "api.openai.com"
-    assert service_text("http://localhost:11434/v1", .Some(0.021)) == "localhost"
+    assert cost_text(OPENAI, .Some(0.021)) == "$$0.02"
+    assert cost_text(OPENAI, .None).is_empty()
+    assert cost_text("http://localhost:11434/v1", .Some(0.021)).is_empty()
 }
 
 test "the lists of models that services send are read" {
@@ -140,7 +243,7 @@ test "the only model of a service is chosen, but not over a name that was typed"
     let local = "http://127.0.0.1:8080/v1"
     let s = State { settings: Settings { api_base: "$local/" } }
     let cmds = ui.Cmds.new<Msg>()
-    update(mut s, .Settings, mut cmds)
+    update(mut s, .Settings(.Models), mut cmds)
     assert s.looking && s.wanted == local
     assert s.offer(local, ["qwen"])
     assert s.settings.model == "qwen" && s.model.value == "qwen" && !s.looking
@@ -159,13 +262,13 @@ test "among several models the person chooses" {
     assert choice("b", "", ["a", "b"]) == "b"
     let s = State {}
     let cmds = ui.Cmds.new<Msg>()
-    update(mut s, .Settings, mut cmds)
+    update(mut s, .Settings(.Models), mut cmds)
     assert !s.looking
     s.address.set("http://localhost:1234/v1")
     assert !s.offer("http://localhost:1234/v1", ["a", "b"])
     let w = scene(s)
-    let form = ui.key("root").child("main").child("form")
-    w.input_with(mut s, .Activate { id: form.child("models").index(1) }, draw, on)
+    let list = page("Models").child("form").child("rows").child("models")
+    w.input_with(mut s, .Activate { id: list.child("choice").index(1) }, draw, on)
     assert s.model.value == "b"
 }
 

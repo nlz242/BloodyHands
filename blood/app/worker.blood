@@ -26,10 +26,10 @@ pub fn Worker.open(mut w: Worker, mut s: State, home: str) needs { Files } {
     s.home = home.clone()
     s.settings = load_settings(home)
     s.has_key = has_key(home, s.settings.api_base)
+    s.now = std.time.wall_ns() / 1000000000
     s.sessions = sessions(home)
     // Another model may have been loaded since the last time.
     if key_name(s.settings.api_base) != "OPENAI_API_KEY" { s.look_up(s.settings.api_base) }
-    if s.sessions.len() > 0 { s.folder.set(s.sessions[0].folder) }
     for x in s.sessions {
         if busy(session_dir(home, x.id)) {
             s.working.push(x.id.clone())
@@ -57,6 +57,7 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
     needs { Files } fails { std.sys.IoError } {
     match t {
         .Poll => w.poll(mut s)?,
+        .Refresh => refresh(mut s),
         .Load => load(mut s),
         .ChooseFolder => choose_folder(mut s)?,
         .Start { message, folder } => w.start(mut s, message, folder)?,
@@ -65,18 +66,51 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
             for r in mut w.running { if r.id == s.current { r.stop_ms = w.clock.elapsed_ms() } }
         },
         .Save => save(mut s)?,
+        .SaveLook => save_settings(s.home, s.settings)?,
+        .Use { model, effort } => {
+            if s.current.is_empty() {
+                s.settings.found = if s.models.contains(model) { model.clone() } else { "" }
+                s.settings.model = model.clone()
+                s.settings.effort = effort.clone()
+                save_settings(s.home, s.settings)?
+            } else {
+                change_model(s.home, s.current, model, effort)?
+                load(mut s)
+            }
+        },
+        .OpenFolder(path) => open_folder(path)?,
+        .ToTrash(id) => {
+            move_session(s.home, id, "sessions", "trash")?
+            if s.current == id {
+                s.current = ""
+                s.reset_view()
+            }
+            refresh(mut s)
+        },
+        .Restore(id) => {
+            move_session(s.home, id, "trash", "sessions")?
+            refresh(mut s)
+        },
+        .Delete(id) => {
+            s.doomed = ""
+            delete_session(s.home, id)?
+            refresh(mut s)
+        },
         // The clipboard belongs to the window, so main handles it.
-        .Paste { .. } => (),
+        .Paste { .. } | .Copy(_) => (),
     }
 }
 
 priv fn Worker.start(mut w: Worker, mut s: State, message: str, folder: str) needs { Files } fails { std.sys.IoError } {
-    if !s.has_key && key_name(s.settings.api_base) == "OPENAI_API_KEY" {
+    if !has_key(s.home, s.active().api_base) && key_name(s.active().api_base) == "OPENAI_API_KEY" {
         s.notice = "Add your OpenAI API key in Settings first."
         return
     }
+    // Without a folder, the conversation gets one of its own.
     let place = agent.native(folder)
-    let is_folder = try { std.sys.Fs.list(place)?; true } catch { std.sys.IoError { .. } => false }
+    let is_folder = try { if !place.is_empty() { std.sys.Fs.list(place)? }; true } catch {
+        std.sys.IoError { .. } => false,
+    }
     if !is_folder {
         s.notice = "This folder cannot be opened: $folder"
         return
@@ -84,6 +118,7 @@ priv fn Worker.start(mut w: Worker, mut s: State, message: str, folder: str) nee
     if s.current.is_empty() {
         let made = create_session(s.home, place, title_of(message), s.settings)?
         s.current = made.id.clone()
+        s.chat = s.settings.clone()
         let all: Vec<Session> = [made]
         for x in s.sessions { all.push(x.clone()) }
         s.sessions = all
@@ -96,6 +131,23 @@ priv fn Worker.start(mut w: Worker, mut s: State, message: str, folder: str) nee
     s.pastes = []
     // Shown at once; the journal has it a moment later.
     s.entries.push(.User { text: message.clone() })
+}
+
+/// Reads the lists again: ages, usage and the trash.
+priv fn refresh(mut s: State) needs { std.sys.Clock, std.sys.Fs } {
+    s.now = std.time.wall_ns() / 1000000000
+    s.sessions = sessions(s.home)
+    s.trash = sessions(s.home, "trash")
+}
+
+/// Shows a folder in the system's file manager.
+priv fn open_folder(path: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command(if std.os.target() is .Windows { "explorer.exe" } else { "xdg-open" })
+    std.sys.arg(mut c, path)
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .MergeStdout, own_group: true, reset_sigpipe: true,
+    })?
+    let _ = release(move child)?
 }
 
 /// Reads what the working conversations wrote since the last look, and notices the ones that ended.
@@ -122,6 +174,7 @@ priv fn Worker.poll(mut w: Worker, mut s: State) needs { Files } fails { std.sys
         load(mut s)
         s.notice = if done { ended(dir) } else { "The agent stopped unexpectedly. Send a message to continue." }
     }
+    if left.len() < w.running.len() { refresh(mut s) }
     w.running = left
     if s.is_working() { load(mut s) }
 }
@@ -166,7 +219,7 @@ priv fn ended(dir: str) -> str needs { std.sys.Fs } {
 }
 
 /// Reads the open conversation.
-priv fn load(mut s: State) needs { std.sys.Fs } {
+priv fn load(mut s: State) needs { std.sys.Clock, std.sys.Fs } {
     if s.current.is_empty() { return }
     let dir = session_dir(s.home, s.current)
     let working = s.is_working()
@@ -178,24 +231,28 @@ priv fn load(mut s: State) needs { std.sys.Fs } {
         let live = agent.read_optional("$dir/.state/live.txt") catch { std.sys.IoError { .. } => .None }
         // Until the next reply begins, the file still holds the last one, which the journal has too.
         let shown = false
-        for e in s.entries { if e is .Reply { text } && text == (live ?? "") { shown = true } }
+        for e in s.entries { if e is .Reply { text, .. } && text == (live ?? "") { shown = true } }
         if !shown { s.live = live ?? "" }
     }
-    let config = agent.read_optional("$dir/config.json") catch { std.sys.IoError { .. } => .None }
-    let address = agent.field(std.json.Value.parse(config ?? "") ?? .Null, "api_base")
-    let raw = agent.read_optional("$dir/.state/meta.json") catch { std.sys.IoError { .. } => .None }
-    let meta = std.json.Value.parse(raw ?? "") ?? .Null
+    let config = json_at("$dir/config.json")
+    s.chat = Settings { model: agent.field(config, "model"), effort: agent.field(config, "reasoning_effort"),
+        api_base: agent.field(config, "api_base") }
+    let meta = json_at("$dir/.state/meta.json")
     let known = agent.child(meta, "cost_known").as_bool() ?? false
-    let model = agent.field(std.json.Value.parse(config ?? "") ?? .Null, "model")
-    s.service = "$model  ·  ${service_text(address, if known { .Some(agent.real(meta, "cost_usd")) } else { .None })}"
+    s.cost = cost_text(s.chat.api_base, if known { .Some(agent.real(meta, "cost_usd")) } else { .None })
 }
 
-/// Which service answers, and what it cost. The amount comes from OpenAI's list prices for the model's name, so it
-/// means nothing at another address, where a model of the same name can be free.
-pub fn service_text(address: str, cost: Option<f64>) -> str {
-    let host = agent.host_of(address)
-    if key_name(address) == "OPENAI_API_KEY" && cost is .Some(usd) { return "$host  ·  $$${agent.fixed(usd, 2)}" }
-    host
+/// What a conversation cost. The amount comes from OpenAI's list prices for the model's name, so it means nothing at
+/// another address, where a model of the same name can be free.
+pub fn cost_text(address: str, cost: Option<f64>) -> str {
+    if key_name(address) == "OPENAI_API_KEY" && cost is .Some(usd) { "$$${agent.fixed(usd, 2)}" } else { "" }
+}
+
+/// Which service answers: its host, and its port where the address has one.
+pub fn service_name(address: str) -> str {
+    let after = address.find("://") ?? return address.clone()
+    let rest = address[after + 3..address.len()].clone()
+    rest.split("/")[0].clone()
 }
 
 /// Shows Windows' folder dialog from PowerShell, in a process of its own so that the window keeps working. Blood 0.0.26
@@ -227,7 +284,10 @@ priv fn chosen_folder(mut s: State) needs { std.sys.Fs } fails { std.sys.IoError
     let answer = "${s.home}/folder.txt"
     if agent.read_optional(answer)? is .Some(path) {
         s.choosing = false
-        if !path.trim().is_empty() { s.folder.set(path.trim()) }
+        if !path.trim().is_empty() {
+            s.place = path.trim()
+            s.over = .None
+        }
         forget(answer)?
     }
 }
@@ -245,7 +305,7 @@ priv fn save(mut s: State) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoE
         return
     }
     let found = if s.models_at == plain_address(address) && s.models.contains(model) { model.clone() } else { "" }
-    s.settings = Settings { model, effort: EFFORTS[s.effort].clone(), api_base: address.clone(), found }
+    s.settings = Settings { model, effort: EFFORTS[s.effort].clone(), api_base: address.clone(), found, ..s.settings }
     save_settings(s.home, s.settings)?
     if !s.key.value.trim().is_empty() {
         save_key(s.home, key_name(address), s.key.value.trim())?

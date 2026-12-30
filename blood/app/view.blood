@@ -1,261 +1,186 @@
-/// Draws the window.
+/// Draws the window: the sidebar, the conversation and the activity panel, with at most one thing on top of them.
 namespace bloodyhands
 
-priv const DARK: ui.tokens.Theme = ui.tokens.Theme.Dark
-
-struct Look { t: ui.Theme, title: ui.StyleId, strong: ui.StyleId, muted: ui.StyleId, body: ui.StyleId, code: ui.StyleId,
-    card: ui.StyleId, bubble: ui.StyleId, field: ui.StyleId, problem: ui.StyleId }
-
-priv fn look(mut v: ui.View<Msg>) -> Look {
-    let t = ui.Theme.dark()
-    let body = ui.Font.sized(14.0, ui.FACE_REGULAR)
-    body.line_height = 21.0
-    let mono = ui.Font.sized(12.5, ui.FACE_MONO)
-    mono.line_height = 18.0
-    let card = ui.Style { radius: 10.0, bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border),
-        pad: ui.Insets.xy(14.0, 10.0) }
-    Look {
-        title: v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD) }),
-        strong: v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }),
-        muted: v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(12.5, ui.FACE_REGULAR) }),
-        body: v.style(ui.Style { font: body }),
-        code: v.style(ui.Style { font: mono }),
-        card: v.style(card),
-        bubble: v.style(ui.Style { bg: .Some(t.border), border_w: 0.0, ..card }),
-        field: v.style(ui.Style { radius: 8.0, bg: .Some(t.bg), border_w: 1.0, border: .Some(t.border),
-            pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(14.0, ui.FACE_REGULAR) }),
-        problem: v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xFF736B, 1.0)), font: body }),
-        t,
-    }
-}
-
 pub fn draw(s: State, mut v: ui.View<Msg>) {
-    let k = look(mut v)
-    let root = v.style(ui.Style { bg: .Some(k.t.bg) })
-    v.row("root", ui.Box { h: .Fill, style: root }) { mut v =>
-        sidebar(s, k, mut v)
-        v.col("main", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
-            if s.page is .Settings { settings_page(s, k, mut v) } else { chat_page(s, k, mut v) }
+    let k = look(s, mut v)
+    let root = v.style(ui.Style { bg: .Some(k.p.bg) })
+    v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        // An open menu keeps keys from what is under it, so there it declares them itself.
+        if s.over is .None { shortcuts(mut v) }
+        v.row("app", ui.Box { h: .Fill }) { mut v =>
+            if s.sidebar { sidebar(s, k, mut v) }
+            v.col("main", ui.Box { h: .Fill }) { mut v => chat_page(s, k, mut v) }
+            if s.activity { activity_panel(s, k, mut v) }
+        }
+        match s.over {
+            .None => (),
+            .Search => search_box(s, k, mut v),
+            .Models => model_menu(s, k, mut v),
+            .Places => place_menu(s, k, mut v),
+            .Menu => chat_menu(s, k, mut v),
+            .Settings => settings_dialog(s, k, mut v),
         }
     }
 }
+
+/// The keys that work everywhere, as listed under Settings.
+pub fn shortcuts(mut v: ui.View<Msg>) {
+    let ctrl = ui.Mods { cmd: true }
+    v.key(.Char { ch: 'n' }, ctrl, .NewIn(""))
+    v.key(.Char { ch: 'k' }, ctrl, .Search)
+    v.key(.Char { ch: 'b' }, ctrl, .Sidebar)
+    v.key(.Char { ch: ',' }, ctrl, .Settings(.General))
+    v.key(.Char { ch: '4' }, ui.Mods { opt: true }, .Activity)
+}
+
+pub const SIDE_W: f32 = 264.0
+pub const COLUMN_W: f32 = 760.0
 
 priv fn sidebar(s: State, k: Look, mut v: ui.View<Msg>) {
-    let side = v.style(ui.Style { bg: .Some(k.t.surface), pad: ui.Insets.all(12.0) })
-    v.col("side", ui.Box { w: .Fixed(240.0), h: .Fill, gap: 8.0, style: side }) { mut v =>
-        v.text("brand", "BloodyHands", k.title)
-        ui.kit.button(mut v, "new", "New conversation", ui.kit.ButtonStyle { fill: true }, DARK, .New)
-        v.scroll("sessions", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
-            for i in 0..s.sessions.len() {
-                let x = s.sessions[i]
-                let on = s.page is .Chat && x.id == s.current
-                let row = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 7.0), clip_children: true,
-                    bg: if on { .Some(k.t.border) } else { .None }, hover_bg: .Some(k.t.border) })
-                v.row_ix(i, ui.Box { style: row, gap: 6.0, align: .Center }) { mut v =>
-                    v.on_click(.Open(i))
-                    if s.working.contains(x.id) { ui.kit.spinner(mut v, "busy", 12.0, k.t.muted) }
-                    let title = x.label()
-                    // One line: a wrapped title would make the list hard to scan.
-                    if agent.char_count(title) > 24 { title = "${agent.head(title, 22).trim_end()}…" }
-                    v.text("title", title, k.body)
-                }
+    let side = v.style(ui.Style { bg: .Some(k.p.side), pad: ui.Insets { left: 13.0, top: 10.0, right: 12.0,
+        bottom: 12.0, specified: true } })
+    v.col("side", ui.Box { w: .Fixed(SIDE_W - 1.0), h: .Fill, gap: 3.0, style: side }) { mut v =>
+        let head = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0) })
+        v.row("brand", ui.Box { h: .Fixed(44.0), align: .Center, style: head }) { mut v =>
+            brand(mut v, "name", s.logo.small, 28.0, k)
+            v.spacer("push", .Fill, .Fixed(1.0))
+            icon_button(mut v, "hide", "side", 30.0, "Hide the sidebar", false, k, .Sidebar)
+        }
+        let fresh = s.current.is_empty()
+        nav(mut v, "new", "plus", "New conversation", "Ctrl+N", fresh, k, .NewIn(""))
+        nav(mut v, "search", "search", "Search", "Ctrl+K", false, k, .Search)
+        nav(mut v, "activity", "activity", "Activity", "", s.activity, k, .Activity)
+        v.spacer("gap", .Fixed(1.0), .Fixed(12.0))
+        v.scroll("sessions", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
+            head_row(mut v, "own", "Conversations", k, .NewIn(""))
+            let own = [x.clone() for x in s.sessions if x.own]
+            if own.is_empty() { empty_row(mut v, "no-own", "No conversations yet", k) }
+            for x in own { session_row(s, x, 24.0, k, mut v) }
+            v.spacer("between", .Fixed(1.0), .Fixed(14.0))
+            head_row(mut v, "projects", "Projects", k, .Places)
+            let all = s.projects()
+            if all.is_empty() { empty_row(mut v, "no-projects", "No projects yet", k) }
+            for i in 0..all.len() {
+                project_row(all[i], i, s.current.is_empty() && s.place == all[i], k, mut v)
+                for x in s.sessions { if !x.own && x.folder == all[i] { session_row(s, x, 34.0, k, mut v) } }
             }
         }
-        ui.kit.button(mut v, "settings", "Settings", ui.kit.ButtonStyle { kind: .Ghost, fill: true }, DARK, .Settings)
+        let foot = v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(10.0, 0.0), hover_bg: .Some(k.p.hover) })
+        v.row("settings", ui.Box { h: .Fixed(36.0), gap: 10.0, align: .Center, style: foot }) { mut v =>
+            v.on_click(.Settings(.General))
+            icon(mut v, "icon", "gear", 16.0, k.p.muted)
+            v.text_box("label", "Settings", .Hug, .Hug, k.t13)
+            let right = v.style(ui.Style { color: .Some(k.p.muted), text_align: .Some(.Right),
+                font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
+            one_line(mut v, "service", service_name(s.settings.api_base), right)
+        }
+    }
+    let edge = v.style(ui.Style { bg: .Some(k.p.hair) })
+    v.rect("edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: edge })
+}
+
+priv fn nav(mut v: ui.View<Msg>, key: str, picture: str, label: str, keys: str, on: bool, k: Look, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(10.0, 0.0), hover_bg: .Some(k.p.hover),
+        bg: if on { .Some(k.p.press) } else { .None } })
+    v.row(key, ui.Box { h: .Fixed(38.0), gap: 10.0, align: .Center, style: st }) { mut v =>
+        v.on_click(msg.clone())
+        icon(mut v, "icon", picture, 16.0, k.p.muted)
+        one_line(mut v, "label", label, if on { k.t13_strong } else { k.t13 })
+        if !keys.is_empty() { v.text_box("keys", keys, .Hug, .Hug, k.t11_mono) }
     }
 }
 
-priv fn chat_page(s: State, k: Look, mut v: ui.View<Msg>) {
-    v.col("head", ui.Box { gap: 2.0 }) { mut v =>
-        v.text("title", s.title(), k.title)
-        if !s.current.is_empty() {
-            let service = if s.service.is_empty() { "" } else { "  ·  ${s.service}" }
-            v.text("folder", "${s.current_folder()}$service", k.muted)
-        }
-    }
-    v.scroll("talk", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
-        if s.current.is_empty() { new_conversation(s, k, mut v) }
-        let from = if s.entries.len() > s.shown { s.entries.len() - s.shown } else { 0 }
-        if from > 0 {
-            let label = "Show earlier ($from)"
-            ui.kit.button(mut v, "earlier", label, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, DARK, .Earlier)
-        }
-        for i in from..s.entries.len() {
-            v.col_ix(i, ui.Box {}) { mut v => entry(s, s.entries[i], k, mut v) }
-        }
-        if !s.live.is_empty() { v.col("live", ui.Box { gap: 8.0 }) { mut v => markdown(s.live, k, mut v) } }
-        if s.is_working() {
-            v.row("working", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                ui.kit.spinner(mut v, "spin", 14.0, k.t.muted)
-                v.text("what", if s.stopping.contains(s.current) { "Stopping" } else { "Working" }, k.muted)
-            }
-        }
-    }
-    if !s.notice.is_empty() { v.text("notice", s.notice, k.problem) }
-    composer(s, k, mut v)
-}
-
-priv fn new_conversation(s: State, k: Look, mut v: ui.View<Msg>) {
-    v.col("start", ui.Box { gap: 8.0, style: k.card }) { mut v =>
-        v.text("where", "Folder to work in", k.strong)
-        v.row("pick", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            v.text_field("folder", "Path of the folder", s.folder, ui.FieldSpec { style: k.field }) { move c =>
-                Msg.Folder(move c)
-            }
-            if std.os.target() is .Windows {
-                ui.kit.button(mut v, "choose", "Choose", ui.kit.ButtonStyle {}, DARK, .ChooseFolder)
-            }
-        }
-        v.text("warn", agent.joined([
-            "The agent runs commands on this computer as you, without asking first. Use a folder that you can ",
-            "restore, such as a Git repository.",
-        ]), k.muted)
-        if !s.has_key && key_name(s.settings.api_base) == "OPENAI_API_KEY" {
-            v.text("key", "No API key yet. Add one in Settings, or the address of another service.", k.problem)
-        } else {
-            v.text("model", "${s.settings.model}  ·  ${agent.host_of(s.settings.api_base)}", k.muted)
-        }
+priv fn head_row(mut v: ui.View<Msg>, key: str, label: str, k: Look, move msg: Msg) {
+    let st = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } })
+    v.row(key, ui.Box { h: .Fixed(30.0), align: .Center, style: st }) { mut v =>
+        one_line(mut v, "label", label, k.t12_muted)
+        icon_button(mut v, "add", "plus", 26.0, "New in $label", false, k, msg.clone())
     }
 }
 
-priv fn composer(s: State, k: Look, mut v: ui.View<Msg>) {
-    v.col("composer", ui.Box { gap: 6.0 }) { mut v =>
-        for i in 0..s.pastes.len() {
-            v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                v.text("what", "Pasted text, ${s.pastes[i].lines().len()} lines", k.muted)
-                let small = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }
-                ui.kit.button(mut v, "drop", "Remove", small, DARK, .DropPaste(i))
-            }
-        }
-        let label = if s.current.is_empty() { "Describe a task" } else { "Message" }
-        v.row("line", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            v.text_field("draft", label, s.draft, ui.FieldSpec { h: .Fixed(40.0), style: k.field }) { move c =>
-                Msg.Draft(move c)
-            }
-            v.on_key(.Enter, ui.Mods {}, .Send)
-            if s.is_working() {
-                let red = ui.kit.ButtonStyle { kind: .Danger, disabled: s.stopping.contains(s.current) }
-                ui.kit.button(mut v, "stop", "Stop", red, DARK, .Stop)
-            } else {
-                let main = ui.kit.ButtonStyle { kind: .Primary, disabled: s.message().is_empty() }
-                ui.kit.button(mut v, "send", "Send", main, DARK, .Send)
-            }
-        }
+priv fn empty_row(mut v: ui.View<Msg>, key: str, label: str, k: Look) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0) })
+    v.row(key, ui.Box { h: .Fixed(28.0), align: .Center, style: st }) { mut v =>
+        one_line(mut v, "label", label, k.t12_faint)
     }
 }
 
-priv fn entry(s: State, e: Entry, k: Look, mut v: ui.View<Msg>) {
-    match e {
-        .User { text } => v.col("user", ui.Box { style: k.bubble }) { mut v => v.text("text", text, k.body) },
-        .Reply { text } => v.col("reply", ui.Box { gap: 8.0 }) { mut v => markdown(text, k, mut v) },
-        .Note { text } => v.text("note", text, k.muted),
-        .Problem { text } => v.text("problem", text, k.problem),
-        .Command(c) => command_card(s.opened.contains(c.id), c, k, mut v),
+priv fn project_row(path: str, i: u64, on: bool, k: Look, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(10.0, 0.0), hover_bg: .Some(k.p.hover),
+        bg: if on { .Some(k.p.press) } else { .None } })
+    v.row_at("project", i, ui.Box { h: .Fixed(30.0), gap: 8.0, align: .Center, style: st }) { mut v =>
+        v.on_click(.NewIn(path.clone()))
+        icon(mut v, "icon", "folder", 14.0, k.p.muted)
+        one_line(mut v, "name", folder_name(path), k.t13_soft)
     }
 }
 
-priv fn command_card(opened: bool, c: Command, k: Look, mut v: ui.View<Msg>) {
-    let running = c.state == "Running"
-    v.col("command", ui.Box { gap: 8.0, style: k.card }) { mut v =>
-        v.col("top", ui.Box { gap: 4.0 }) { mut v =>
-            v.on_click(.Toggle(c.id.clone()))
-            let lines = c.command.lines()
-            let first = if opened || lines.len() <= 3 { c.command.clone() } else {
-                "${lines[0]}\n${lines[1]}\n… ${lines.len() - 2} more lines"
-            }
-            v.text("text", "$$ ${if opened { first } else { clipped(first, 300) }}", k.code)
-            let took = if running { "" } else { ", ${agent.fixed(c.seconds, 1)}s" }
-            let hint = if c.output.is_empty() { "" } else if opened { "  ·  Hide output" } else { "  ·  Show output" }
-            v.text("state", "${c.state}$took$hint", if c.failed { k.problem } else { k.muted })
+priv fn session_row(s: State, x: Session, left: f32, k: Look, mut v: ui.View<Msg>) {
+    let on = x.id == s.current
+    let st = v.style(ui.Style { radius: 8.0, hover_bg: .Some(k.p.hover),
+        pad: ui.Insets { left, top: k.row_pad, right: 8.0, bottom: k.row_pad, specified: true },
+        bg: if on { .Some(k.p.press) } else { .None } })
+    // Named by its id, so that a row keeps its place in the tree when the order changes.
+    v.row("session-${x.id}", ui.Box { gap: 8.0, align: .Center, style: st }) { mut v =>
+        v.on_click(.Open(x.id.clone()))
+        if s.working.contains(x.id) { ui.kit.spinner(mut v, "busy", 11.0, k.p.muted) }
+        one_line(mut v, "title", x.label(), if on { k.t13_strong } else { k.t13_soft })
+        v.text_box("age", age(s.now, x.changed), .Hug, .Hug, k.t12_faint)
+    }
+}
+
+pub fn panel_width(window: f32) -> f32 { if window < 1200.0 { 340.0 } else { 440.0 } }
+
+priv fn activity_panel(s: State, k: Look, mut v: ui.View<Msg>) {
+    let edge = v.style(ui.Style { bg: .Some(k.p.hair) })
+    v.rect("panel-edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: edge })
+    v.col("panel", ui.Box { w: .Fixed(panel_width(v.width())), h: .Fill }) { mut v =>
+        let head = v.style(ui.Style { pad: ui.Insets { left: 20.0, top: 0.0, right: 12.0, bottom: 0.0,
+            specified: true } })
+        v.row("head", ui.Box { h: .Fixed(48.0), align: .Center, gap: 4.0, style: head }) { mut v =>
+            one_line(mut v, "title", "Activity", k.t13_strong)
+            icon_button(mut v, "refresh", "refresh", 30.0, "Refresh", false, k, .Minute)
+            icon_button(mut v, "close", "close", 30.0, "Close", false, k, .Activity)
         }
-        // What is happening now needs no click.
-        let shown = if opened { c.output.clone() } else if running { last_lines(c.output, 8) } else { "" }
-        if !shown.is_empty() { v.text("output", shown, k.code) }
-    }
-}
-
-priv fn clipped(s: str, most: u64) -> str {
-    if agent.char_count(s) > most { "${agent.head(s, most)}…" } else { s.clone() }
-}
-
-pub fn last_lines(s: str, most: u64) -> str {
-    let lines = s.lines()
-    if lines.len() <= most { return s.clone() }
-    std.text.join(lines.slice(lines.len() - most, lines.len()), "\n")
-}
-
-priv fn markdown(text: str, k: Look, mut v: ui.View<Msg>) {
-    let parts = blocks(text)
-    for i in 0..parts.len() {
-        let b = parts[i]
-        v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
-            match b.kind {
-                .Paragraph => v.text("p", b.text, k.body),
-                .Heading => v.text("h", b.text, k.strong),
-                .Bullet => {
-                    v.text("dot", "•", k.body)
-                    v.text("li", b.text, k.body)
-                },
-                .Code => v.col("code", ui.Box { style: k.card }) { mut v => v.text("text", b.text, k.code) },
-            }
+        line(mut v, "line", k)
+        v.scroll("list", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            segments(mut v, "which", ["Running", "Failed", "All"], match s.showing {
+                .Running => 0, .Failed => 1, .All => 2,
+            }, false, k) { i => .Show(if i == 0 { .Running } else if i == 1 { .Failed } else { .All }) }
+            let shown = [x.clone() for x in s.sessions if match s.showing {
+                .Running => s.working.contains(x.id), .Failed => x.failed && !s.working.contains(x.id), .All => true,
+            }]
+            if shown.is_empty() { nothing(s, k, mut v) }
+            for x in shown { activity_row(s, x, k, mut v) }
         }
     }
 }
 
-/// The models that the service offers. One needs no list, only its name in the box.
-priv fn offered(s: State, k: Look, mut v: ui.View<Msg>) {
-    let n = s.models.len()
-    if n == 1 {
-        v.text("model-note", "The service offers one model: ${s.models[0]}", k.muted)
-        return
-    }
-    v.text("model-note", "The service offers $n models. Choose one:", k.muted)
-    let height = if n < 5 { n.to_f64().to_f32() * 30.0 } else { 140.0 }
-    v.scroll("models", ui.Box { h: .Fixed(height), gap: 2.0 }) { mut v =>
-        for i in 0..n {
-            let on = s.models[i] == s.model.value.trim()
-            let row = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 4.0),
-                bg: if on { .Some(k.t.border) } else { .None }, hover_bg: .Some(k.t.border) })
-            v.row_ix(i, ui.Box { style: row }) { mut v =>
-                v.on_click(.Pick(i))
-                v.text("name", s.models[i], k.body)
-            }
-        }
+priv fn activity_row(s: State, x: Session, k: Look, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(k.p.hair), hover_bg: .Some(k.p.hover),
+        pad: ui.Insets.xy(14.0, 11.0) })
+    v.col("work-${x.id}", ui.Box { gap: 4.0, style: st }) { mut v =>
+        v.on_click(.Open(x.id.clone()))
+        one_line(mut v, "title", x.label(), k.t13_strong)
+        let state = if s.working.contains(x.id) { "Working" } else if x.failed { "Failed" } else { "Done" }
+        let place = if x.own { "No project" } else { folder_name(x.folder) }
+        one_line(mut v, "note", "$state · $place · ${age(s.now, x.changed)}", k.t12_muted)
     }
 }
 
-priv fn settings_page(s: State, k: Look, mut v: ui.View<Msg>) {
-    v.text("title", "Settings", k.title)
-    v.col("form", ui.Box { gap: 6.0, max_w: 620.0, style: k.card }) { mut v =>
-        v.text("address-name", "Address of the service", k.strong)
-        v.text_field("address", OPENAI, s.address, ui.FieldSpec { style: k.field }) { move c => Msg.Address(move c) }
-        v.text("address-note", "Any service with OpenAI's Responses API. Each address keeps its own key.", k.muted)
-        v.spacer("s1", .Fixed(1.0), .Fixed(8.0))
-        v.text("key-name", if s.has_key { "API key (saved)" } else { "API key" }, k.strong)
-        // The key is not readable on screen, only its length.
-        let hidden = v.style(ui.Style { radius: 8.0, bg: .Some(k.t.bg), border_w: 1.0, border: .Some(k.t.border),
-            pad: ui.Insets.xy(10.0, 6.0), color: .Some(if s.key.value.is_empty() { k.t.muted } else { k.t.bg }),
-            caret_ink: .Some(k.t.text) })
-        let hint = if s.has_key { "Paste a new key to replace it" } else { "Paste your key" }
-        v.text_field("key", hint, s.key, ui.FieldSpec { style: hidden }) { move c => Msg.Key(move c) }
-        let typed = agent.char_count(s.key.value.trim())
-        let kept = agent.joined([
-            "Most local servers need none. Kept in auth.json in ${s.home}. Use a separate key with a low ",
-            "spending limit: Blood's encryption is new and has not been audited.",
-        ])
-        v.text("key-note", if typed > 0 { "$typed characters" } else { kept }, k.muted)
-        v.spacer("s2", .Fixed(1.0), .Fixed(8.0))
-        v.text("model-name", "Model", k.strong)
-        v.text_field("model", "Model", s.model, ui.FieldSpec { style: k.field }) { move c => Msg.Model(move c) }
-        if s.looking { v.text("model-note", "Asking the service for its models", k.muted) }
-        if !s.models_problem.is_empty() { v.text("model-note", s.models_problem, k.muted) }
-        if !s.models.is_empty() { offered(s, k, mut v) }
-        v.spacer("s3", .Fixed(1.0), .Fixed(8.0))
-        v.text("effort-name", "Reasoning effort", k.strong)
-        let efforts = ["Low", "Medium", "High", "Extra high"]
-        ui.kit.segments(mut v, "effort", efforts, s.effort, 420.0, DARK) { i => .Effort(i) }
-        v.spacer("s4", .Fixed(1.0), .Fixed(8.0))
-        ui.kit.button(mut v, "save", "Save", ui.kit.ButtonStyle { kind: .Primary }, DARK, .Save)
+priv fn nothing(s: State, k: Look, mut v: ui.View<Msg>) {
+    let (title, note) = match s.showing {
+        .Running => ("Nothing running", "Conversations that are working appear here."),
+        .Failed => ("Nothing failed", "Conversations whose last turn ended in an error appear here."),
+        .All => ("No conversations yet", "Every conversation appears here."),
     }
-    if !s.notice.is_empty() { v.text("notice", s.notice, k.body) }
+    v.spacer("above", .Fixed(1.0), .Fixed(44.0))
+    v.col("nothing", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        let tile = v.style(ui.Style { radius: 12.0, bg: .Some(k.p.fill) })
+        v.row("tile", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0), align: .Center, justify: .Center, style: tile }) {
+            mut v => icon(mut v, "icon", "activity", 18.0, k.p.muted)
+        }
+        v.text_box("title", title, .Hug, .Hug, k.t13_strong)
+        v.text_box("note", note, .Hug, .Hug, k.t12_muted)
+    }
 }

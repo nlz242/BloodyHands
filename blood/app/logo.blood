@@ -1,0 +1,40 @@
+/// The logo in the window. The pictures are uploaded once the window is open, and again when the theme changes.
+namespace bloodyhands
+
+pub struct Logo {
+    pub small: ui.ImageId = ui.ImageId.none(),
+    pub large: ui.ImageId = ui.ImageId.none(),
+    pub tile: ui.ImageId = ui.ImageId.none(),
+    /// The theme that the two with the name are for.
+    pub light: bool = false,
+}
+
+priv fn picture(coded: str) -> Option<image.Image> {
+    let packed = coded.replace("\n", "").replace("\r", "").replace(" ", "")
+    let raw = std.enc.base64_decode_vec_with(std.bytes.of_str(packed).view_of(), .Standard, .Strict) catch {
+        std.Malformed { .. } => return .None,
+    }
+    match try image.decode(raw.view_of(), image.Caps.default()) { .Ok(p) => .Some(move p), .Err(_) => .None }
+}
+
+priv fn upload(mut sh: ui.Window, old: ui.ImageId, coded: str) -> ui.ImageId needs { ui.WindowHost } {
+    if picture(coded) is .Some(p) { sh.replace_image(old, p.pixels.view_of(), p.w.to_u64(), p.h.to_u64()) } else { old }
+}
+
+/// Uploads what the theme needs. Returns whether the window must be drawn again.
+pub fn Logo.show(mut l: Logo, mut sh: ui.Window, light: bool) -> bool needs { ui.WindowHost } {
+    let first = l.tile.is_none()
+    if !first && l.light == light { return false }
+    l.light = light
+    l.small = upload(mut sh, l.small, if light { SMALL_LIGHT_PNG } else { SMALL_DARK_PNG })
+    l.large = upload(mut sh, l.large, if light { LARGE_LIGHT_PNG } else { LARGE_DARK_PNG })
+    if first { l.tile = upload(mut sh, l.tile, TILE_PNG) }
+    !l.tile.is_none()
+}
+
+/// The b and the name, `height` points high. Without a picture, the name in letters.
+pub fn brand(mut v: ui.View<Msg>, key: str, id: ui.ImageId, height: f32, k: Look) {
+    if id.is_none() { v.text_box(key, "BloodyHands", .Hug, .Hug, k.t16_strong); return }
+    v.image(key, ui.Size.new(height * 1600.0 / 334.0, height), id)
+    v.describe_image("BloodyHands")
+}

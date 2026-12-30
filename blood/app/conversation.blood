@@ -3,7 +3,8 @@ namespace bloodyhands
 
 pub enum Entry {
     User { text: str }
-    Reply { text: str }
+    /// `at` is the time of day, for the last reply of a turn.
+    Reply { text: str, at: str }
     Command(Command)
     /// A line from the app, such as "Stopped".
     Note { text: str }
@@ -50,7 +51,8 @@ priv fn output_tail(path: str, command: str) -> str needs { std.sys.Fs } {
 
 /// Builds the conversation from its journal. `working` says whether a turn is running, so that a call without a result
 /// is either running or was never finished.
-pub fn entries(dir: str, journal: str, working: bool) -> Vec<Entry> needs { std.sys.Fs } {
+pub fn entries(dir: str, journal: str, working: bool) -> Vec<Entry>
+    needs { std.sys.Clock, std.sys.Fs } {
     let out: Vec<Entry> = []
     let turn: u64 = 0
     let k: u64 = 0
@@ -67,7 +69,7 @@ pub fn entries(dir: str, journal: str, working: bool) -> Vec<Entry> needs { std.
             },
             "assistant" => {
                 close(mut out, mut open)
-                out.push(.Reply { text: agent.field(r, "text") })
+                out.push(.Reply { text: agent.field(r, "text"), at: time_of_day(agent.real(r, "ts")) })
             },
             "tool_call" => {
                 close(mut out, mut open)
@@ -114,7 +116,48 @@ pub fn entries(dir: str, journal: str, working: bool) -> Vec<Entry> needs { std.
         running.output = output_tail("$dir/log/outputs/${running.id}.txt", running.command)
         out.push(.Command(running))
     } else { close(mut out, mut open) }
+    // The time belongs under a turn's last word, not under each remark on the way.
+    for i in 0..out.len() {
+        let last = if i + 1 < out.len() { !(out[i + 1] is .Reply { .. } | .Command(_)) } else { !working }
+        if !last && out[i] is .Reply { text, .. } { out[i] = .Reply { text: text.clone(), at: "" } }
+    }
     out
+}
+
+/// A time such as "10:02 PM", on this computer's clock.
+priv fn time_of_day(seconds: f64) -> str needs { std.sys.Clock } {
+    if seconds <= 0.0 { return "" }
+    let at = std.time.Timestamp { ns: seconds.to_i64() * 1000000000 }
+    let t = std.time.local(at) catch { std.sys.IoError { .. } => return "" }
+    let hour = std.num.parse_u64(std.time.format_civil(t, "%H")) ?? 0
+    let twelve = if hour % 12 == 0 { 12 } else { hour % 12 }
+    "$twelve:${std.time.format_civil(t, "%M")} ${if hour < 12 { "AM" } else { "PM" }}"
+}
+
+/// How long ago something changed, as the sidebar shows it: "now", "5m", "2h", "3d", "4w".
+pub fn age(now: i64, then: i64) -> str {
+    let m = if now > then { (now - then) / 60 } else { 0 }
+    if m < 1 { return "now" }
+    if m < 60 { return "${m}m" }
+    if m < 1440 { return "${m / 60}h" }
+    if m < 10080 { return "${m / 1440}d" }
+    "${m / 10080}w"
+}
+
+/// A model's name to read, as FreeHand writes it: "gpt-6-astra" becomes "GPT-6 Astra".
+pub fn model_label(id: str) -> str {
+    let parts = id.split("/")
+    let words = [w.clone() for w in parts[parts.len() - 1].split("-") if !w.is_empty()]
+    let out: Vec<str> = []
+    for i in 0..words.len() {
+        let low = std.text.ascii_lower_str(words[i])
+        let named = match low.clone() {
+            "gpt" => "GPT", "glm" => "GLM", "deepseek" => "DeepSeek", "qwen" => "Qwen",
+            _ => "${std.text.ascii_upper_str(agent.head(words[i], 1))}${words[i][agent.head(words[i], 1).len()..]}",
+        }
+        if i == 1 && out[0] == "GPT" { out[0] = "GPT-${words[1]}" } else { out.push(named) }
+    }
+    if out.is_empty() { id.clone() } else { std.text.join(out, " ") }
 }
 
 /// A call that nothing was recorded for: its arguments were refused, or the turn ended first.
