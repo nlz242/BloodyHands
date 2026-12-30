@@ -370,6 +370,9 @@ pub fn change_model(home: str, id: str, model: str, effort: str, run: std.json.V
     if !run.is_null() {
         run_with(mut cfg, run)
         cfg = agent.without(cfg, "model_defaults")
+    } else if !same && !providers.gateway_of(cfg).is_null() {
+        // Another family of models may speak another API.
+        run_with(mut cfg, providers.gateway_route(providers.gateway_of(cfg), model))
     }
     agent.put(mut cfg, "reasoning_effort", agent.text(effort))
     if !same { fit_model(mut cfg, model, told_window(home, agent.field(cfg, "connection_id"), model), agent.read_catalog(home)) }

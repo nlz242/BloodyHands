@@ -18,6 +18,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 # The window's own code, and that of the connections, whose reasons for refusing the window shows.
 FOLDERS = [HERE.parent / "app", HERE.parent / "providers"]
+# Of the agent, only what says why a service or a sign-in cannot be used.
+FILES = [HERE.parent / "agent" / name for name in ("google.blood", "models.blood")]
 sys.path.insert(0, str(ROOT / "scripts"))
 import web_locales  # noqa: E402
 
@@ -111,7 +113,7 @@ def literal(code: str, i: int) -> tuple[str, list[str], int]:
 
 def texts() -> list[str]:
     found: dict[str, None] = dict.fromkeys(MADE)
-    for path in (p for folder in FOLDERS for p in sorted(folder.glob("*.blood"))):
+    for path in [*(p for folder in FOLDERS for p in sorted(folder.glob("*.blood"))), *FILES]:
         if path.name.endswith(("_tests.blood", "_data.blood")) or path.name in ("prompt.blood", "asides.blood"):
             continue
         for text in scan(path.read_text(encoding="utf-8")):

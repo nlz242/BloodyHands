@@ -1,6 +1,6 @@
 """Runs the Python agent and the Blood agent on the same scripted sessions and compares what they did.
 
-    pip install "anthropic>=1.13,<2" "microsoft-copilot-sdk==2.0.6"     # what the Python agent uses for Claude and Copilot
+    pip install "anthropic>=1.13,<2" "microsoft-copilot-sdk==2.0.6" "google-auth[requests]>=2,<3"     # what Python uses
     blood build compare.main -o OUT && python compare/compare.py OUT [NAME...]
 
 Each scenario starts one of upstream's fake services (tests/fakes.py, tests/fake_providers.py), gives both agents an
@@ -10,6 +10,7 @@ Upstream's own code and prompt are used as they are, so a merge that changes the
 """
 from __future__ import annotations
 
+import base64
 import concurrent.futures
 import difflib
 import json
@@ -127,6 +128,7 @@ CLAUDE = {"provider": "anthropic", "model": "claude-opus-5-5", "api_key_env": "C
 WARM = {**CLAUDE, "cache_keepalive_s": 0.3}
 PLAN = {"auth": "chatgpt", "max_output_tokens": 500, "stream": False}
 KEY = {"COMPARE_KEY": "sk-test"}
+VERTEX = "/v1/projects/my-project/locations/global"
 
 
 COPILOT = {"provider": "copilot", "auth": "auto", "api_key_env": None, "model": "gpt-6-astra",
@@ -443,6 +445,16 @@ SCENARIOS = {
         "input": 1e-3, "cached_input": 1e-4, "cache_write": 2e-3, "output": 5e-3,
         "long": {"input": 1, "cached_input": 1, "cache_write": 1, "output": 1}, "long_above": 10**6}}},
         fake=[[say("ok")]]),
+    "vertex: chat": dict(google=True, at=VERTEX + "/endpoints/openapi", messages=["Hi", "again"], config={
+        **CHAT, "auth": "google", "model": "google/gemini-4-neon"}, chat=[
+        {"tool_calls": [("bash", {"command": "echo hi"})]}, {"content": "one"}, {"content": "two"}]),
+    "vertex: claude": dict(google=True, at=VERTEX, config={**CLAUDE, "auth": "google"}, claude=[
+        [thinking("hm", "sig"), tool_use("bash", 1, command="echo hi")], [text("ok")]]),
+    "vertex: a refused token is renewed once": dict(google=True, at=VERTEX, config={**CLAUDE, "auth": "google"}, claude=[
+        ("error", 401, {"error": {"message": "expired"}}), [text("ok")]]),
+    "vertex: claude keeps the cache": dict(google=True, at=VERTEX, config={
+        **WARM, "auth": "google", "cache_keepalive_max": 2}, claude=[
+        [tool_use("bash", 1, command="sleep 2")], [text("ok")]]),
     "claude: a long command keeps the cache": dict(env=KEY, config={**WARM, "cache_keepalive_max": 2}, claude=[
         [tool_use("bash", 1, command="sleep 2; echo ready")], [text("ok")]]),
     "claude: a refresh that would not pay": dict(env=KEY, config={**WARM, "pricing_per_token": {
@@ -517,6 +529,47 @@ def copilot_requests(folder):
     return out
 
 
+class FakeGoogle:
+    """Google's sign-in service for a service account made for this run. It keeps what each signed claim says."""
+
+    def __init__(self, home):
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import padding, rsa
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        outer, self.claims = self, []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                form = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+                said, signature = form["assertion"][0].rsplit(".", 1)
+                head, claim, signed = (base64.urlsafe_b64decode(x + "=" * (-len(x) % 4)) for x in (
+                    *said.split("."), signature))
+                key.public_key().verify(signed, said.encode(), padding.PKCS1v15(), hashes.SHA256())
+                claim = json.loads(claim)
+                claim["lasts"] = claim.pop("exp") - claim.pop("iat")
+                outer.claims.append([form["grant_type"], json.loads(head), claim])
+                send_json(self, 200, {"access_token": f"google-{len(outer.claims)}", "expires_in": 3600,
+                                      "token_type": "Bearer"})
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        home.mkdir(exist_ok=True)
+        self.file = home / "account.json"
+        self.file.write_text(json.dumps({
+            "type": "service_account", "project_id": "my-project", "private_key_id": "k1",
+            "client_email": "agent@my-project.example", "client_id": "1",
+            "token_uri": f"http://127.0.0.1:{self.httpd.server_address[1]}/token",
+            "private_key": key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                             serialization.NoEncryption()).decode()}))
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
 def observe(which, binary, scenario):
     folder = Path(tempfile.mkdtemp(prefix="compare-"))
     fakes = {"fake": FakeResponses, "chat": FakeChat, "claude": FakeAnthropic}
@@ -526,10 +579,11 @@ def observe(which, binary, scenario):
         setattr(api, name, value)
     provider = scenario.get("config", {}).get("provider")
     auth = FakeAuth()
+    google = FakeGoogle(folder / "google") if scenario.get("google") else None
     if scenario.get("dead"):
         api.close()
     try:
-        home = make_session(folder, api.url + ("" if provider == "anthropic" else "/v1"), **{**FAST, **scenario.get("config", {})})
+        home = make_session(folder, api.url + scenario.get("at", "" if provider == "anthropic" else "/v1"), **{**FAST, **scenario.get("config", {})})
         if "signin" in scenario:
             sign = scenario["signin"]
             auth.refresh_error = sign.get("error")
@@ -543,6 +597,8 @@ def observe(which, binary, scenario):
         env = {k: v for k, v in os.environ.items() if k not in ("OPENAI_API_KEY", "FREEHAND_SESSION")}
         env.update(scenario.get("env", {}), FREEHAND_HOME=str(folder / "home"), FREEHAND_AUTH_BASE=auth.url, PYTHONPATH=str(REPO / "src"),
                    PYTHONUTF8="1")
+        if google:
+            env["GOOGLE_APPLICATION_CREDENTIALS"] = str(google.file)
         if "copilot" in scenario:
             env.update(copilot_env(folder, scenario["copilot"]))
         for left in reversed(range(scenario.get("runs", 1))):
@@ -556,6 +612,8 @@ def observe(which, binary, scenario):
                 path.write_text(json.dumps({"items": scenario["between"](items)}))
     finally:
         auth.close()
+        if google:
+            google.close()
         if not scenario.get("dead"):
             api.close()
     session = json.loads((home / ".state" / "meta.json").read_text("utf-8"))
@@ -582,6 +640,8 @@ def observe(which, binary, scenario):
         "result": (home / "log" / "result.md").read_text("utf-8") if not messages else "",
         "files": {p.name: p.read_text("utf-8", "replace") for p in sorted((folder / "work").iterdir()) if p.is_file()},
     }
+    if google:
+        seen["google"] = json.loads(json.dumps(google.claims, sort_keys=True))
     store = folder / "home" / "auth.json"
     if store.exists():
         accounts = json.loads(store.read_text("utf-8"))["accounts"]
@@ -894,6 +954,14 @@ def compare_settings(binary):
     cases += [{"model_options": v} for v in (None, {}, [], "m", {"": {}}, {"m": None}, {"m": 3}, {"x" * 1001: {}},
               {"m": {"model": "n"}}, {"m": {"model_options": {}}}, {str(i): {} for i in range(200)},
               {str(i): {} for i in range(201)})]
+    base = "https://gateway.example/v1"
+    cases += [{"gateway": v} for v in (None, {}, [], "x", {"api_base": base}, {"api_base": "gateway"}, {"api_base": 3},
+              {"api_base": base + "/?a=1"}, {"api_base": "http://gateway.example/v1"}, {"api_base": base, "other": 1},
+              {"api_base": "http://127.0.0.1:4000/v1/", "api_key_env": "GATEWAY_KEY", "accounts": {"gw-": "team"},
+               "anthropic_api_base": base}, {"api_base": base, "anthropic_api_base": None}, {"api_base": base, "accounts": []},
+              {"api_base": base, "accounts": {"gw-": 1}}, {"api_base": base, "accounts": {str(i): "" for i in range(100)}},
+              {"api_base": base, "accounts": {str(i): "" for i in range(101)}}, {"api_base": base, "accounts": None},
+              {"api_base": base, "api_key_env": "A B"}, {"api_base": base, "api_key_env": ""}, {"api_base": base, "api_key_env": None})]
     file = Path(tempfile.mkdtemp(prefix="compare-")) / "settings.json"
     file.write_text(json.dumps(cases), "utf-8")
     out = subprocess.run([str(binary), "settings", str(file)], capture_output=True, encoding="utf-8", check=True).stdout
@@ -907,6 +975,25 @@ def compare_settings(binary):
         if got != want:
             problems.append(f"{json.dumps(case)[:100]}: python {want}, blood {got}")
     return "\n".join(problems) or None
+
+
+def compare_routes(binary):
+    """Where a gateway sends each model."""
+    from freehand import session
+    names = ["gpt-6-astra", "gw-claude-opus-5-5", "claude", "gemini-4-neon", "google/gemini-x", "claude-gemini-1", "", "GEMINI-4"]
+    gateways = [{"api_base": base, **more} for base in (
+        "http://127.0.0.1:4000/v1", "http://127.0.0.1:4000/v1/", "https://g.example", "https://g.example/v1/v1") for more in (
+        {}, {"accounts": {"gw-": "team"}, "api_key_env": "K"}, {"anthropic_api_base": "https://claude.example"})]
+    cases = [{"gateway": g, "model": n} for g in gateways for n in names]
+    file = Path(tempfile.mkdtemp(prefix="compare-")) / "routes.json"
+    file.write_text(json.dumps(cases), "utf-8")
+    out = subprocess.run([str(binary), "routes", str(file)], capture_output=True, encoding="utf-8", check=True).stdout
+    for case, line in zip(cases, out.splitlines(), strict=True):
+        want = session.gateway_route(case["model"], case["gateway"])
+        want.pop("api_key_env")                       # a connection knows the name of its key by itself
+        if json.loads(line) != want:
+            return f"{case}: python {want}, blood {line}"
+    return None
 
 
 def compare_choices(binary):
@@ -1128,6 +1215,7 @@ def compare_catalog(binary):
 
 TABLES = {"model catalog": compare_catalog, "sign-in": compare_sign_in, "copilot sign-in": compare_device_sign_in, "prices": compare_prices,
           "models": compare_models, "plan limits": compare_limits, "connection settings": compare_settings,
+          "gateway routes": compare_routes,
           "chosen models and icons": compare_choices, "brand icons": compare_brands,
           "request bodies": compare_bodies, "questions": compare_questions}
 

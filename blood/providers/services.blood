@@ -5,7 +5,7 @@ namespace providers
 pub struct Service {
     pub id: str, pub name: str, pub provider: str, pub api_base: str, pub key_name: str, pub model: str,
     pub auth: str = "api_key",
-    /// What the address leaves open ("region" or "resource"), or "".
+    /// What the address leaves open ("region", "resource" or "project"), or "".
     pub place: str = "", pub place_value: str = "",
     /// The model is named by a deployment that the person made, so it has to be asked for.
     pub deployment: bool = false,
@@ -35,20 +35,23 @@ priv fn service_table() -> str {
     bedrock-openai | Bedrock (OpenAI API) | openai-chat | https://bedrock-runtime.{region}.amazonaws.com/openai/v1 | AWS_BEARER_TOKEN_BEDROCK | openai.gpt-oss-120b-1:0
     azure | Azure OpenAI | openai-responses | https://{resource}.openai.azure.com/openai/v1 | AZURE_OPENAI_API_KEY | gpt-6-astra
     azure-claude | Azure Foundry Claude | anthropic | https://{resource}.services.ai.azure.com/anthropic | ANTHROPIC_FOUNDRY_API_KEY | claude-opus-5-5
+    vertex | Google Vertex AI | openai-chat | https://aiplatform.googleapis.com/v1/projects/{project}/locations/global/endpoints/openapi | - | google/gemini-4-neon
+    vertex-claude | Vertex AI Claude | anthropic | https://aiplatform.googleapis.com/v1/projects/{project}/locations/global | - | claude-opus-5-5
     """
 }
 
-/// Services with a key each, in upstream's order.
+/// Services with an account each, in upstream's order.
 pub fn keyed_services() -> Vec<Service> {
     let out: Vec<Service> = []
     for line in service_table().lines() {
         let parts = [p.trim() for p in line.split("|")]
         if parts.len() < 6 { continue }
         let place = ""
-        for p in ["region", "resource"] { if parts[3].contains("{$p}") { place = p.clone() } }
+        for p in ["region", "resource", "project"] { if parts[3].contains("{$p}") { place = p.clone() } }
         out.push(Service {
             id: parts[0].clone(), name: parts[1].clone(), provider: parts[2].clone(), api_base: parts[3].clone(),
-            key_name: parts[4].clone(), model: parts[5].clone(), deployment: parts[0].starts_with("azure"),
+            key_name: if parts[4] == "-" { "" } else { parts[4].clone() }, model: parts[5].clone(), deployment: parts[0].starts_with("azure"),
+            auth: if parts[0].starts_with("vertex") { agent.GOOGLE } else { "api_key" },
             place_value: if place == "region" { "us-east-1" } else { "" }, place,
         })
     }
@@ -83,15 +86,19 @@ pub fn services() -> Vec<Service> {
     out
 }
 
-/// Puts the person's region or resource into a service's address. Only a plain name fits, so that no value can move
+/// Puts the person's region, resource or project into a service's address. Only a plain name fits, so that no value can move
 /// the address to another host.
 pub fn Service.fill(s: Service, value: str) -> str fails { Refused } {
     if s.place.is_empty() { return s.api_base.clone() }
     let v = value.trim()
     let fits = if s.place == "region" {
         agent.matches("^[a-z]{2}(?:-[a-z]+)+-[0-9]{1,2}$$", v)
-    } else { agent.matches("^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$$", v) }
-    let what = if s.place == "region" { "a region name like us-east-1" } else { "a resource name like my-resource" }
+    } else if s.place == "project" { agent.matches("^[a-z][a-z0-9-]{4,28}[a-z0-9]$$", v) } else {
+        agent.matches("^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$$", v)
+    }
+    let what = if s.place == "region" { "a region name like us-east-1" } else if s.place == "project" {
+        "a Google Cloud project ID like my-project"
+    } else { "a resource name like my-resource" }
     if v.is_empty() { fail .Invalid { reason: "Enter $what." } }
     if !fits { fail .Invalid { reason: "'$v' is not $what." } }
     s.api_base.replace("{${s.place}}", std.text.lower(v))

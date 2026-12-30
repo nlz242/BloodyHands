@@ -63,5 +63,21 @@ test "the limits of a connection reach its new conversations, and a model's own 
             let made = create_session(home, "", "One", s.settings, s.run_on())?
             assert agent.whole(json_at("${session_dir(home, made.id)}/config.json"), "context_window") == window
         }
+        // A gateway: another family of models speaks another API, also in an open conversation.
+        s.links.model.set("gpt-6-astra")
+        s.links.gateway.set("{\"api_base\": \"http://127.0.0.1:4000/v1\"}")
+        s.todo = []
+        update(mut s, .Link(.Save), mut cmds)
+        for t in s.todo.clone() { if t is .Link(x) { do_links(mut s, x, 2) } }
+        assert s.notice == "Saved."
+        s.settings.model = "gpt-6-astra"
+        let made = create_session(home, "", "One", s.settings, s.run_on())?
+        let path = "${session_dir(home, made.id)}/config.json"
+        assert agent.field(json_at(path), "provider") == providers.RESPONSES
+        change_model(home, made.id, "claude-opus-5-5", "low")?
+        assert agent.field(json_at(path), "provider") == agent.ANTHROPIC
+        assert agent.field(json_at(path), "api_base") == "http://127.0.0.1:4000"
+        change_model(home, made.id, "gemini-4-neon", "low")?
+        assert agent.field(json_at(path), "provider") == agent.CHAT
     }
 }

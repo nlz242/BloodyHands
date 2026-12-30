@@ -53,6 +53,8 @@ pub struct Agent {
     /// The request whose cache a long command keeps alive, and whether the service refused to do that.
     warm: Option<Warm> = .None,
     refreshes_refused: bool = false,
+    /// The token of Google Cloud's sign-in, once this turn has used it.
+    google: Option<GoogleToken> = .None,
     /// What the catalog says that the model costs, when this program does not know.
     listed_price: std.json.Value = .Null,
     /// How many items there were before the last reply.

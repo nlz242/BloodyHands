@@ -36,6 +36,7 @@ pub struct Links {
     pub most: ui.TextField = ui.TextField {},
     pub tier: ui.TextField = ui.TextField {},
     pub extra: ui.TextField = ui.TextField {},
+    pub gateway: ui.TextField = ui.TextField {},
     /// The effort of the model in `about`, or "" for the connection's.
     pub own_effort: str = "",
     /// The models and the icon of the connection whose settings are open, which are saved as soon as they change.
@@ -51,6 +52,9 @@ pub struct Links {
     pub account: str = "",
     /// Who is signed in with GitHub, or "", and whether its program must be fetched first.
     pub github: str = "",
+    /// Why Google Cloud's sign-in cannot be used, or "", and the project that this computer is set to.
+    pub google: str = "",
+    pub project: str = "",
     pub no_program: bool = false,
     /// The connections were read.
     pub known: bool = false,
@@ -88,6 +92,7 @@ pub enum LinkMsg {
     Most(ui.FieldChange)
     Tier(ui.FieldChange)
     Extra(ui.FieldChange)
+    Gateway(ui.FieldChange)
     OwnEffort(str)
     Pick(PickMsg)
     Claude(bool)
@@ -183,9 +188,12 @@ pub fn is_ready(c: providers.Connection) -> bool {
     !c.signed_by.is_empty() || (service_for(c).is_none() && c.provider() != agent.ANTHROPIC)
 }
 
+/// Whether Google Cloud's own sign-in on this computer signs a connection's requests.
+priv fn with_google(c: providers.Connection) -> bool { agent.field(c.config, "auth") == agent.GOOGLE }
+
 /// Whether a connection is used by signing in, and not with a key.
 priv fn signs_in(c: providers.Connection) -> bool {
-    agent.field(c.config, "auth") == "chatgpt" || c.provider() == agent.COPILOT
+    agent.field(c.config, "auth") == "chatgpt" || with_google(c) || c.provider() == agent.COPILOT
 }
 
 pub fn missing(c: providers.Connection) -> str {
@@ -319,6 +327,7 @@ priv fn Links.fill_boxes(mut l: Links, model: str) {
     l.most.set(as_typed(from, "max_output_tokens"))
     l.tier.set(as_typed(from, "service_tier"))
     l.extra.set(as_typed(from, "request_extra"))
+    l.gateway.set(as_typed(l.entered, "gateway"))
     l.own_effort = if model.is_empty() { "" } else { as_typed(from, "reasoning_effort") }
 }
 
@@ -326,12 +335,15 @@ priv fn Links.fill_boxes(mut l: Links, model: str) {
 priv fn Links.with_boxes(l: Links) -> std.json.Value fails { providers.Refused } {
     let out = l.entered.clone()
     for (name, typed) in [("context_window", l.window.value.clone()),
-        ("max_output_tokens", l.most.value.clone()), ("request_extra", l.extra.value.clone())] {
+        ("max_output_tokens", l.most.value.clone()), ("request_extra", l.extra.value.clone()),
+        ("gateway", l.gateway.value.clone())] {
         let said = typed.trim()
         // What is not JSON is kept as text, which is refused with the reason.
         let value: std.json.Value = if said.is_empty() { .Null } else { std.json.Value.parse(said) ?? agent.text(said) }
         if value.is_null() && !said.is_empty() { value = agent.text(said) }
-        out = providers.with_setting(out, l.about, name, value)
+        out = if name == "gateway" { providers.with_setting(out, "", name, value) } else {
+            providers.with_setting(out, l.about, name, value)
+        }
     }
     let tier = l.tier.value.trim()
     out = providers.with_setting(out, l.about, "service_tier", if tier.is_empty() { .Null } else { agent.text(tier) })
@@ -396,7 +408,7 @@ priv fn State.changed_link(s: State) -> LinkTask fails { providers.Refused } {
     let .Some(c) = l.find_link(l.open) else { fail .Invalid { reason: "Connection not found." } }
     let config = c.config.clone()
     let entered = l.with_boxes()?
-    for k in "context_window max_output_tokens service_tier request_extra model_options".split(" ") {
+    for k in "context_window max_output_tokens service_tier request_extra model_options gateway".split(" ") {
         config = providers.with_setting(config, "", k, agent.child(entered, k))
     }
     let key = l.key.value.trim()
@@ -447,6 +459,7 @@ pub fn State.on_link(mut s: State, move m: LinkMsg, mut cmds: ui.Cmds<Msg>) {
         .Most(change) => { let _ = s.links.most.apply_change(change) },
         .Tier(change) => { let _ = s.links.tier.apply_change(change) },
         .Extra(change) => { let _ = s.links.extra.apply_change(change) },
+        .Gateway(change) => { let _ = s.links.gateway.apply_change(change) },
         .OwnEffort(x) => s.links.own_effort = x,
         .Pick(x) => s.on_pick(x),
         .Claude(on) => s.links.claude = on,
@@ -464,7 +477,7 @@ pub fn State.on_link(mut s: State, move m: LinkMsg, mut cmds: ui.Cmds<Msg>) {
                 if x.id != id { continue }
                 s.links.name.set("")
                 s.links.address.set(x.api_base)
-                s.links.place.set(x.place_value)
+                s.links.place.set(if x.place == "project" { s.links.project } else { x.place_value })
                 s.links.model.set(x.model)
                 s.links.key.set("")
             }
@@ -606,6 +619,11 @@ pub fn read_links(mut s: State) needs { Files } fails { std.sys.IoError, provide
     s.links.stars = []
     for id in agent.keys_of(kept) {
         for m in agent.elements(agent.child(kept, id)) { s.links.stars.push((id.clone(), m.as_str() ?? "")) }
+    }
+    s.links.google = agent.google_problem()
+    s.links.project = ""
+    for name in ["GOOGLE_CLOUD_PROJECT", "CLOUDSDK_CORE_PROJECT", "GCLOUD_PROJECT"] {
+        if s.links.project.is_empty() { s.links.project = (std.sys.Env.var(name) ?? "").trim() }
     }
     let read = providers.connections(s.home)?
     s.links.active = read.active.clone()
@@ -988,14 +1006,23 @@ priv fn github_buttons(s: State, k: Look, mut v: ui.View<Msg>) {
     v.spacer("github-gap", .Fixed(1.0), .Fixed(8.0))
 }
 
+/// Google's own tools keep this sign-in, so there is no button for it.
+priv fn google_note(s: State, k: Look, mut v: ui.View<Msg>) {
+    v.text("google-name", k.say("Google Cloud sign-in"), k.t14_strong)
+    let on = s.links.google.is_empty()
+    v.text("google-note", k.say(if on { "Found on this computer; requests are signed with it." } else { s.links.google }),
+        k.t13_muted)
+    v.spacer("google-gap", .Fixed(1.0), .Fixed(8.0))
+}
+
 priv fn link_form(s: State, c: providers.Connection, k: Look, mut v: ui.View<Msg>) {
     let own = service_for(c).is_none()
     let save = Msg.Link(.Save)
     let copilot = c.provider() == agent.COPILOT
     let plan = signs_in(c)
-    if copilot { github_buttons(s, k, mut v) } else if plan || c.signed_by == "sign-in" { sign_buttons(s, k, mut v) }
+    if copilot { github_buttons(s, k, mut v) } else if with_google(c) { google_note(s, k, mut v) } else if plan || c.signed_by == "sign-in" { sign_buttons(s, k, mut v) }
     labelled(mut v, "name", "Name", "", "Name", s.links.name, save, k) { move x => .Name(move x) }
-    if own {
+    if own && agent.child(c.config, "gateway").is_null() {
         labelled(mut v, "address", "Address", "The service's API address, usually ending in /v1.", "http://…/v1",
             s.links.address, save, k) { move x => .Address(move x) }
     }
@@ -1079,7 +1106,7 @@ priv fn advanced_form(s: State, c: providers.Connection, k: Look, mut v: ui.View
     labelled(mut v, "window", "Context window", "How many tokens a model can have in view. Empty: found automatically.",
         l.instead("context_window", if known > 0 { "$known" } else { "Automatic" }), l.window, save, k) { move x => .Window(move x) }
     // ChatGPT's sign-in ignores the reply limit, and Copilot refuses it.
-    if !signs_in(c) {
+    if !signs_in(c) || with_google(c) {
         labelled(mut v, "most", "Reply limit", "The most tokens in one reply. Empty: the service decides.",
             l.instead("max_output_tokens", "Automatic"), l.most, save, k) { move x => .Most(move x) }
     }
@@ -1091,6 +1118,12 @@ priv fn advanced_form(s: State, c: providers.Connection, k: Look, mut v: ui.View
     if c.provider() == agent.CHAT {
         labelled(mut v, "extra", "Extra parameters", "A JSON object that is added to each request.",
             l.instead("request_extra", "{\"temperature\": 0.7}"), l.extra, save, k) { move x => .Extra(move x) }
+    }
+    if on == 0 && !signs_in(c) {
+        labelled(mut v, "gateway", "Gateway (JSON)", agent.joined([
+            "Uses api_base, api_key_env, accounts and optional anthropic_api_base. Overrides the endpoint; ",
+            "routes by model name.",
+        ]), "{\"api_base\": \"https://…/v1\"}", l.gateway, save, k) { move x => .Gateway(move x) }
     }
 }
 
@@ -1191,7 +1224,7 @@ priv fn plain_name(x: providers.Service) -> str {
 priv fn service_tile(s: State, mut v: ui.View<Msg>, x: providers.Service, k: Look) {
     let about = if x.id == "chatgpt" { "Your ChatGPT plan, no key" } else if x.id == "copilot" {
         "Your Copilot subscription, no key"
-    } else if x.auth == "none" {
+    } else if x.auth == agent.GOOGLE { "Google Cloud sign-in, no key" } else if x.auth == "none" {
         "Runs on this computer"
     } else if x.id == "custom" { "Any compatible endpoint" } else { "API key" }
     let st = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(k.p.hair), hover_bg: .Some(k.p.hover),
@@ -1235,6 +1268,9 @@ priv fn add_form(s: State, x: providers.Service, k: Look, mut v: ui.View<Msg>) {
     if x.place == "region" {
         labelled(mut v, "place", "Region", "Where your account's models are enabled, like us-east-1.", "us-east-1",
             s.links.place, create, k) { move c => .Place(move c) }
+    } else if x.place == "project" {
+        labelled(mut v, "place", "Project", "Your Google Cloud project's ID, as `gcloud config get project` shows it.",
+            "my-project", s.links.place, create, k) { move c => .Place(move c) }
     } else if !x.place.is_empty() {
         labelled(mut v, "place", "Resource", "Your resource's name, as it appears in its endpoint address.",
             "my-resource", s.links.place, create, k) { move c => .Place(move c) }
@@ -1251,6 +1287,7 @@ priv fn add_form(s: State, x: providers.Service, k: Look, mut v: ui.View<Msg>) {
         } else { "From your ${plain_name(x)} account. It is kept in ${agent.native("${s.home}/auth.json")}." }
         key_field(s, mut v, about, create, k)
     }
+    if x.auth == agent.GOOGLE { google_note(s, k, mut v) }
     v.text("use-name", k.say("Use for new conversations"), k.t14_strong)
     segments(mut v, "use", ["Yes", "No"], if s.links.use_it { 0 } else { 1 }, false, k) { i => .Link(.UseIt(i == 0)) }
     v.spacer("use-gap", .Fixed(1.0), .Fixed(8.0))
@@ -1268,7 +1305,7 @@ priv fn add_form(s: State, x: providers.Service, k: Look, mut v: ui.View<Msg>) {
         }
     }
     if x.auth == "none" || github { return }
-    let limit = if x.auth == "chatgpt" { "" } else { k.say("Use a key with a low spending limit. ") }
+    let limit = if x.auth == "chatgpt" || x.auth == agent.GOOGLE { "" } else { k.say("Use a key with a low spending limit. ") }
     v.text("care", "$limit${k.say("Blood's encryption is new and has not been audited.")}", k.t13_muted)
 }
 

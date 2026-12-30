@@ -47,7 +47,7 @@ pub fn check_advanced(values: std.json.Value) fails { Refused } {
             }
         } else if k == "request_extra" {
             if !v.is_object() { fail refuse("The extra parameters are a JSON object, such as {\"temperature\": 0.7}.") }
-        } else if k == "model_options" { check_models(v)? } else if k == "reasoning_effort" || k == "model" {
+        } else if k == "gateway" { check_gateway(v)? } else if k == "model_options" { check_models(v)? } else if k == "reasoning_effort" || k == "model" {
             if !v.is_str() || agent.char_count(v.as_str() ?? "") > 1000 { fail refuse("This $k cannot be used.") }
         } else { check_waits(k, v)? }
     }
