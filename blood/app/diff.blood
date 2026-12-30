@@ -31,6 +31,20 @@ priv fn side_of(s: str) -> (u64, u64) {
     (from, if parts.len() > 1 { std.num.parse_u64(parts[1]) ?? 0 } else { 1 })
 }
 
+/// A file that Git does not know yet: its lines, each after a "+", or a sentence that says why there are none.
+pub fn read_new(path: str, patch: str) -> Vec<FileDiff> {
+    let f = FileDiff { path: path.clone() }
+    if patch.is_empty() { f.note = "Empty file." } else if !patch.starts_with("+") { f.note = patch.clone() } else {
+        let n: u64 = 0
+        for line in patch.lines() {
+            n += 1
+            let text = if line.is_empty() { "" } else { line[1..line.len()].clone().replace("\t", "    ") }
+            f.lines.push(DiffLine { mark: .Added, new: n, text })
+        }
+    }
+    [f]
+}
+
 pub fn read_patch(patch: str) -> Vec<FileDiff> {
     let out: Vec<FileDiff> = []
     // What is left of the hunk: its lines can look like headers, so they are counted and not guessed.

@@ -160,3 +160,9 @@ test "an answer about another conversation or folder is not shown" {
     s.take_answer(Job { chore: .Status, folder: "/else" }, Answer { problem: "y" })
     assert s.review.off.is_empty() && s.git.problem.is_empty()
 }
+
+test "a new file is shown whole, and a new folder says what it is" {
+    let f = read_new("a.txt", "+x\n+\ty")
+    assert f[0].lines.len() == 2 && f[0].lines[1].new == 2 && f[0].lines[1].text == "    y"
+    assert read_new("d", "New folder.")[0].note == "New folder." && read_new("e", "")[0].note == "Empty file."
+}

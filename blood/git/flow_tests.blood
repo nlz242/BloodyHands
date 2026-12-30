@@ -220,6 +220,8 @@ test "patches of files and commits" {
         assert file_patch(work, "a.txt", false, false)?.patch.contains("-one\n+two\n")
         assert file_patch(work, "a.txt", true, false)?.patch == ""
         assert file_patch(work, "new.txt", false, true)?.patch == "+x\n+y"
+        put(work, "folder/in.txt", "z\n")?
+        assert file_patch(work, "folder", false, true)?.patch.starts_with("New folder.")
         let id = git_status(work)?.log[0].id
         assert commit_patch(work, id)?.patch.contains("+one")
         assert (try commit_patch(work, "--output=x")).is_err()
