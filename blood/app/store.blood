@@ -296,7 +296,7 @@ pub fn create_session(home: str, folder: str, title: str, s: Settings, run: std.
     agent.put(mut cfg, "reasoning_effort", agent.text(s.effort))
     agent.put(mut cfg, "api_base", agent.text(s.api_base))
     run_with(mut cfg, run)
-    fit_model(mut cfg, s.model, told_window(home, agent.field(cfg, "connection_id"), s.model))
+    fit_model(mut cfg, s.model, told_window(home, agent.field(cfg, "connection_id"), s.model), agent.read_catalog(home))
     let saved = json_at("$home/settings.json")
     with_network(mut cfg, saved)
     let summaries = agent.child(saved, "compaction")
@@ -349,14 +349,14 @@ fn told_window(home: str, id: str, model: str) -> u64 needs { std.sys.Fs } {
 
 /// Gives a conversation the limits of the model that it is about to use, and an effort that this one takes. What the
 /// person set for the connection is kept aside, since it goes for every model.
-priv fn fit_model(mut cfg: std.json.Value, model: str, told: u64) {
+priv fn fit_model(mut cfg: std.json.Value, model: str, told: u64, listed: agent.Catalog) {
     if !agent.has(cfg, "model_defaults") {
         let usual = std.json.object()
         for k in "reasoning_effort context_window max_output_tokens image_max_bytes request_extra service_tier"
             .split(" ") { usual.push(k, agent.child(cfg, k)) }
         agent.put(mut cfg, "model_defaults", usual.finish())
     }
-    let changed = agent.model_changes(cfg, model, told)
+    let changed = agent.model_changes(cfg, model, told, listed)
     for k in agent.keys_of(changed) { agent.put(mut cfg, k, agent.child(changed, k)) }
 }
 
@@ -372,7 +372,7 @@ pub fn change_model(home: str, id: str, model: str, effort: str, run: std.json.V
         cfg = agent.without(cfg, "model_defaults")
     }
     agent.put(mut cfg, "reasoning_effort", agent.text(effort))
-    if !same { fit_model(mut cfg, model, told_window(home, agent.field(cfg, "connection_id"), model)) }
+    if !same { fit_model(mut cfg, model, told_window(home, agent.field(cfg, "connection_id"), model), agent.read_catalog(home)) }
     agent.put(mut cfg, "model", agent.text(model))
     let _ = agent.write_json(path, cfg)?
 }

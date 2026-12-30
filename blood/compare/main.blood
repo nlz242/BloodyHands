@@ -6,7 +6,7 @@
 /// what the model is told after asking each line's. `compare.main sign-in HOME` and `sign-out HOME` do that
 /// without opening a browser, and `copilot-sign-in HOME` and `copilot-sign-out HOME` do it for GitHub Copilot.
 /// `compare.main limits -` prints what the Codex CLI says about its plan, and `limits install`
-/// installs it with npm and prints why it failed.
+/// installs it with npm and prints why it failed. `catalog -` reads the catalog of models when that is due.
 namespace compare
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
@@ -15,7 +15,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         std.sys.Stdio.eprintln("usage: run SESSION | submit SESSION MESSAGE... | prices MODEL...")
         return 2
     }
-    provide { std.sys.Host, http.tls.Live, http.DnsLookup } {
+    provide { std.sys.Host, http.tls.Live, http.DnsLookup, std.tasks.PoolTasks } {
         try { command(args)? } catch {
             std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("${kind.message()}: $path"); 1 },
             agent.BadTranscript { reason } => { std.sys.Stdio.eprintln("transcript.json: $reason"); 1 },
@@ -26,19 +26,26 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
 
 priv fn command(args: Vec<str>) -> u8
     needs { agent.Machine } fails { std.sys.IoError, agent.BadTranscript, agent.SessionBusy } {
+    let home = std.sys.Env.var("FREEHAND_HOME") ?? ""
+    if args[0] == "catalog" {
+        if agent.catalog_due(home) { agent.sync_catalog(home)? }
+        return 0
+    }
     if args[0] == "prices" {
         for i in 1..args.len() {
             let cfg = std.json.object()
             cfg.push("model", agent.text(args[i]))
-            std.sys.Stdio.write_out("${agent.rates(cfg.finish(), 0).encode()}\n")?
+            let listed = agent.catalog_price(home, args[i])
+            std.sys.Stdio.write_out("${agent.rates(cfg.finish(), 0, listed).encode()}\n")?
         }
         return 0
     }
     if args[0] == "models" {
+        let listed = agent.read_catalog(home)
         let cases = agent.elements(std.json.Value.parse(agent.read_optional(args[1])? ?? "") ?? .Null)
         for c in cases {
             let model = agent.field(c, "model")
-            let changed = agent.model_changes(agent.child(c, "cfg"), model, 0)
+            let changed = agent.model_changes(agent.child(c, "cfg"), model, 0, listed)
             std.sys.Stdio.write_out("${changed.encode()}\n")?
         }
         return 0
@@ -111,7 +118,7 @@ priv fn command(args: Vec<str>) -> u8
     let a = agent.Agent.open(args[1])?
     defer (move a).close()
     a.log_to_stderr = true
-    a.keys_home = std.sys.Env.var("FREEHAND_HOME") ?? ""
+    a.keys_home = home.clone()
     if args[0] == "run" { return a.run()? }
     let _ = a.start()?
     for i in 2..args.len() {

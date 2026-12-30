@@ -46,12 +46,21 @@ pub fn Worker.open(mut w: Worker, mut s: State, home: str) needs { Files } {
     let on = s.links.active.clone()
     if s.links.find_link(on) is .Some(c) && service_for(c).is_none() && is_ready(c) { do_links(mut s, .Ask(on), 0) }
     read_limits(mut s, false)
+    s.catalog = agent.read_catalog(home)
+    renew_catalog(mut s)
     for x in s.sessions {
         if busy(session_dir(home, x.id)) {
             s.working.push(x.id.clone())
             w.running.push(Running { id: x.id.clone(), pid: 0, since_ms: 0 })
         }
     }
+}
+
+/// Reads the catalog of models again in the background when the copy is a day old. Nothing waits for it.
+fn renew_catalog(mut s: State) needs { std.sys.Clock, std.sys.Fs } {
+    if s.cataloguing || !agent.catalog_due(s.home) { return }
+    s.cataloguing = true
+    s.todo.push(.Job(Job { chore: .Catalog }))
 }
 
 /// Does everything that is waiting. Returns whether the window should be drawn again.
@@ -124,7 +133,7 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
                 let offered = if s.links.answer(s.links.active) is .Some(x) { x.models.clone() } else { [] }
                 s.settings.found = if offered.contains(model) { model.clone() } else { "" }
                 s.settings.model = model.clone()
-                let levels = agent.efforts_for(s.settings.api_base, model)
+                let levels = s.catalog.efforts(s.settings.api_base, model)
                 s.settings.effort = agent.fit_effort(effort, levels)
                 save_settings(s.home, s.settings)?
                 do_links(mut s, .Read, 0)
@@ -206,6 +215,7 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
         },
         .OpenSite(url) => open_site(url)?,
         .Limits(again) => read_limits(mut s, again),
+        .Catalog => s.catalog = agent.read_catalog(s.home),
     }
 }
 
@@ -233,6 +243,8 @@ priv fn begin(mut s: State, folder: str, message: str, title: str) -> Option<str
     }
     if s.current.is_empty() {
         let made = create_session(s.home, place, title, s.settings, s.run_on())?
+        // The window can stay open for days; its start is not often enough.
+        renew_catalog(mut s)
         let made_id = made.id.clone()
         s.current = made_id.clone()
         s.chat = Settings { link: s.links.active.clone(), ..s.settings.clone() }
@@ -484,6 +496,7 @@ pub fn State.take_answer(mut s: State, j: Job, move a: Answer) {
             s.todo.push(.Manage(.Show(a.text.clone())))
         },
         .Limits | .Codex => s.took_limits(j, a),
+        .Catalog => { s.cataloguing = false; s.todo.push(.Catalog) },
         .Storage | .Clean => s.took_storage(j, a),
         .Health | .Repair => s.took_health(j, a),
         .Seek => s.took_seek(j, a),

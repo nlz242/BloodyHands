@@ -71,7 +71,7 @@ pub fn Agent.run_bash(mut a: Agent, args: std.json.Value, k: u64) -> str
     let out = a.output_path(k)
     let prefix = "$$ $command\n"
     std.sys.write_text(out, prefix)?
-    let ran = run_command(shell, command, cwd, move env, timeout, out,
+    let ran = a.run_command(shell, command, cwd, move env, timeout, out,
         if a.watched { "${a.home}/.state/stop" } else { "" })?
     let shown = read_output(out)?
     if shown.starts_with(prefix) { shown = shown[prefix.len()..shown.len()].clone() }

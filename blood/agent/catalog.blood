@@ -1,0 +1,297 @@
+/// The public catalog of models, models.dev. It is read once a day, so that a model newer than this program has its
+/// context window, efforts and price. `models.json` in the app's folder keeps what is used of it, in upstream's form.
+namespace agent
+
+pub const CATALOG_URL: str = "https://models.dev/api.json"
+priv const CATALOG_AGE_S: f64 = 86400.0
+/// How long a failed attempt counts: without a network, not every start asks again.
+priv const CATALOG_RETRY_S: f64 = 3600.0
+priv const CATALOG_MS: u64 = 60000
+priv const CATALOG_BYTES: u64 = 64000000
+
+/// What was last read of the catalog. What it does not say, the tables in this program do.
+pub struct Catalog {
+    windows: Map<str, u64> = Map.new(),
+    /// The levels of a model at a service, under both names with a line break between them.
+    levels: Map<str, str> = Map.new(),
+}
+
+priv fn catalog_file(home: str) -> str { "$home/models.json" }
+
+priv fn catalog_json(home: str) -> std.json.Value needs { std.sys.Fs } {
+    // A file that is missing or damaged is read again from the service.
+    let raw = read_optional(catalog_file(home)) catch { std.sys.IoError { .. } => .None }
+    std.json.Value.parse(raw ?? "") ?? .Null
+}
+
+pub fn read_catalog(home: str) -> Catalog needs { std.sys.Fs } {
+    let v = catalog_json(home)
+    let c = Catalog {}
+    for (name, info) in fields_of(child(v, "models")) {
+        let n = whole(info, "context_window")
+        if n > 0 && n <= MOST_TOKENS { c.windows.insert(name.clone(), n) }
+    }
+    let all = LEVELS.split(" ")
+    for (service, models) in fields_of(child(v, "efforts")) {
+        for (name, said) in fields_of(models) {
+            let .Some(levels) = said.as_str() else { continue }
+            if levels.is_empty() || !levels.split(" ").any({ x => !all.contains(x) }) {
+                c.levels.insert("$service\n$name", levels.clone())
+            }
+        }
+    }
+    c
+}
+
+/// How many tokens a model can have in view, or 0 when that is not known.
+pub fn Catalog.window(c: Catalog, model: str) -> u64 { c.windows.get(model) ?? known_window(model) }
+
+/// The levels of reasoning effort to offer for a model at a service: none when they cannot be set.
+pub fn Catalog.efforts(c: Catalog, api_base: str, model: str) -> Vec<str> {
+    for (service, name) in effort_places(api_base, model) {
+        if c.levels.get_cloned("$service\n$name") is .Some(found) {
+            return if found.is_empty() { [] } else { found.split(" ") }
+        }
+    }
+    efforts_for(api_base, model)
+}
+
+/// What the catalog says that a model costs, or null.
+pub fn catalog_price(home: str, model: str) -> std.json.Value needs { std.sys.Fs } {
+    let models = child(catalog_json(home), "models")
+    let base = base_model(model)
+    for name in [model.clone(), base.clone(), std.text.lower(base)] {
+        let price = child(child(models, name), "pricing")
+        if price.is_object() { return price }
+    }
+    .Null
+}
+
+priv fn catalog_url(home: str) -> str needs { std.sys.Fs } {
+    let raw = read_optional("$home/settings.json") catch { std.sys.IoError { .. } => .None }
+    let settings = std.json.Value.parse(raw ?? "") ?? .Null
+    if has(settings, "model_catalog_url") { field(settings, "model_catalog_url") } else { CATALOG_URL }
+}
+
+/// Whether to read the catalog again: the copy is a day old, and the last failure an hour. An empty
+/// `model_catalog_url` in settings.json turns this off.
+pub fn catalog_due(home: str) -> bool needs { std.sys.Clock, std.sys.Fs } {
+    if catalog_url(home).is_empty() { return false }
+    let v = catalog_json(home)
+    let now = seconds_now()
+    now - real(v, "catalog_synced") > CATALOG_AGE_S && now - real(v, "catalog_tried") > CATALOG_RETRY_S
+}
+
+/// Reads the catalog and keeps what is used of it. Without an answer the last copy stays, and so do the tables here.
+pub fn sync_catalog(home: str)
+    needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll }
+    fails { std.sys.IoError } {
+    let url = catalog_url(home)
+    if url.is_empty() { return }
+    let raw: std.json.Value = .Null
+    let failed = ""
+    match try fetch(url, [("Accept", "application/json")], .None, CATALOG_MS, CATALOG_BYTES) {
+        .Ok(got) => {
+            raw = std.json.Value.parse(got.body) ?? .Null
+            if got.status != 200 { failed = "HTTP ${got.status}"; raw = .Null }
+        },
+        .Err(e) => failed = match e {
+            .Network { detail, .. } | .Cut { detail } | .Unreadable { detail } => detail.clone(),
+            .Status { status, .. } => "HTTP $status",
+            .Stream { code, .. } => code.clone(),
+        },
+    }
+    let made = if raw.is_object() { catalog_from(raw) } else { std.json.object().finish() }
+    std.sys.Fs.make_dir_all(home)?
+    let old = catalog_json(home)
+    if made.len() == 0 {
+        if !old.is_object() { old = std.json.object().finish() }
+        put(mut old, "catalog_tried", number(seconds_now()))
+        put(mut old, "catalog_error", text(if failed.is_empty() { "no models in the answer" } else { failed }))
+        write_private(catalog_file(home), old.encode())?
+        return
+    }
+    // A model that left the catalog may still be in use.
+    let known: Map<str, std.json.Value> = Map.new()
+    let names: Vec<str> = []
+    for part in [child(old, "models"), child(made, "models")] {
+        for (name, info) in fields_of(part) {
+            if !known.contains(name) { names.push(name.clone()) }
+            let entry = known.get(name) ?? std.json.object().finish()
+            for (k, x) in fields_of(info) { put(mut entry, k, x) }
+            known.insert(name.clone(), entry)
+        }
+    }
+    let models = std.json.object()
+    for name in names { models.push(name, known.get(name) ?? .Null) }
+    let efforts = child(made, "efforts")
+    let o = std.json.object()
+    o.push("catalog_synced", number(seconds_now()))
+    o.push("models", models.finish())
+    o.push("efforts", if efforts.len() > 0 { efforts } else { child(old, "efforts") })
+    write_private(catalog_file(home), o.finish().encode())?
+}
+
+/// A name without what stands before its last slash.
+priv fn bare_name(name: str) -> str {
+    let parts = name.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+priv struct Offered { maker: bool, price: std.json.Value }
+
+/// What is used of the catalog: {"models": {name: {"context_window", "pricing"}}, "efforts": {service: {name: levels}}},
+/// or an empty object when it lists no model.
+pub fn catalog_from(raw: std.json.Value) -> std.json.Value {
+    let windows: Map<str, Vec<u64>> = Map.new()
+    let offers: Map<str, Vec<Offered>> = Map.new()
+    let efforts: Map<str, Map<str, str>> = Map.new()
+    for (id, provider) in fields_of(raw) {
+        let models = fields_of(child(provider, "models"))
+        let host = host_of(field(provider, "api"))
+        let service = if host.is_empty() { id.clone() } else { host }
+        for (name, info) in models {
+            if !info.is_object() { continue }
+            let window = whole(child(info, "limit"), "context")
+            if !name.is_empty() && describes(info) {
+                let all = windows.get(name) ?? []
+                if window > 0 && window <= MOST_TOKENS { all.push(window) }
+                windows.insert(name.clone(), all)
+            }
+            if catalog_cost(child(info, "cost"), true) is .Some(price) {
+                let maker = field(info, "canonical_model_id").split("/")[0] == id
+                let last = bare_name(name)
+                let keys: Vec<str> = [name.clone()]
+                if last != name { keys.push(last) }
+                for key in keys {
+                    let all = offers.get(key) ?? []
+                    all.push(Offered { maker, price: price.clone() })
+                    offers.insert(key.clone(), all)
+                }
+            }
+            if effort_levels(child(info, "reasoning_options")) is .Some(levels) {
+                let mine = efforts.get(service) ?? Map.new()
+                // Two providers on one host: only the levels that both accept.
+                let both = if mine.get_cloned(name) is .Some(before) {
+                    std.text.join([x.clone() for x in before.split(" ") if levels.contains(x)], " ")
+                } else { std.text.join(levels, " ") }
+                mine.insert(name.clone(), both)
+                efforts.insert(service.clone(), mine)
+            }
+        }
+    }
+    // The part after the slash stands for a model too, unless that is another one's whole name.
+    let short: Map<str, Vec<u64>> = Map.new()
+    for (name, found) in windows.entries() {
+        let last = bare_name(name)
+        if last.is_empty() || windows.contains(last) { continue }
+        let all = short.get(last) ?? []
+        for n in found { all.push(n) }
+        short.insert(last, all)
+    }
+    let entries: Map<str, std.json.Value> = Map.new()
+    for table in [windows, short] {
+        for (name, found) in table.entries() {
+            // Hosts differ in what they allow; the least is safe with each of them.
+            if found.is_empty() { continue }
+            let least = found[0]
+            for n in found { least = std.num.min(least, n) }
+            let o = std.json.object()
+            o.push("context_window", count(least))
+            entries.insert(name.clone(), o.finish())
+        }
+    }
+    for (name, all) in offers.entries() {
+        let entry = entries.get(name) ?? std.json.object().finish()
+        put(mut entry, "pricing", usual_price(all))
+        entries.insert(name.clone(), entry)
+    }
+    if entries.len() == 0 { return std.json.object().finish() }
+    let models = std.json.object()
+    let names = entries.keys()
+    names.sort()
+    for name in names { models.push(name, entries.get(name) ?? .Null) }
+    let levels = std.json.object()
+    let hosts = efforts.keys()
+    hosts.sort()
+    for host in hosts {
+        let o = std.json.object()
+        for (name, x) in (efforts.get(host) ?? Map.new()).entries() { o.push(name, text(x)) }
+        levels.push(host, o.finish())
+    }
+    let out = std.json.object()
+    out.push("models", models.finish())
+    out.push("efforts", levels.finish())
+    out.finish()
+}
+
+/// Whether an entry says anything about what the model can do.
+priv fn describes(info: std.json.Value) -> bool {
+    let limit = child(info, "limit")
+    for k in ["context", "output"] {
+        let n = whole(limit, k)
+        if n > 0 && n <= MOST_TOKENS { return true }
+    }
+    let inputs = elements(child(child(info, "modalities"), "input"))
+    child(info, "reasoning").as_bool().is_some() || (!inputs.is_empty() && !inputs.any({ x => (x.as_str() ?? "").is_empty() }))
+}
+
+/// The maker's own price where the maker lists the model, and otherwise the one that most services ask.
+priv fn usual_price(all: Vec<Offered>) -> std.json.Value {
+    let own = [x.price.clone() for x in all if x.maker]
+    let asked = if own.is_empty() { [x.price.clone() for x in all] } else { own }
+    let said = [x.encode() for x in asked]
+    let best: u64 = 0
+    let most: u64 = 0
+    for i in 0..said.len() {
+        let n: u64 = 0
+        for x in said { if x == said[i] { n += 1 } }
+        if n > most { best = i; most = n }
+    }
+    asked[best].clone()
+}
+
+/// Dollars per token from the catalog's dollars per million. A request over a certain size is billed at another rate
+/// throughout; more than one such step cannot be told in a price here.
+priv fn catalog_cost(cost: std.json.Value, steps: bool) -> Option<std.json.Value> {
+    if !child(cost, "input").is_number() || !child(cost, "output").is_number() { return .None }
+    let input = real(cost, "input") / 1000000.0
+    let write = child(cost, "cache_write").as_f64()
+    let o = std.json.object()
+    o.push("input", number(input))
+    o.push("cached_input", number(real(cost, "cache_read") / 1000000.0))
+    o.push("cache_write", number(if write is .Some(w) { w / 1000000.0 } else { input }))
+    o.push("output", number(real(cost, "output") / 1000000.0))
+    let tiers = [t.clone() for t in elements(child(cost, "tiers"))
+        if field(child(t, "tier"), "type") == "context" && child(child(t, "tier"), "size").as_u64().is_some()]
+    if steps && tiers.len() == 1 {
+        if catalog_cost(tiers[0], false) is .Some(long) {
+            o.push("long", long)
+            o.push("long_above", child(child(tiers[0], "tier"), "size"))
+        }
+    }
+    .Some(o.finish())
+}
+
+/// A model's levels: empty when its reasoning cannot be set, None when that is not known. One that can only turn
+/// thinking on or off has "none" and "high".
+priv fn effort_levels(options: std.json.Value) -> Option<Vec<str>> {
+    if !options.is_array() { return .None }
+    if options.len() == 0 { return .Some([]) }
+    let found: Vec<str> = []
+    let toggle = false
+    let known = false
+    for x in elements(options) {
+        if field(x, "type") == "effort" && child(x, "values").is_array() {
+            known = true
+            for level in elements(child(x, "values")) { found.push(level.as_str() ?? "") }
+        } else if field(x, "type") == "toggle" { toggle = true }
+    }
+    if !known && !toggle { return .None }
+    let all = LEVELS.split(" ")
+    if toggle {
+        found.push("none")
+        if !found.any({ x => x != "none" && all.contains(x) }) { found.push("high") }
+    }
+    .Some([x.clone() for x in all if found.contains(x)])
+}

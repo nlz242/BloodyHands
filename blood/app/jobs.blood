@@ -26,6 +26,8 @@ pub enum Chore {
     Title, Suggest,
     /// Asks the Codex CLI what is left of a ChatGPT plan, and installs that program.
     Limits, Codex,
+    /// Reads the public catalog of models again.
+    Catalog,
     /// Counts what the app's files take, and deletes a workspace in `folder` or the leftovers in `agreed`.
     Storage, Clean,
     /// Looks at what the app needs, and puts damaged settings aside.
@@ -143,7 +145,7 @@ pub fn do_job(name: str) -> u8 needs { agent.Machine } {
 pub fn carry_out(home: str, j: Job) -> Answer needs { agent.Machine } {
     try {
         let apart = j.chore is .Status | .Summary | .FilePatch | .CommitPatch | .Act | .Title | .Suggest
-            | .Limits | .Codex | .Storage | .Clean | .Health | .Repair | .Seek | .Promote
+            | .Limits | .Codex | .Catalog | .Storage | .Clean | .Health | .Repair | .Seek | .Promote
         if !apart { settle(session_dir(home, j.session))? }
         match j.chore {
             .Status => Answer { status: .Some(gitflow.git_status(j.folder)?) },
@@ -162,6 +164,7 @@ pub fn carry_out(home: str, j: Job) -> Answer needs { agent.Machine } {
             .Title => Answer { text: name_it(home, j.session)? },
             .Suggest => Answer { text: suggest(home, j.session)? },
             .Limits => { let _ = providers.read_limits(home)?; Answer {} },
+            .Catalog => { agent.sync_catalog(home)?; Answer {} },
             .Codex => Answer { problem: providers.install_codex() },
             .Seek => Answer { said: said(home, j.path) },
             .Promote => {

@@ -1,0 +1,135 @@
+/// Anthropic keeps a cached conversation for five minutes. While a command runs longer than that, the last request is
+/// sent again without asking for a reply, so that the next call does not pay for writing the whole context again.
+namespace agent
+
+/// How long the service keeps what it cached.
+priv const CACHE_LIFE_S: f64 = 300.0
+/// The most refreshes during one command when the settings name no limit.
+priv const MOST_REFRESHES: u64 = 200
+priv const REFRESH_TIMEOUT_MS: u64 = 30000
+
+/// The last request to the service, whose cache can be refreshed while its calls run.
+pub struct Warm { body: std.json.Value, tokens: u64, since: std.time.Timer }
+
+@derive(Copy)
+/// What limits the refreshes during one command.
+pub struct Keeping { on: bool = false, every_s: f64 = 0.0, left: u64 = 0, read: f64 = 0.0, stop_at: f64 = 0.0 }
+
+/// Keeps a request whose reply asked for a tool, when the service has cached it.
+pub fn Agent.note_cached(mut a: Agent, body: std.json.Value, resp: std.json.Value, sent: std.time.Timer) {
+    a.warm = .None
+    if a.refreshes_refused || field(resp, "_stop") != "tool_use" || !truthy(child(a.cfg, "cache_keepalive_s")) { return }
+    let details = child(child(resp, "usage"), "input_tokens_details")
+    let tokens = whole(details, "cached_tokens") + whole(details, "cache_write_tokens")
+    if tokens > 0 { a.warm = .Some(Warm { body: body.clone(), tokens, since: sent }) }
+}
+
+/// Whether refreshing pays during a command that starts now, and until when.
+pub fn Agent.start_keeping(a: Agent) -> Keeping {
+    let .Some(warm) = a.warm else { return Keeping {} }
+    let every = child(a.cfg, "cache_keepalive_s").as_f64() ?? 0.0
+    if every <= 0.0 || every >= CACHE_LIFE_S { return Keeping {} }
+    let rate = rates(a.cfg, whole(a.meta, "last_context_tokens"), a.listed_price)
+    let read = real(rate, "cached_input")
+    let write = if has(rate, "cache_write") { real(rate, "cache_write") } else { real(rate, "input") }
+    if read <= 0.0 || read >= write { return Keeping {} }
+    let cap = child(a.cfg, "cache_keepalive_max")
+    let left = if cap.as_i64() is .Some(n) { std.num.max(n, 0).to_u64() } else { MOST_REFRESHES }
+    // A refresh is only useful while its cost is less than the write it can save.
+    let stop_at = real(a.meta, "cost_usd") + warm.tokens.to_f64() * (write - read)
+    Keeping { on: left > 0, every_s: every, left, read, stop_at }
+}
+
+/// Refreshes the cache when it is time to, and returns how the command ended if it did so meanwhile.
+pub fn Agent.keep_warm(mut a: Agent, mut k: Keeping, mut running: std.sys.IoChild, time: std.time.Timer,
+    limit_ms: u64) -> Option<std.sys.Exit> needs { agent.Machine } fails { std.sys.IoError } {
+    if !k.on { return .None }
+    let .Some(warm) = a.warm else { k.on = false; return .None }
+    let age = warm.since.elapsed_ms().to_f64() / 1000.0
+    if age < k.every_s { return .None }
+    let after = real(a.meta, "cost_usd") + warm.tokens.to_f64() * k.read
+    let budget = child(a.cfg, "max_cost_usd").as_f64() ?? 0.0
+    // Once the cache has expired, a refresh would buy another write.
+    if after >= k.stop_at || (budget > 0.0 && after > budget) || age >= CACHE_LIFE_S { k.on = false; return .None }
+    k.left -= 1
+    if k.left == 0 { k.on = false }
+    a.refresh_cache(mut running, time, limit_ms)?
+}
+
+/// Sends the last request again for no reply. The command is watched meanwhile: a service that does not answer must
+/// never delay its end.
+priv fn Agent.refresh_cache(mut a: Agent, mut running: std.sys.IoChild, time: std.time.Timer, limit_ms: u64)
+    -> Option<std.sys.Exit> needs { agent.Machine } fails { std.sys.IoError } {
+    let .Some(warm) = a.warm.clone() else { return .None }
+    a.warm = .Some(Warm { body: warm.body.clone(), tokens: warm.tokens, since: std.time.Timer.start() })
+    let key = a.key() catch { ModelError { body, .. } => {
+        a.log("prompt cache keep-alive failed ($body)")?
+        ""
+    } }
+    let body = without(warm.body, "stream")
+    put(mut body, "max_tokens", count(0))
+    let (url, headers) = a.route(key, body)
+    let raw = body.encode()
+    let wait = std.num.min(idle_limit(a.cfg), REFRESH_TIMEOUT_MS)
+    let ended: Option<std.sys.Exit> = .None
+    let dropped = false
+    let status: u64 = 0
+    let used: Option<std.json.Value> = .None
+    let trouble: Option<std.sys.IoError> = .None
+    if !key.is_empty() {
+        scope {
+            let sent = fork { send_refresh(url, headers, raw, wait)? }
+            while !sent.is_finished() {
+                if time.elapsed_ms() >= limit_ms || a.stopping() { dropped = true; break }
+                ended = running.wait_within(50000000) catch { e => { trouble = .Some(e); .None } }
+                if ended.is_some() || trouble.is_some() { dropped = true; break }
+            }
+            if dropped { (move sent).cancel() } else {
+                match (move sent).join() {
+                    .Ok(usage) => used = .Some(usage),
+                    // A service's error is not worth stopping a command for.
+                    .Err(e) => if e is .Status { status: code, .. } { status = code },
+                }
+            }
+        }
+    }
+    if move trouble is .Some(e) { fail e }
+    if dropped { a.warm = .None; return ended }
+    let .Some(usage) = used else {
+        a.warm = .None
+        a.refreshes_refused = status == 400 || status == 404 || status == 422
+        let o = std.json.object()
+        o.push("ok", flag(false))
+        o.push("status", if status > 0 { count(status) } else { .Null })
+        a.journal("cache_keepalive", o.finish())?
+        return .None
+    }
+    a.account_refresh(usage, warm.tokens)?
+    .None
+}
+
+/// One refresh: what it counted.
+priv fn send_refresh(url: str, headers: Vec<(str, str)>, body: str, wait: u64) -> std.json.Value
+    needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Attempt } {
+    let ready = try {
+        let r = http.ClientRequest.post(url).with_json_body(body)
+            .with_timeout(http.ClientTimeout { connect_ms: wait, headers_ms: wait, total_ms: 0, idle_ms: wait })
+            .with_header("User-Agent", "bloodyhands/0.0.1")?
+        for (name, value) in headers { r = (move r).with_header(name, value)? }
+        r
+    } catch { _ => fail .Status { status: 400, body: "invalid request header", retry_after: .None } }
+    scope { read_refresh(ready, std.tasks.scope_token())? }
+}
+
+priv fn read_refresh(ready: http.ClientRequest, stop: std.tasks.CancelToken) -> std.json.Value from {}
+    needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Attempt } {
+    let options = http.StreamConfig { allow_http: true, allow_private_ips: true, max_body_bytes: .Some(4000000) }
+    let s = http.HttpStream.open_with_cancel(ready, options, stop) catch { e => fail attempt_of(e, false) }
+    defer http.HttpStream.close(move s)
+    if !s.is_ok() { fail .Status { status: s.status().to_u64(), body: "", retry_after: .None } }
+    let raw = std.bytes.Bytes.new()
+    while (s.next_chunk() catch { e => fail attempt_of(e, true) }) is .Some(chunk) { raw.push_bytes(chunk.view_of()) }
+    let said = std.json.Value.parse(raw.into_str_lossy()) catch { e => fail .Unreadable { detail: e.format() } }
+    if !said.is_object() { fail .Unreadable { detail: "the answer is not an object" } }
+    claude_usage(said)
+}

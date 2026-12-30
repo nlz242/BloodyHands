@@ -3,7 +3,7 @@ namespace bloodyhands
 
 pub fn main() -> u8 needs { std.sys.Env } {
     let args = std.os.args()
-    provide { std.sys.Host, http.tls.Live, http.DnsLookup, ui.WindowHost, pty.PtySys, std.os.Libc } {
+    provide { std.sys.Host, http.tls.Live, http.DnsLookup, std.tasks.PoolTasks, ui.WindowHost, pty.PtySys, std.os.Libc } {
         // The window starts this program again for each turn, list of models, checkpoint and use of Git.
         if args.len() == 2 && args[0] == "--turn" { return work(args[1]) }
         if args.len() == 2 && args[0] == "--models" { return look_up(args[1]) }

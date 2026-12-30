@@ -50,6 +50,11 @@ pub struct Agent {
     priv summary_key: str = "",
     /// GitHub's Copilot program, once this turn has used it.
     priv copilot: Option<Copilot> = .None,
+    /// The request whose cache a long command keeps alive, and whether the service refused to do that.
+    warm: Option<Warm> = .None,
+    refreshes_refused: bool = false,
+    /// What the catalog says that the model costs, when this program does not know.
+    listed_price: std.json.Value = .Null,
     /// How many items there were before the last reply.
     priv reply_at: u64 = 0,
 }
@@ -67,7 +72,8 @@ pub fn default_config() -> std.json.Value {
      "api_key_env": "OPENAI_API_KEY", "auth": "auto", "stream": true, "prompt_cache_key": true,
      "reasoning_effort": "high", "reasoning_summary": null, "service_tier": null, "progress_updates": false,
      "max_output_tokens": null, "parallel_tool_calls": true, "keep_reasoning_items": true, "workdir": "/app",
-     "bash_timeout_s": 120, "tool_output_max_chars": 40000, "image_max_bytes": 4000000, "status_line": true,
+     "bash_timeout_s": 120, "cache_keepalive_s": 240, "cache_keepalive_max": null,
+     "tool_output_max_chars": 40000, "image_max_bytes": 4000000, "status_line": true,
      "max_turns": 1000, "max_cost_usd": null, "pricing_per_token": null, "context_window": null,
      "shell_environment_policy": null, "accounts": null, "retry_budget_s": null, "request_max_retries": 4,
      "stream_max_retries": 5, "unbounded_connection_retries": true, "stream_idle_timeout_ms": 300000}
@@ -208,6 +214,9 @@ pub fn Agent.load_config(mut a: Agent) needs { std.sys.Fs } fails { std.sys.IoEr
     // A config that names no key must not get OPENAI_API_KEY for another address: key_name decides by the address.
     if !truthy(child(data, "api_key_env")) { put(mut cfg, "api_key_env", .Null) }
     a.cfg = cfg
+    let model = field(a.cfg, "model")
+    let known = truthy(child(a.cfg, "pricing_per_token")) || builtin_price(base_model(model)).is_some()
+    a.listed_price = if known || a.keys_home.is_empty() { .Null } else { catalog_price(a.keys_home, model) }
 }
 
 pub fn Agent.load_prompt(mut a: Agent) needs { std.sys.Fs } fails { std.sys.IoError } {
