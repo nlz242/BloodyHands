@@ -104,8 +104,15 @@ priv fn place_menu(s: State, k: Look, mut v: ui.View<Msg>) {
 priv fn chat_menu(s: State, k: Look, mut v: ui.View<Msg>) {
     let .Some(x) = s.open() else { return }
     let edge: f32 = s.panel_room(v.width())
-    let b = ui.Box { w: .Fixed(230.0), pad: ui.Insets.all(6.0) }
-    over(mut v, "menu", v.width() - edge - 230.0 - 48.0, 54.0, false, b, k, .None) { mut v =>
+    let b = ui.Box { w: .Fixed(290.0), pad: ui.Insets.all(6.0) }
+    over(mut v, "menu", v.width() - edge - 290.0 - 48.0, 54.0, false, b, k, .None) { mut v =>
+        let use = [x.clone() for x in [s.room.clone(), s.cost.clone()] if !x.is_empty()]
+        if !use.is_empty() {
+            v.row("use", ui.Box { h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                one_line(mut v, "text", std.text.join(use, " · "), k.t12_muted)
+            }
+        }
+        choice_row(mut v, 4, "search", "Look inside the model's context", "", false, k, .Panel(.Context))
         choice_row(mut v, 0, "folder", "Open folder", "", false, k, .OpenFolder(x.folder.clone()))
         choice_row(mut v, 1, "copy", "Copy folder path", "", false, k, .Copy(x.folder.clone()))
         choice_row(mut v, 3, "terminal", if s.terms.open { "Hide terminal" } else { "Terminal" }, "Ctrl+J", false, k,

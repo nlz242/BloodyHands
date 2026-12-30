@@ -1,0 +1,222 @@
+/// What the model has in view: a page of the side panel that shows the transcript item by item. For looking only.
+namespace bloodyhands
+
+@derive(Copy, Eq)
+pub enum Part { You, Model, Thinking, Commands, Output, Notes }
+
+priv const PARTS: [(str, u32, Part); 6] = [
+    ("You", 0x3a78ff, .You), ("The model", 0x7a4dff, .Model), ("Thinking", 0xd43dd0, .Thinking),
+    ("Commands", 0xff4d8d, .Commands), ("Output", 0xff8a2a, .Output), ("Notes", 0x9aa0a8, .Notes),
+]
+
+pub struct Piece { pub part: Part, pub size: u64, pub start: str, pub pictures: u64 = 0, pub tokens: u64 = 0 }
+
+pub struct Inside {
+    /// The conversation that this was read from.
+    pub of: str = "",
+    pub pieces: Vec<Piece> = [],
+    pub tokens: u64 = 0,
+    pub window: u64 = 0,
+    pub shown: u64 = PIECES,
+    pub path: str = "",
+}
+
+/// How many items are listed until more are asked for, and how many the strip draws one by one.
+const PIECES: u64 = 200
+const STRIP: u64 = 160
+
+/// A number of tokens, short: 950, 12.3K, 1.2M.
+pub fn short_count(n: u64) -> str {
+    if n >= 1000000 { return "${agent.fixed(n.to_f64() / 1000000.0, 1)}M" }
+    if n >= 1000 { return "${agent.fixed(n.to_f64() / 1000.0, if n >= 100000 { 0 } else { 1 })}K" }
+    "$n"
+}
+
+pub fn image_count(n: u64) -> str { if n == 1 { "1 image" } else { "$n images" } }
+
+/// "12.3K of 200K tokens in context", or "" before the first answer.
+pub fn context_note(tokens: u64, window: u64) -> str {
+    if tokens == 0 { return "" }
+    let of = if window > 0 { " of ${short_count(window)}" } else { "" }
+    "${short_count(tokens)}$of tokens in context"
+}
+
+priv fn piece_of(item: std.json.Value) -> Piece {
+    let role = agent.field(item, "role")
+    let words = agent.item_text(item)
+    let pictures: u64 = 0
+    for p in agent.elements(agent.child(item, "content")) {
+        if agent.field(p, "type") == "input_image" { pictures += 1 }
+    }
+    let part: Part = match agent.field(item, "type") {
+        "reasoning" => {
+            words = std.text.join([agent.field(p, "text") for p in agent.elements(agent.child(item, "summary"))], " ")
+            .Thinking
+        },
+        "function_call" => {
+            let raw = agent.field(item, "arguments")
+            words = agent.field(std.json.Value.parse(raw) ?? .Null, "command")
+            if words.is_empty() { words = raw }
+            .Commands
+        },
+        "function_call_output" => { words = agent.field(item, "output"); .Output },
+        _ => if role == "assistant" { .Model } else if role == "user" && !words.starts_with("[harness]") { .You } else {
+            .Notes
+        },
+    }
+    // Nothing past the first few hundred characters can be in the 160 that are shown, unless it is all blank.
+    let plain = agent.head(words, 1000).replace("\n", " ").replace("\t", " ").replace("\r", " ")
+    let start = std.text.join([w.clone() for w in plain.split(" ") if !w.is_empty()], " ")
+    Piece { part, size: agent.char_count(item.encode()), start: agent.head(start, 160), pictures }
+}
+
+/// The service counts tokens for the whole; an item gets its share by its length.
+pub fn look_inside(items: Vec<std.json.Value>, tokens: u64) -> Vec<Piece> {
+    let out = [piece_of(it) for it in items]
+    let all: u64 = 0
+    for p in out { all += p.size }
+    for p in mut out {
+        p.tokens = if tokens > 0 { (tokens.to_f64() * p.size.to_f64() / all.to_f64() + 0.5).to_u64() } else {
+            p.size / 4
+        }
+    }
+    out
+}
+
+pub fn read_inside(mut s: State) needs { std.sys.Fs } {
+    if s.current.is_empty() { s.inside = Inside {}; return }
+    let dir = session_dir(s.home, s.current)
+    let raw = agent.read_optional("$dir/transcript.json") catch { std.sys.IoError { .. } => .None }
+    let items: Vec<std.json.Value> = agent.transcript_items(raw ?? "[]") catch { agent.BadTranscript { .. } => [] }
+    let tokens = agent.whole(json_at("$dir/.state/meta.json"), "last_context_tokens")
+    let same = s.inside.of == s.current
+    s.inside = Inside {
+        of: s.current.clone(), pieces: look_inside(items, tokens), tokens, path: agent.native("$dir/transcript.json"),
+        window: agent.whole(json_at("$dir/config.json"), "context_window"),
+        shown: if same { s.inside.shown } else { PIECES },
+    }
+}
+
+pub fn inside_page(s: State, k: Look, mut v: ui.View<Msg>) {
+    let at = s.inside
+    if at.pieces.is_empty() {
+        empty_page(mut v, "chat", "Nothing yet", "What the model reads shows here after your first message.", k)
+        return
+    }
+    let room = s.panel_room(v.width()) - 41.0
+    v.scroll("inside", ui.Box { h: .Fill, pad: ui.Insets.xy(20.0, 16.0), gap: 14.0 }) { mut v =>
+        let used = at.tokens
+        if used == 0 { for p in at.pieces { used += p.tokens } }
+        let of = if at.window > 0 { " of ${short_count(at.window)}" } else { "" }
+        let many = if at.pieces.len() == 1 { "1 item" } else { "${at.pieces.len()} items" }
+        v.text("lede", agent.joined([
+            "$many, about ${short_count(used)} tokens$of. This is the transcript the model reads on every step and ",
+            "edits itself: when something is no longer needed, it cuts it out. Nothing here changes it.",
+        ]), k.t13_muted)
+        strip(at.pieces, room, mut v)
+        v.col("legend", ui.Box { gap: 6.0 }) { mut v =>
+            for i in 0..PARTS.len() {
+                let sum: u64 = 0
+                for p in at.pieces { if p.part == PARTS[i].2 { sum += p.tokens } }
+                if sum == 0 { continue }
+                v.row_ix(i, ui.Box { h: .Fixed(18.0), gap: 8.0, align: .Center }) { mut v =>
+                    let dot = v.style(ui.Style { radius: 4.0, bg: .Some(ui.Color.from_rgb(PARTS[i].1, 1.0)) })
+                    v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot })
+                    one_line(mut v, "name", PARTS[i].0, k.t12_muted)
+                    v.text_box("sum", short_count(sum), .Hug, .Hug, k.t12_muted)
+                }
+            }
+        }
+        push_button(mut v, "path", if s.copied == at.path { "Copied" } else { "Copy the file's path" }, .Quiet, k,
+            .Copy(at.path.clone()))
+        v.col("items", ui.Box {}) { mut v =>
+            for i in 0..std.num.min(at.pieces.len(), at.shown) { v.row_ix(i, ui.Box {}) { mut v =>
+                piece_row(at.pieces[i], k, mut v)
+            } }
+        }
+        if at.pieces.len() > at.shown {
+            push_button(mut v, "more", "Show more (${at.pieces.len() - at.shown})", .Quiet, k, .MoreInside)
+        }
+    }
+}
+
+priv fn colour_of(part: Part) -> ui.Color {
+    for p in PARTS { if p.2 == part { return ui.Color.from_rgb(p.1, 1.0) } }
+    ui.Color.clear()
+}
+
+/// The whole context in one line, each item as wide as its share.
+priv fn strip(all: Vec<Piece>, wide: f32, mut v: ui.View<Msg>) {
+    let sum: u64 = 0
+    let runs: Vec<(Part, u64)> = []
+    for p in all {
+        let n = std.num.max(p.tokens, 1)
+        sum += n
+        // Too many to draw one by one.
+        if all.len() > STRIP && !runs.is_empty() && runs[runs.len() - 1].0 == p.part { runs[runs.len() - 1].1 += n }
+        else { runs.push((p.part, n)) }
+    }
+    let clip = v.style(ui.Style { radius: 5.0, clip_children: true })
+    v.row("strip", ui.Box { h: .Fixed(18.0), style: clip }) { mut v =>
+        for i in 0..runs.len() {
+            let share = (runs[i].1.to_f64() / sum.to_f64()).to_f32() * wide
+            let st = v.style(ui.Style { bg: .Some(colour_of(runs[i].0)) })
+            v.row_ix(i, ui.Box { w: .Fixed(share), h: .Fill }) { mut v =>
+                // A thin gap tells neighbours of one kind apart, where there is room for it.
+                v.rect("fill", ui.Box { w: .Fixed(if share > 3.0 { share - 1.0 } else { share }), h: .Fill, style: st })
+            }
+        }
+    }
+}
+
+priv fn piece_row(p: Piece, k: Look, mut v: ui.View<Msg>) {
+    v.row("piece", ui.Box { gap: 10.0, pad: ui.Insets.xy(0.0, 5.0) }) { mut v =>
+        let ink = v.style(ui.Style { color: .Some(colour_of(p.part)), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
+        let name = ""
+        for x in PARTS { if x.2 == p.part { name = x.0.clone() } }
+        v.text_box("kind", name, .Fixed(74.0), .Hug, ink)
+        v.text_box("size", short_count(p.tokens), .Fixed(44.0), .Hug, k.t12_faint)
+        v.text("start", if p.pictures > 0 { "${p.start}  [${image_count(p.pictures)}]" } else { p.start.clone() }, k.t12)
+    }
+}
+
+/// A line across the conversation where the model, or the person, changed what the model has in view.
+priv fn edited_line(what: str, note: str, k: Look, mut v: ui.View<Msg>) {
+    v.row("edited", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        let (from, to) = (v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xff4d8d, 0.55)) }),
+            v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x3a78ff, 0.55)) }))
+        v.rect("left", ui.Box { h: .Fixed(1.0), style: from })
+        v.text_box("what", what, .Hug, .Hug, k.t13_muted)
+        if !note.is_empty() { v.text_box("note", note, .Hug, .Hug, k.t12_faint) }
+        v.rect("right", ui.Box { h: .Fixed(1.0), style: to })
+    }
+}
+
+/// What an edit of the context did, such as "48.2K → ≈9.6K tokens (-80%)", or in items before any count of tokens.
+pub fn edit_note(r: std.json.Value) -> str {
+    let before = agent.whole(r, "tokens_before")
+    let after = agent.child(r, "tokens_after_est").as_u64()
+    let note = "${agent.whole(r, "items_before")} → ${agent.whole(r, "items_after")} items"
+    if before > 0 && after is .Some(n) {
+        let change = 100.0 * (n.to_f64() - before.to_f64()) / before.to_f64()
+        let sign = if change >= 0.0 { "+" } else { "" }
+        note = "${short_count(before)} → ≈${short_count(n)} tokens ($sign${agent.fixed(change, 0)}%)"
+    }
+    let had = agent.whole(r, "images_before")
+    let has = agent.whole(r, "images_after")
+    if had == has { return note }
+    let n = if has > had { has - had } else { had - has }
+    "$note · ${if has > had { "+" } else { "-" }}${image_count(n)}"
+}
+
+pub fn summary_note(r: std.json.Value) -> str {
+    let failed = agent.field(r, "error")
+    if !failed.is_empty() { return "Context summary skipped: $failed" }
+    let head = if agent.truthy(agent.child(r, "fallback")) { "Context nearly full, summarized as a fallback" } else {
+        "Context summarized"
+    }
+    agent.joined([
+        "$head: ${agent.grouped(agent.whole(r, "tokens_before"))} → ",
+        "~${agent.grouped(agent.whole(r, "estimated_tokens_after"))} tokens; original transcript archived",
+    ])
+}

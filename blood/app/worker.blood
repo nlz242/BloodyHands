@@ -126,6 +126,9 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
             s.hints.at = folder.clone()
             s.hint_again()
         },
+        .Inside => read_inside(mut s),
+        .ReadSummaries => read_summaries(mut s),
+        .SaveSummaries(v) => save_summaries(mut s, v)?,
         .Server(t) => do_servers(mut s, t, w.clock.elapsed_ms()),
         .Skills => s.skills.all = own_skills(s.home),
         .SaveSkill { name, text } => {
@@ -429,6 +432,8 @@ priv fn load(mut s: State) needs { std.sys.Clock, std.sys.Fs } {
         for c in s.links.all { if c.address() == plain_address(s.chat.api_base) { s.chat.link = c.id.clone() } }
     }
     let meta = json_at("$dir/.state/meta.json")
+    s.room = context_note(agent.whole(meta, "last_context_tokens"), agent.whole(config, "context_window"))
+    if s.panel is .Context { read_inside(mut s) }
     let known = agent.child(meta, "cost_known").as_bool() ?? false
     s.cost = cost_text(s.chat.api_base, if known { .Some(agent.real(meta, "cost_usd")) } else { .None })
 }

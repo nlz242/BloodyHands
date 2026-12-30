@@ -38,6 +38,8 @@ pub struct Agent {
     priv edit_tail: Vec<std.json.Value> = [],
     /// Notes to the model, delivered with the next message.
     priv notes: Vec<str> = [],
+    /// The size of the context after an edit, until a request tells it.
+    priv context_guess: Option<u64> = .None,
     priv retry_waited: f64 = 0.0,
     /// The request under way asks for a summary, not for the next step.
     priv summarizing: bool = false,
@@ -241,7 +243,7 @@ pub fn transcript_items(raw: str) -> Vec<std.json.Value> fails { BadTranscript }
 }
 
 /// Takes up an edit of transcript.json, keeping this turn's output that the file did not hold yet.
-pub fn Agent.load_edited_transcript(mut a: Agent, mid_turn: bool)
+pub fn Agent.load_edited_transcript(mut a: Agent, mid_turn: bool, between: bool = false)
     needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     let .Some(raw) = read_optional("${a.home}/transcript.json")? else { return }
     let sha = sha256(raw)
@@ -286,14 +288,56 @@ pub fn Agent.load_edited_transcript(mut a: Agent, mid_turn: bool)
     }
     a.notes.push("[harness] loaded your edited transcript.json ($before -> $loaded items$after).")
     let o = std.json.object()
-    o.push("when", text(if mid_turn { "mid-turn" } else { "before the call" }))
+    o.push("when", text(if mid_turn { "mid-turn" } else if between { "between turns" } else { "before the call" }))
     o.push("items_before", count(before))
     o.push("items_after", count(loaded))
     o.push("tail", count(kept.len()))
     o.push("bytes_before", count(a.saved_bytes))
     o.push("bytes_after", count(raw.len()))
+    // The last request's real size, or the estimate of an edit made since.
+    let had = a.context_guess ?? whole(a.meta, "last_context_tokens")
+    let (size_before, images_before) = text_size(old)
+    let (size_after, images_after) = text_size(items)
+    a.context_guess = scaled_tokens(had, size_before, images_before, size_after, images_after)
+    o.push("tokens_before", if had > 0 { count(had) } else { .Null })
+    o.push("tokens_after_est", if a.context_guess is .Some(n) { count(n) } else { .Null })
+    o.push("images_before", count(images_before))
+    o.push("images_after", count(images_after))
+    if append_view { o.push("viewed", count(images_after - images_before)) }
     if !append_view { a.saved_bytes = raw.len() }
     a.journal("transcript_edit", o.finish())?
+}
+
+/// About what a picture takes, for estimates that are only shown.
+priv const IMAGE_TOKENS: u64 = 1500
+
+/// The length of some items as JSON without the data of their pictures, and how many pictures there are.
+priv fn text_size(items: Vec<std.json.Value>) -> (u64, u64) {
+    let images: u64 = 0
+    let bare = without_images(list(items.clone()), mut images)
+    (char_count(python_json(bare, false)), images)
+}
+
+priv fn without_images(v: std.json.Value, mut images: u64) -> std.json.Value {
+    if v.is_array() { return list([without_images(x, mut images) for x in elements(v)]) }
+    if !v.is_object() { return v.clone() }
+    let o = std.json.object()
+    let kind = field(v, "type")
+    if "input_image image image_url".split(" ").contains(kind) {
+        images += 1
+        o.push("type", text(kind))
+        return o.finish()
+    }
+    for k in keys_of(v) { o.push(k, without_images(child(v, k), mut images)) }
+    o.finish()
+}
+
+/// The context after an edit: its text by the change of its size, and its pictures by their number.
+priv fn scaled_tokens(had: u64, before: u64, images_before: u64, after: u64, images_after: u64) -> Option<u64> {
+    if had == 0 || before == 0 { return .None }
+    let pictures = images_before * IMAGE_TOKENS
+    let words = if had > pictures { had - pictures } else { 0 }
+    .Some((words.to_f64() * after.to_f64() / before.to_f64()).round().to_u64() + images_after * IMAGE_TOKENS)
 }
 
 /// A user message that holds an image and otherwise only text.

@@ -413,6 +413,72 @@ test "the journal becomes a conversation" {
     }
 }
 
+test "the context is shown item by item, with its share of the tokens" {
+    let items = agent.transcript_items("""
+    [{"role": "user", "content": [{"type": "input_text", "text": "look   at\\nthis"}, {"type": "input_image"}]},
+     {"type": "reasoning", "summary": [{"text": "Hm"}]},
+     {"type": "function_call", "name": "bash", "arguments": "{\\"command\\": \\"ls\\"}"},
+     {"type": "function_call_output", "output": "a.txt"},
+     {"role": "user", "content": "[harness] note"}, {"role": "assistant", "content": "done"}]
+    """)?
+    let all = look_inside(items, 1000)
+    assert [p.part for p in all] == [Part.You, .Thinking, .Commands, .Output, .Notes, .Model]
+    assert all[0].start == "look at this" && all[0].pictures == 1 && all[2].start == "ls"
+    let sum: u64 = 0
+    for p in all { sum += p.tokens }
+    assert sum > 990 && sum < 1010
+    assert context_note(12345, 200000) == "12.3K of 200K tokens in context" && context_note(0, 5).is_empty()
+    let s = sample()
+    s.panel = .Context
+    s.inside = Inside { pieces: all, tokens: 1000, path: "/t.json" }
+    let sc = scene(s)
+    assert sc.rect_of(ui.key("root").child("app").child("panel").child("inside").child("strip")).is_some()
+}
+
+test "summaries and edits of the context leave a line in the conversation" {
+    provide { std.sys.Host } {
+    let journal = std.text.join([
+        "{\"kind\": \"compaction_start\"}",
+        "{\"kind\": \"compaction\", \"tokens_before\": 90000, \"estimated_tokens_after\": 21000}",
+        "{\"kind\": \"transcript_edit\", \"when\": \"mid-turn\", \"tokens_before\": 48200, \"tokens_after_est\": 9600}",
+        "{\"kind\": \"compaction_start\"}",
+    ], "\n")
+    let read = entries("/none", journal, true)
+    assert read.len() == 3 && read[0] is .Note { text }
+        && text == "Context summarized: 90,000 → ~21,000 tokens; original transcript archived"
+    assert read[1] is .Edited { what, note } && what == "The model edited its context"
+        && note == "48.2K → ≈9.6K tokens (-80%)"
+    // A turn that ended is not summarizing any more.
+    assert entries("/none", journal, false).len() == 2
+    }
+}
+
+test "the settings for summaries are read, checked and written" {
+    let p = SummaryPage {}
+    p.fill(json("{\"enabled\": true, \"threshold_tokens\": 150000, \"model_overrides\": {\"a/b\": {\"reserve_tokens\": 1}}}"))
+    assert p.on && p.start.value == "150000" && p.reserve.value == "16384" && p.keep.value == "20000"
+    assert p.value() is .Ok(v) && agent.summaries_of(object_with("compaction", v)).threshold == .Some(150000)
+        && agent.whole(agent.child(agent.child(v, "model_overrides"), "a/b"), "reserve_tokens") == 1
+    p.start.set("soon")
+    assert p.value() is .Err(_)
+    p.start.set("")
+    p.models.set("{\"b\": {}}")
+    assert p.value() is .Err(_)
+    p.models.set("")
+    assert p.value() is .Ok(w) && agent.child(w, "threshold_tokens").is_null()
+    let s = sample()
+    s.over = .Settings
+    s.section = .Context
+    s.summaries = p.clone()
+    let _ = scene(s)
+}
+
+priv fn object_with(key: str, x: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    o.push(key, x)
+    o.finish()
+}
+
 test "a reply is split into the parts that are drawn differently" {
     let b = blocks("# Done\nI **fixed** `a.py`\nand more\n\n- one\n* two\n```py\nx = 1\n\ny = 2\n```\nBye\n```\nopen")
     let texts = [x.text.clone() for x in b]

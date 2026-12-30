@@ -425,7 +425,7 @@ pub fn Agent.submit(mut a: Agent, message: str, pictures: Vec<str> = []) -> Outc
     let held = a.hold()?
     defer std.sys.Fs.close_quiet(move held)
     a.interactive = true
-    a.load_edited_transcript(false)?
+    a.load_edited_transcript(false, true)?
     a.flush_notes()
     a.add_user(user_with(message, pictures))
     a.journal_message(Waiting { text: message.clone(), pictures: pictures.clone() }, false)?

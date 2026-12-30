@@ -200,6 +200,7 @@ priv fn entry(s: State, e: Entry, i: u64, k: Look, mut v: ui.View<Msg>) {
             let label = if files.len() == 1 { "1 file changed" } else { "${files.len()} files changed" }
             chip(mut v, "chip", label, files, k, .Review(.Turn { commit: commit.clone(), to: to.clone() }))
         },
+        .Edited { what, note } => edited_line(what, note, k, mut v),
         .Note { text } => v.text("note", text, k.t13_muted),
         .Problem { text } => v.text("problem", text, k.problem),
         .Command(c) => step(s.opened.contains(c.id), c, k, mut v),

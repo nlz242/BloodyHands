@@ -436,8 +436,9 @@ def observe(which, binary, scenario):
         "counters": {k: session.get(k) for k in COUNTERS},
         "journal": [{k: v for k, v in j.items() if k in ("turn", "kind", "text", "tool", "args", "exit_code", "killed",
                                                          "chars", "status", "summary", "cost_usd", "items_after",
-                                                         "error", "reason", "purpose", "new_items", "fallback") or (j["kind"] == "compaction" and not provider and
-                                                         k in ("tokens_before", "estimated_tokens_after", "old_items"))}
+                                                         "error", "reason", "purpose", "new_items", "fallback", "when") or (not provider and k in (
+                                                         "tokens_before", "tokens_after_est", "images_before",
+                                                         "images_after", "estimated_tokens_after", "old_items"))}
                     for j in journal],
         "result": (home / "log" / "result.md").read_text("utf-8") if not messages else "",
         "files": {p.name: p.read_text("utf-8", "replace") for p in sorted((folder / "work").iterdir()) if p.is_file()},

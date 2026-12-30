@@ -2,9 +2,10 @@
 namespace bloodyhands
 
 @derive(Copy, Eq)
-pub enum Panel { None, Activity, Changes, Files, Git, Preview }
+pub enum Panel { None, Activity, Context, Changes, Files, Git, Preview }
 
-/// The pages with a tab, in FreeHand's order: Changes, Files, Git, Preview. Activity opens from the sidebar instead.
+/// The pages with a tab, in FreeHand's order: Changes, Files, Git, Preview. Activity opens from the sidebar, and
+/// Context from the conversation's menu.
 pub const PAGES: [(str, Panel); 3] = [("Changes", .Changes), ("Files", .Files), ("Git", .Git)]
 
 pub fn State.has_panel(s: State) -> bool { !(s.panel is .None) }
@@ -21,9 +22,10 @@ pub fn State.panel_room(s: State, window: f32) -> f32 {
 pub fn State.show_panel(mut s: State, page: Panel) {
     s.over = .None
     s.panel = page
-    if !(page is .None | .Activity) { s.tab = page }
+    if !(page is .None | .Activity | .Context) { s.tab = page }
     match page {
         .Activity => s.todo.push(.Refresh),
+        .Context => s.todo.push(.Inside),
         .Changes => s.read_changes(),
         .Files => s.list_files(),
         .Git => s.read_git(),
@@ -42,7 +44,10 @@ pub fn side_panel(s: State, k: Look, mut v: ui.View<Msg>) {
         let head = v.style(ui.Style { pad: ui.Insets { left: 20.0, top: 0.0, right: 12.0, bottom: 0.0,
             specified: true } })
         v.row("head", ui.Box { h: .Fixed(48.0), align: .Center, gap: 4.0, style: head }) { mut v =>
-            if s.panel is .Activity { one_line(mut v, "title", "Activity", k.t13_strong) } else {
+            if s.panel is .Activity | .Context {
+                let name = if s.panel is .Activity { "Activity" } else { "The model's context" }
+                one_line(mut v, "title", name, k.t13_strong)
+            } else {
                 let at = 0u64
                 for i in 0..PAGES.len() { if PAGES[i].1 == s.panel { at = i } }
                 segments(mut v, "pages", [p.0.clone() for p in PAGES], at, false, k) { i => .Panel(PAGES[i].1) }
@@ -54,6 +59,7 @@ pub fn side_panel(s: State, k: Look, mut v: ui.View<Msg>) {
         line(mut v, "line", k)
         match s.panel {
             .Activity => activity_page(s, k, mut v),
+            .Context => inside_page(s, k, mut v),
             .Changes => review_page(s, k, mut v),
             .Files => files_page(s, k, mut v),
             .Git => git_page(s, k, mut v),

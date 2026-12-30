@@ -48,6 +48,9 @@ pub enum Msg {
     Activity
     /// Opens a page of the side panel and reads it again; `.None` closes the panel.
     Panel(Panel)
+    /// Lists more of what the model has in view.
+    MoreInside
+    Summary(SummaryMsg)
     TogglePanel
     Files(FileMsg)
     /// Opens a file in the Files page.
@@ -119,6 +122,10 @@ pub enum Task {
     RemoveSkill(str)
     /// Makes the conversation in view, which has no message yet.
     Begin
+    /// Reads what the model has in view.
+    Inside
+    ReadSummaries
+    SaveSummaries(std.json.Value)
     Server(ServerTask)
     Link(LinkTask)
 }
@@ -132,6 +139,10 @@ pub struct State {
     pub panel: Panel = .None,
     /// The page that the panel opens on.
     pub tab: Panel = .Files,
+    pub inside: Inside = Inside {},
+    pub summaries: SummaryPage = SummaryPage {},
+    /// How full the open conversation's context is, such as "12.3K of 200K tokens in context".
+    pub room: str = "",
     pub files: Browser = Browser {},
     pub terms: terminals.Terminals = terminals.Terminals {},
     /// A terminal, and not a message, waits for its conversation.
@@ -306,6 +317,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.doomed = ""
             s.todo.push(.Refresh)
             if section is .Skills { s.todo.push(.Skills) }
+            if section is .Context {
+                s.summaries.said = ""
+                s.todo.push(.ReadSummaries)
+            }
             if section is .Servers { s.todo.push(.Server(.List)) }
             if section is .Models {
                 s.links.open = ""
@@ -420,6 +435,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.show_panel(if s.panel is .Activity { .None } else { .Activity })
         },
         .Panel(page) => s.show_panel(page),
+        .MoreInside => s.inside.shown += PIECES,
+        .Summary(m) => s.on_summaries(move m),
         .TogglePanel => s.show_panel(if s.has_panel() { .None } else { s.tab }),
         .Files(m) => s.on_files(move m),
         .Terminal(m) => {
@@ -518,7 +535,7 @@ priv fn State.own_command(mut s: State, message: str, mut cmds: ui.Cmds<Msg>) ->
         "skills" => .Settings(.Skills),
         "mcp" => .Settings(.Servers),
         "settings" => .Settings(.General),
-        "context" => .Settings(.Context),
+        "context" => if s.current.is_empty() { .Settings(.Context) } else { .Panel(.Context) },
         "help" => .Settings(.Shortcuts),
         "files" => .Panel(.Files),
         "git" => .Panel(.Git),
@@ -567,6 +584,7 @@ pub fn State.reset_view(mut s: State) {
     s.entries = []
     s.live = ""
     s.cost = ""
+    s.room = ""
     s.notice = ""
     s.opened = []
     s.shown = PAGE
@@ -574,5 +592,6 @@ pub fn State.reset_view(mut s: State) {
     s.review = Review {}
     if s.panel is .Files { s.list_files() }
     if s.panel is .Git { s.read_git() }
+    if s.panel is .Context { s.todo.push(.Inside) }
     s.read_changes()
 }

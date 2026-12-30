@@ -1,0 +1,190 @@
+/// The Context page of the settings: when the older part of a conversation is summarized.
+namespace bloodyhands
+
+pub struct SummaryPage {
+    pub on: bool = false,
+    pub start: ui.TextField = ui.TextField {},
+    pub reserve: ui.TextField = ui.TextField {},
+    pub keep: ui.TextField = ui.TextField {},
+    /// Budgets per model, as JSON.
+    pub models: ui.TextField = ui.TextField {},
+    /// For the conversation in view and new ones, and not only for new ones.
+    pub here: bool = false,
+    pub said: str = "",
+}
+
+pub enum SummaryMsg {
+    On(bool)
+    Here(bool)
+    Start(ui.FieldChange)
+    Reserve(ui.FieldChange)
+    Keep(ui.FieldChange)
+    Models(ui.FieldChange)
+    Save
+}
+
+/// Fills the page from a saved `compaction` setting.
+pub fn SummaryPage.fill(mut p: SummaryPage, v: std.json.Value) {
+    let s = agent.summaries_of({
+        let o = std.json.object()
+        o.push("compaction", agent.without(v, "model_overrides"))
+        o.finish()
+    })
+    p.on = s.enabled
+    p.start.set(if s.threshold is .Some(n) { "$n" } else { "" })
+    p.reserve.set("${s.reserve}")
+    p.keep.set("${s.keep}")
+    let own = agent.child(v, "model_overrides")
+    p.models.set(if agent.truthy(own) { agent.python_json(own, false) } else { "" })
+}
+
+/// Why budgets per model cannot be saved, or "".
+priv fn wrong_budgets(v: std.json.Value) -> str {
+    if !v.is_object() { return "The budgets per model must be a JSON object." }
+    for name in agent.keys_of(v) {
+        let one = agent.child(v, name)
+        if !name.contains("/") || !one.is_object() {
+            return "Name each model as provider/model, with an object of budgets, such as the example."
+        }
+        for key in agent.keys_of(one) {
+            if !"threshold_tokens reserve_tokens keep_recent_tokens".split(" ").contains(key) {
+                return "$key is not a budget: use threshold_tokens, reserve_tokens or keep_recent_tokens."
+            }
+            let n = agent.child(one, key).as_u64()
+            let none = key == "threshold_tokens" && agent.child(one, key).is_null()
+            if !none && (n.is_none() || (key == "threshold_tokens" && n == .Some(0))) {
+                return "$key of $name must be a number of tokens."
+            }
+        }
+    }
+    ""
+}
+
+/// The setting as it is written on the page, or why it cannot be saved.
+pub fn SummaryPage.value(p: SummaryPage) -> Result<std.json.Value, str> {
+    let start = p.start.value.trim()
+    let first = std.num.parse_u64(start) ?? 0
+    if !start.is_empty() && first == 0 { return .Err("Start at must be a number of tokens, or empty.") }
+    let reserve: Option<u64> = try std.num.parse_u64(p.reserve.value.trim())
+    let keep: Option<u64> = try std.num.parse_u64(p.keep.value.trim())
+    if reserve.is_none() { return .Err("Headroom must be a number of tokens.") }
+    if keep.is_none() { return .Err("Keep recent must be a number of tokens.") }
+    let o = std.json.object()
+    o.push("enabled", agent.flag(p.on))
+    o.push("threshold_tokens", if start.is_empty() { .Null } else { agent.count(first) })
+    o.push("reserve_tokens", agent.count(reserve ?? 0))
+    o.push("keep_recent_tokens", agent.count(keep ?? 0))
+    let written = p.models.value.trim()
+    if !written.is_empty() {
+        let own = std.json.Value.parse(written) ?? .Null
+        let wrong = wrong_budgets(own)
+        if !wrong.is_empty() { return .Err(wrong) }
+        o.push("model_overrides", own)
+    }
+    .Ok(o.finish())
+}
+
+pub fn State.on_summaries(mut s: State, move m: SummaryMsg) {
+    s.summaries.said = ""
+    s.notice = ""
+    match move m {
+        .On(yes) => s.summaries.on = yes,
+        .Here(yes) => {
+            s.summaries.here = yes
+            s.todo.push(.ReadSummaries)
+        },
+        .Start(c) => { let _ = s.summaries.start.apply_change(c) },
+        .Reserve(c) => { let _ = s.summaries.reserve.apply_change(c) },
+        .Keep(c) => { let _ = s.summaries.keep.apply_change(c) },
+        .Models(c) => { let _ = s.summaries.models.apply_change(c) },
+        .Save => match s.summaries.value() {
+            .Ok(v) => s.todo.push(.SaveSummaries(v)),
+            .Err(why) => s.notice = why,
+        },
+    }
+}
+
+priv fn summaries_file(s: State) -> str {
+    if s.summaries.here && !s.current.is_empty() { "${session_dir(s.home, s.current)}/config.json" } else {
+        "${s.home}/settings.json"
+    }
+}
+
+pub fn read_summaries(mut s: State) needs { std.sys.Fs } {
+    if s.current.is_empty() { s.summaries.here = false }
+    s.summaries.fill(agent.child(json_at(summaries_file(s)), "compaction"))
+}
+
+pub fn save_summaries(mut s: State, v: std.json.Value) needs { std.sys.Fs } fails { std.sys.IoError } {
+    save_field(s.home, "compaction", v)?
+    s.summaries.said = "Saved for new conversations."
+    if !s.summaries.here || s.current.is_empty() { return }
+    let path = summaries_file(s)
+    let cfg = json_at(path)
+    if !cfg.is_object() { return }
+    agent.put(mut cfg, "compaction", v)
+    let _ = agent.write_json(path, cfg)?
+    s.summaries.said = "Saved."
+    if s.is_working() { s.summaries.said = "Saved. This conversation uses it after the current turn." }
+}
+
+pub fn summaries_page(s: State, k: Look, mut v: ui.View<Msg>) {
+    let p = s.summaries
+    card(mut v, "card", k) { mut v =>
+        setting(mut v, "auto", "Summarize automatically", agent.joined([
+            "Off: the model manages its own context. On: older messages are summarized once the context fills up, and ",
+            "the original is archived.",
+        ]), k) { mut v =>
+            segments(mut v, "pick", ["Off", "On"], if p.on { 1 } else { 0 }, false, k) { i => .Summary(.On(i == 1)) }
+        }
+        if !s.current.is_empty() {
+            line(mut v, "l1", k)
+            setting(mut v, "scope", "Apply to", "", k) { mut v =>
+                let names: Vec<str> = ["New conversations", "This conversation and new ones"]
+                segments(mut v, "pick", names, if p.here { 1 } else { 0 }, false, k) { i => .Summary(.Here(i == 1)) }
+            }
+        }
+    }
+    if p.on {
+        heading(mut v, "h1", "When to summarize", k)
+        card(mut v, "when", k) { mut v =>
+            let start = "Tokens in context. Empty: the window, less the headroom"
+            budget(mut v, "start", "Start at", start, "Auto", p.start, k) { move c => .Start(move c) }
+            line(mut v, "l1", k)
+            let reserve = "Tokens kept free for the model's reply"
+            budget(mut v, "reserve", "Headroom", reserve, "0", p.reserve, k) { move c => .Reserve(move c) }
+            line(mut v, "l2", k)
+            budget(mut v, "keep", "Keep recent", "The newest messages, kept word for word, in tokens", "0", p.keep, k) {
+                move c => .Keep(move c)
+            }
+        }
+        heading(mut v, "h2", "Per-model overrides", k)
+        let st = field_style(mut v, p.models.value.is_empty(), k)
+        let hint = "{\"openai-chat/qwen3\": {\"threshold_tokens\": 150000}}"
+        v.text_field("models", hint, p.models, ui.FieldSpec { style: st }) { move c => Msg.Summary(.Models(move c)) }
+        v.on_key(.Enter, ui.Mods {}, .Summary(.Save))
+        v.on_key(.Escape, ui.Mods {}, .Close)
+        v.text("models-note", "JSON, by provider/model. These numbers replace the ones above for that model.",
+            k.t13_muted)
+    }
+    v.row("buttons", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        v.text_box("said", p.said, .Fill, .Hug, k.t13_muted)
+        push_button(mut v, "save", "Save", .Primary, k, .Summary(.Save))
+    }
+    v.text("note", agent.joined([
+        "A summary loses detail and costs tokens of its own. A start above the window, less the headroom, is capped ",
+        "there.",
+    ]), k.t13_muted)
+}
+
+priv fn budget(mut v: ui.View<Msg>, key: str, title: str, note: str, hint: str, field: ui.TextField, k: Look,
+    wrap: (move ui.FieldChange) -> SummaryMsg) {
+    setting(mut v, key, title, note, k) { mut v =>
+        let st = field_style(mut v, field.value.is_empty(), k)
+        v.text_field("box", hint, field, ui.FieldSpec { w: .Fixed(120.0), style: st }) { move c =>
+            Msg.Summary(wrap(move c))
+        }
+        v.on_key(.Enter, ui.Mods {}, .Summary(.Save))
+        v.on_key(.Escape, ui.Mods {}, .Close)
+    }
+}

@@ -345,6 +345,7 @@ pub fn Agent.account(mut a: Agent, r: Reply) needs { std.sys.Clock, std.sys.Fs }
     add(mut a.meta, "model_calls", 1)
     put(mut a.meta, "cost_usd", number(rounded(real(a.meta, "cost_usd") + cost, 6)))
     put(mut a.meta, "last_context_tokens", count(input))
+    a.context_guess = .None
     put(mut a.meta, "model_latency_s", number(rounded(real(a.meta, "model_latency_s") + r.seconds, 1)))
     let o = std.json.object()
     o.push("model", child(r.resp, "model"))

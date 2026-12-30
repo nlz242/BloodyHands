@@ -11,7 +11,7 @@ pub struct Slash { pub name: str, pub about: str, pub origin: Origin, pub path: 
 pub const APP_COMMANDS: [(str, str); 10] = [
     ("new", "start a new conversation"), ("model", "choose the model"), ("effort", "choose the reasoning effort"),
     ("copy", "copy the last reply"), ("skills", "your skills"), ("mcp", "your MCP servers"),
-    ("settings", "open the settings"), ("context", "how the context is managed"), ("help", "every shortcut"),
+    ("settings", "open the settings"), ("context", "look inside the model's context"), ("help", "every shortcut"),
     ("files", "the files of this conversation"),
 ]
 

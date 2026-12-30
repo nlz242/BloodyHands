@@ -199,6 +199,8 @@ pub fn create_session(home: str, folder: str, title: str, s: Settings, run: std.
     agent.put(mut cfg, "reasoning_effort", agent.text(s.effort))
     agent.put(mut cfg, "api_base", agent.text(s.api_base))
     run_with(mut cfg, run)
+    let summaries = agent.child(json_at("$home/settings.json"), "compaction")
+    if summaries.is_object() { agent.put(mut cfg, "compaction", summaries) }
     agent.put(mut cfg, "workdir", agent.text(folder))
     // The person can stop a turn at any time.
     agent.put(mut cfg, "max_turns", .Null)

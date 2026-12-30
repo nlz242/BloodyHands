@@ -1,6 +1,9 @@
 /// What a conversation shows, read from the files that its turns write.
 namespace bloodyhands
 
+/// Stands in the conversation until the summary is there.
+const SUMMARIZING: str = "Summarizing the context…"
+
 pub enum Entry {
     /// `pictures` are the paths of the session's copies. `n` counts the messages that began a turn; one that was added
     /// to a turn under way has none.
@@ -10,6 +13,8 @@ pub enum Entry {
     /// `at` is the time of day, for the last reply of a turn.
     Reply { text: str, at: str }
     Command(Command)
+    /// Where the context was changed, by the model or by the person.
+    Edited { what: str, note: str }
     /// A line from the app, such as "Stopped".
     Note { text: str }
     Problem { text: str }
@@ -128,6 +133,27 @@ pub fn entries(dir: str, journal: str, working: bool) -> Vec<Entry>
                 }
                 out.push(.Note { text: "Stopped" })
             },
+            "compaction_start" => {
+                close(mut out, mut open)
+                out.push(.Note { text: SUMMARIZING.clone() })
+            },
+            "compaction" | "compaction_failed" => {
+                close(mut out, mut open)
+                let n = out.len()
+                if n > 0 && out[n - 1] is .Note { text } && text == SUMMARIZING { out = out.slice(0, n - 1) }
+                out.push(.Note { text: summary_note(r) })
+            },
+            "transcript_edit" => {
+                close(mut out, mut open)
+                let seen = agent.whole(r, "viewed")
+                if seen > 0 {
+                    out.push(.Note { text: "The model looked at ${image_count(seen)}" })
+                } else {
+                    let own = agent.field(r, "when") == "between turns"
+                    let what = if own { "You edited the context" } else { "The model edited its context" }
+                    out.push(.Edited { what, note: edit_note(r) })
+                }
+            },
             "refusal" => out.push(.Problem { text: "The model declined this turn." }),
             "turn_end" => {
                 close(mut out, mut open)
@@ -141,6 +167,7 @@ pub fn entries(dir: str, journal: str, working: bool) -> Vec<Entry>
         running.output = output_tail("$dir/log/outputs/${running.id}.txt", running.command)
         out.push(.Command(running))
     } else { close(mut out, mut open) }
+    if !working { out = [e.clone() for e in out if !(e is .Note { text } && text == SUMMARIZING)] }
     // The time belongs under a turn's last word, not under each remark on the way.
     for i in 0..out.len() {
         let last = if i + 1 < out.len() { !(out[i + 1] is .Reply { .. } | .Command(_)) } else { !working }

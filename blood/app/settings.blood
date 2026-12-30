@@ -76,12 +76,7 @@ priv fn section(s: State, k: Look, mut v: ui.View<Msg>) {
         .Appearance => appearance(s, k, mut v),
         .Shortcuts => shortcut_list(k, mut v),
         .Models => models_page(s, k, mut v),
-        .Context => card(mut v, "card", k) { mut v =>
-            setting(mut v, "auto", "Summarize automatically",
-                "The model manages its own context, which is FreeHand's default. Summaries are not ported yet.", k) {
-                mut v => later(mut v, k)
-            }
-        },
+        .Context => summaries_page(s, k, mut v),
         .Servers => servers_page(s, k, mut v),
         .Skills => skills_page(s, k, mut v),
         .Usage => usage(s, k, mut v),
