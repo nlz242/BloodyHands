@@ -98,6 +98,18 @@ upstream = "src/freehand/usercommands.py"
 blood = ["app/commands.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
+# Which logo a model's name gets. providers/brand_data.py writes providers/brand_data.blood from model-icons.json. Not
+# ported: building that file from the models.dev catalog.
+[[port]]
+upstream = "src/freehand/modelicons.py"
+blood = ["providers/brands.blood", "app/logos.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+[[port]]
+upstream = "src/freehand/model-icons.json"
+blood = ["providers/brand_data.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
 # The window's look: colours, sizes, icons, layout and the names of its pages. The side panel has no web preview
 # yet, and diffs are not shown side by side. The usage page does not show what a plan has left.
 [[port]]
@@ -114,12 +126,12 @@ blood = [
 ]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
-# The Models, Workspaces and About pages. The brand logos of services and models, gateways and the retry settings are
-# not ported. A model's own settings are edited one model at a time, and its limits are not filled in from the catalog:
-# the conversation finds them by itself when the box is empty.
+# The Models, Workspaces and About pages. Gateways and the retry settings are not ported. A model's own settings are
+# edited one model at a time, and its limits are not filled in from the catalog: the conversation finds them by itself
+# when the box is empty.
 [[port]]
 upstream = "src/freehand/web/workbench.js"
-blood = ["app/connections.blood", "app/picks.blood", "app/storage.blood", "app/about.blood"]
+blood = ["app/connections.blood", "app/picks.blood", "app/logos.blood", "app/storage.blood", "app/about.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 [[port]]

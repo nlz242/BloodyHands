@@ -1,0 +1,86 @@
+/// The logos of services and of who makes models. Each is drawn from its SVG when it first comes into view.
+namespace bloodyhands
+
+pub struct Logos {
+    pub brands: Option<providers.Brands> = .None,
+    /// The icon of each name that was looked up, "" for none.
+    pub found: Map<str, str> = Map.new(),
+    /// The pictures, by icon and size.
+    pub drawn: Map<str, ui.ImageId> = Map.new(),
+    /// The theme that the logos of one colour are drawn for.
+    pub light: bool = false,
+}
+
+/// How many to draw at once, so that the window does not wait for a long list.
+const LOGOS_AT_ONCE: u64 = 16
+
+/// The logo of a model's name or a service's, `size` points large, or none.
+pub fn Logos.of(l: Logos, name: str, size: u64) -> ui.ImageId {
+    let icon = l.found.get(name) ?? ""
+    if icon.is_empty() { ui.ImageId.none() } else { l.drawn.get("$icon@$size") ?? ui.ImageId.none() }
+}
+
+/// The name by which to find a connection's logo.
+pub fn brand_name(c: providers.Connection) -> str {
+    match service_for(c) { .Some(x) => providers.brand_of(x.id), .None => c.model() }
+}
+
+/// The names in view that may have a logo, and its size.
+pub fn State.logos_wanted(s: State) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = [(s.active().model, 14)]
+    if s.over is .Models { for x in s.choices() { out.push((x.model.clone(), 14)) } }
+    if s.over is .Settings && s.section is .Models {
+        out.push((s.settings.model.clone(), 34))
+        for c in s.links.all { out.push((brand_name(c), 24)) }
+        if s.links.adding == "pick" { for x in providers.services() { out.push((providers.brand_of(x.id), 24)) } }
+    }
+    out
+}
+
+/// A logo's picture, twice as large as it is shown. One without a colour of its own takes the text's.
+pub fn drawn_logo(b: providers.Brands, icon: str, size: u64, light: bool) -> Option<svg.Surface> {
+    let ink = if light { "#18181b" } else { "#ededef" }
+    let art = b.svg(icon).replace("currentColor", ink)
+    match try svg.render(std.bytes.of_str(art).view_of(), size * 2, size * 2) { .Ok(x) => .Some(move x), .Err(_) => .None }
+}
+
+/// Draws the logos that are in view and not drawn yet. Returns whether the window must be drawn again.
+pub fn show_logos(mut s: State, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+    if s.logos.light != s.settings.light {
+        for id in s.logos.drawn.values() { if !id.is_none() { sh.release_image(id) } }
+        s.logos.drawn = Map.new()
+        s.logos.light = s.settings.light
+    }
+    let left = LOGOS_AT_ONCE
+    for (name, size) in s.logos_wanted() {
+        if name.is_empty() { continue }
+        if !s.logos.found.contains(name) {
+            if s.logos.brands.is_none() { s.logos.brands = .Some(providers.Brands.read()) }
+            let icon = if s.logos.brands is .Some(b) { b.icon_for(name) } else { "" }
+            let _ = s.logos.found.insert(name.clone(), icon)
+        }
+        let icon = s.logos.found.get(name) ?? ""
+        let key = "$icon@$size"
+        if icon.is_empty() || s.logos.drawn.contains(key) { continue }
+        let art = if s.logos.brands is .Some(b) { drawn_logo(b, icon, size, s.logos.light) } else {
+            Option<svg.Surface>.None
+        }
+        // One that cannot be drawn is not tried again.
+        let id = if art is .Some(p) { sh.upload_image(p.pixels.view_of(), p.width, p.height) } else { ui.ImageId.none() }
+        let _ = s.logos.drawn.insert(key, id)
+        left -= 1
+        if left == 0 { break }
+    }
+    left < LOGOS_AT_ONCE
+}
+
+pub fn logo_tile(mut v: ui.View<Msg>, key: str, id: ui.ImageId, size: f32, room: f32) {
+    let b = ui.Box { w: .Fixed(room), h: .Fixed(room), align: .Center, justify: .Center }
+    v.row(key, b) { mut v => v.image("logo", ui.Size.new(size, size), id) }
+}
+
+/// The small logo before a model's name, if it has one.
+pub fn model_logo(s: State, mut v: ui.View<Msg>, model: str) {
+    let id = s.logos.of(model, 14)
+    if !id.is_none() { v.image("logo", ui.Size.new(14.0, 14.0), id) }
+}

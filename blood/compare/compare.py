@@ -899,6 +899,23 @@ def compare_choices(binary):
     return "\n".join(problems) or None
 
 
+def compare_brands(binary):
+    """The icon of every name that the tables know, of what services make of them, and of some that nobody knows."""
+    from freehand import modelicons
+    data = modelicons.index()
+    known = [*data["models"], *data["families"], *data["heads"], *data["icons"], *set(data["models"].values())]
+    names = [*known, *(f"acme-dev-{n}-20260101" for n in known), *(f"{m}/{n}" for n, m in data["models"].items()),
+             *(f"x-ai/{n[:-1]}:free" for n in known), *(f"{n}-9-preview-2026-01-02" for n in data["families"]),
+             "", "/", "~", "a/", "Claude_Opus 5.5", "~anthropic/claude-latest", "Qwen/Qwen3-30B", "qwen", "my-model",
+             "xiaomi/unknown", "2025-01-02", "gpt-2025-01-02", "x-01-02", "\u00c9cole/L\u00e9o", "openai/", "m1", "vertexai",
+             "xai", "groq/llama-3.3-70b-versatile", "meta-llama/new-thing", "deepseek-r9-0528-exp-free", "latest"]
+    file = Path(tempfile.mkdtemp(prefix="compare-")) / "names.json"
+    file.write_text(json.dumps(names), "utf-8")
+    out = subprocess.run([str(binary), "brands", str(file)], capture_output=True, encoding="utf-8", check=True).stdout
+    return "\n".join(f"{name}: python {want!r}, blood {got!r}" for name, got in zip(names, out.split("\n")[:-1], strict=True)
+                     if got != (want := modelicons.icon_for(name)))[:2000] or None
+
+
 def compare_limits(binary):
     """What is left of a ChatGPT plan, as a scripted Codex tells it. "manage" and the like are the page's own text."""
     problems = []
@@ -948,7 +965,7 @@ def compare_limits(binary):
 
 TABLES = {"sign-in": compare_sign_in, "copilot sign-in": compare_device_sign_in, "prices": compare_prices,
           "models": compare_models, "plan limits": compare_limits, "connection settings": compare_settings,
-          "chosen models and icons": compare_choices,
+          "chosen models and icons": compare_choices, "brand icons": compare_brands,
           "request bodies": compare_bodies, "questions": compare_questions}
 
 

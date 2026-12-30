@@ -65,6 +65,13 @@ priv fn command(args: Vec<str>) -> u8
         }
         return 0
     }
+    if args[0] == "brands" {
+        let b = providers.Brands.read()
+        for c in agent.elements(std.json.Value.parse(agent.read_optional(args[1])? ?? "") ?? .Null) {
+            std.sys.Stdio.write_out("${b.icon_for(c.as_str() ?? "")}\n")?
+        }
+        return 0
+    }
     if args[0] == "questions" && args.len() > 2 {
         std.sys.Stdio.write_out("${agent.question_spec().encode()}\n")?
         for line in (agent.read_optional(args[2])? ?? "").lines() {

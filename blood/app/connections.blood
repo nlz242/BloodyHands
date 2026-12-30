@@ -871,11 +871,15 @@ priv fn status_line(s: State, c: providers.Connection, words: str, k: Look, mut 
 
 pub fn models_page(s: State, k: Look, mut v: ui.View<Msg>) {
     card(mut v, "now", k) { mut v =>
-        v.col("words", ui.Box { gap: 7.0, pad: ui.Insets.xy(24.0, 22.0) }) { mut v =>
-            v.text("label", k.say("New conversations use"), k.t13_muted)
-            let big = v.style(ui.Style { color: .Some(k.p.ink), font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
-            v.text_box("name", model_label(s.settings.model), .Fill, .Fixed(26.0), big)
-            if s.links.find_link(s.links.active) is .Some(c) { status_line(s, c, c.name, k, mut v) }
+        v.row("inside", ui.Box { gap: 18.0, align: .Center, pad: ui.Insets.xy(24.0, 22.0) }) { mut v =>
+            let logo = s.logos.of(s.settings.model, 34)
+            if !logo.is_none() { logo_tile(mut v, "logo", logo, 34.0, 40.0) }
+            v.col("words", ui.Box { gap: 7.0 }) { mut v =>
+                v.text("label", k.say("New conversations use"), k.t13_muted)
+                let big = v.style(ui.Style { color: .Some(k.p.ink), font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
+                v.text_box("name", model_label(s.settings.model), .Fill, .Fixed(26.0), big)
+                if s.links.find_link(s.links.active) is .Some(c) { status_line(s, c, c.name, k, mut v) }
+            }
         }
     }
     if !(s.links.signing is .No) { signing(s, k, mut v) }
@@ -902,7 +906,7 @@ priv fn link_row(s: State, c: providers.Connection, k: Look, mut v: ui.View<Msg>
     let st = v.style(ui.Style { radius: 16.0, hover_bg: .Some(k.p.hover), pad: ui.Insets.xy(20.0, 12.0) })
     v.row("row", ui.Box { min_h: 62.0, gap: 14.0, align: .Center, style: st }) { mut v =>
         v.on_click(.Link(.Open(c.id.clone())))
-        mark(mut v, "mark", c)
+        mark(s, mut v, "mark", c)
         v.col("words", ui.Box { gap: 4.0 }) { mut v =>
             one_line(mut v, "name", c.name, k.t14_strong)
             status_line(s, c, model_label(c.model()), k, mut v)
@@ -1172,7 +1176,7 @@ priv fn add_page(s: State, k: Look, mut v: ui.View<Msg>) {
     while i < all.len() {
         v.row("pair-$i", ui.Box { gap: 10.0 }) { mut v =>
             for j in i..i + 2 {
-                if j < all.len() { service_tile(mut v, all[j], k) } else { v.spacer("none", .Fill, .Fixed(1.0)) }
+                if j < all.len() { service_tile(s, mut v, all[j], k) } else { v.spacer("none", .Fill, .Fixed(1.0)) }
             }
         }
         i += 2
@@ -1183,7 +1187,7 @@ priv fn plain_name(x: providers.Service) -> str {
     x.name.replace(" (local)", "").replace("ChatGPT sign-in", "ChatGPT")
 }
 
-priv fn service_tile(mut v: ui.View<Msg>, x: providers.Service, k: Look) {
+priv fn service_tile(s: State, mut v: ui.View<Msg>, x: providers.Service, k: Look) {
     let about = if x.id == "chatgpt" { "Your ChatGPT plan, no key" } else if x.id == "copilot" {
         "Your Copilot subscription, no key"
     } else if x.auth == "none" {
@@ -1191,10 +1195,16 @@ priv fn service_tile(mut v: ui.View<Msg>, x: providers.Service, k: Look) {
     } else if x.id == "custom" { "Any compatible endpoint" } else { "API key" }
     let st = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(k.p.hair), hover_bg: .Some(k.p.hover),
         pad: ui.Insets.xy(16.0, 11.0) })
-    v.col(x.id, ui.Box { gap: 3.0, style: st }) { mut v =>
+    v.row(x.id, ui.Box { gap: 12.0, align: .Center, style: st }) { mut v =>
         v.on_click(.Link(.Add(x.id.clone())))
-        one_line(mut v, "name", k.say(plain_name(x)), k.t13_strong)
-        one_line(mut v, "about", k.say(about), k.t12_muted)
+        let logo = s.logos.of(providers.brand_of(x.id), 24)
+        if logo.is_none() { letter_tile(mut v, "logo", plain_icon(plain_name(x))) } else {
+            logo_tile(mut v, "logo", logo, 24.0, 28.0)
+        }
+        v.col("words", ui.Box { gap: 3.0 }) { mut v =>
+            one_line(mut v, "name", k.say(plain_name(x)), k.t13_strong)
+            one_line(mut v, "about", k.say(about), k.t12_muted)
+        }
     }
 }
 
@@ -1349,8 +1359,10 @@ priv fn model_list(s: State, k: Look, mut v: ui.View<Msg>) {
             }, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0, specified: true } })
             v.row_at("choice", i, ui.Box { h: .Fixed(LINE_H), gap: 9.0, align: .Center, style: st }) { mut v =>
                 v.on_click(.Link(.Use { link: x.link.clone(), model: x.model.clone() }))
-                if used { icon(mut v, "icon", "check", 15.0, k.p.muted) }
+                model_logo(s, mut v, x.model)
                 one_line(mut v, "title", model_label(x.model), k.t13)
+                // After the name, so that the logos stay in one column.
+                if used { icon(mut v, "icon", "check", 15.0, k.p.muted) }
                 if x.link != s.links.browsing && s.links.find_link(x.link) is .Some(c) {
                     v.text_box("note", c.name, .Hug, .Hug, k.t12_muted)
                 }

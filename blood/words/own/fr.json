@@ -237,7 +237,7 @@
  "Oct": "oct.",
  "Of conversations": "Des conversations",
  "One loop, one bash tool, and a transcript the model edits itself.": "Une boucle, un outil bash et une transcription que le modèle modifie lui-même.",
- "One or two characters, and a colour. It stands beside the connection's name.": "Un ou deux caractères et une couleur. L’icône accompagne le nom de la connexion.",
+ "One or two characters, and a colour. Automatic shows the logo, if there is one.": "Un ou deux caractères, et une couleur. « Automatique » affiche le logo, s’il y en a un.",
  "Only $1": "Uniquement $1",
  "Only a clean worktree without conversations can be removed. The branch and history are kept.": "Seul un arbre de travail propre et sans conversation peut être supprimé. La branche et l’historique sont conservés.",
  "Only the $1 turned on below. The menu does not ask the service.": "Uniquement les $1 activés ci-dessous. Le menu n’interroge pas le service.",
