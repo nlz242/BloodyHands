@@ -1,0 +1,523 @@
+/// The Files page of the side panel: the folder that the conversation works in, and read-only previews of its files.
+/// Nothing in it runs a file, and it shows nothing outside that folder.
+namespace bloodyhands
+
+pub struct Item { pub name: str, pub path: str, pub folder: bool, pub bytes: u64 = 0, pub modified: i64 = 0 }
+
+@derive(Copy, Eq)
+pub enum Form { Loading, Text, Markdown, Table, Picture, Problem }
+
+/// An open file.
+pub struct Page {
+    pub path: str,
+    pub form: Form = .Loading,
+    pub text: str = "",
+    pub rows: Vec<Vec<str>> = [],
+    /// Markdown as it is written, not as it reads.
+    pub source: bool = false,
+    pub lines: u64 = LINES,
+    pub picture: ui.ImageId = ui.ImageId.none(),
+    pub wide: f32 = 0.0,
+    pub high: f32 = 0.0,
+}
+
+/// How many lines of a file are drawn until more are asked for.
+const LINES: u64 = 400
+const MOST_PAGES: u64 = 12
+const TEXT_MAX: u64 = 2000000
+const PICTURE_MAX: u64 = 4000000
+
+pub struct Browser {
+    /// The folder that the conversation works in, and the one in view, which is under it.
+    pub root: str = "",
+    pub folder: str = "",
+    pub filter: ui.TextField = ui.TextField {},
+    /// The latest change first, not by name.
+    pub recent: bool = false,
+    pub items: Vec<Item> = [],
+    pub problem: str = "",
+    pub pages: Vec<Page> = [],
+    /// The page in view, or none for the list.
+    pub at: Option<u64> = .None,
+    /// Pictures that no page shows any more, for the window to release.
+    pub spent: Vec<ui.ImageId> = [],
+    /// A picture that was read and is not in the window yet.
+    pub fresh: Option<Fresh> = .None,
+}
+
+pub struct Fresh { pub path: str, pub pixels: Vec<u8>, pub w: u64, pub h: u64 }
+
+pub enum FileMsg {
+    Go(str)
+    Filter(ui.FieldChange)
+    Recent(bool)
+    Look(str)
+    Tab(u64)
+    Shut(u64)
+    /// Back to the list.
+    List
+    Again
+    Source(bool)
+    More
+    Launch(str)
+    Reveal(str)
+}
+
+pub enum FileTask { List { root: str, folder: str }, Read(str), Launch(str), Reveal(str) }
+
+/// The folder of the open conversation, or the one chosen for a new one.
+pub fn State.work_folder(s: State) -> str { if s.open() is .Some(x) { x.folder.clone() } else { s.place.clone() } }
+
+/// Reads the folder in view again, or the conversation's own when that is another one now.
+pub fn State.list_files(mut s: State) {
+    let root = s.work_folder()
+    if s.files.root != root { s.forget_files() }
+    if root.is_empty() { return }
+    s.files.root = root.clone()
+    if s.files.folder.is_empty() { s.files.folder = root.clone() }
+    s.todo.push(.Files(.List { root, folder: s.files.folder.clone() }))
+}
+
+pub fn State.forget_files(mut s: State) {
+    let spent = s.files.spent.clone()
+    for p in s.files.pages { if !p.picture.is_none() { spent.push(p.picture) } }
+    s.files = Browser { spent, recent: s.files.recent }
+}
+
+pub fn State.on_files(mut s: State, move m: FileMsg) {
+    match move m {
+        .Go(folder) => {
+            s.files.folder = folder
+            s.files.filter.set("")
+            s.list_files()
+        },
+        .Filter(change) => { let _ = s.files.filter.apply_change(change) },
+        .Recent(on) => {
+            s.files.recent = on
+            sort_items(mut s.files.items, on)
+        },
+        .Look(path) => {
+            for i in 0..s.files.pages.len() {
+                if s.files.pages[i].path == path { s.files.at = .Some(i); return }
+            }
+            if s.files.pages.len() >= MOST_PAGES { s.files.shut(0) }
+            s.files.pages.push(Page { path: path.clone() })
+            s.files.at = .Some(s.files.pages.len() - 1)
+            s.todo.push(.Files(.Read(path)))
+        },
+        .Tab(i) => if i < s.files.pages.len() { s.files.at = .Some(i) },
+        .Shut(i) => if i < s.files.pages.len() { s.files.shut(i) },
+        .List => {
+            s.files.at = .None
+            s.list_files()
+        },
+        .Again => if s.files.at is .Some(i) { s.todo.push(.Files(.Read(s.files.pages[i].path.clone()))) },
+        .Source(on) => if s.files.at is .Some(i) { s.files.pages[i].source = on },
+        .More => if s.files.at is .Some(i) { s.files.pages[i].lines += LINES * 5 },
+        .Launch(path) => s.todo.push(.Files(.Launch(path))),
+        .Reveal(path) => s.todo.push(.Files(.Reveal(path))),
+    }
+}
+
+pub fn Browser.shut(mut f: Browser, i: u64) {
+    if !f.pages[i].picture.is_none() { f.spent.push(f.pages[i].picture) }
+    let left: Vec<Page> = []
+    for j in 0..f.pages.len() { if j != i { left.push(f.pages[j].clone()) } }
+    f.pages = left
+    let .Some(at) = f.at else { return }
+    f.at = if f.pages.is_empty() { .None } else if at > i || at == f.pages.len() { .Some(at - 1) } else { .Some(at) }
+}
+
+/// Folders first, then by name or by the latest change.
+pub fn sort_items(mut items: Vec<Item>, recent: bool) {
+    items.sort_by({ (a: Item, b: Item) -> Ordering =>
+        if a.folder != b.folder { return if a.folder { .Less } else { .Greater } }
+        if recent && a.modified != b.modified { return b.modified.cmp(a.modified) }
+        std.text.ascii_lower_str(a.name).cmp(std.text.ascii_lower_str(b.name))
+    })
+}
+
+/// Whether a resolved path is a resolved folder, or in it.
+pub fn is_under(root: str, path: str) -> bool {
+    let (top, p) = (root.replace("\\", "/"), path.replace("\\", "/"))
+    while top.ends_with("/") { top = top[0..top.len() - 1].clone() }
+    p == top || p.starts_with("$top/")
+}
+
+pub fn file_size(n: u64) -> str {
+    if n < 1000 { return "$n B" }
+    let x = n.to_f64()
+    if n < 1000000 { "${agent.fixed(x / 1000.0, 1)} KB" } else { "${agent.fixed(x / 1000000.0, 1)} MB" }
+}
+
+/// The part of a name after its last dot, in small letters.
+pub fn extension(path: str) -> str {
+    let name = folder_name(path)
+    let parts = name.split(".")
+    if parts.len() < 2 { "" } else { std.text.ascii_lower_str(parts[parts.len() - 1]) }
+}
+
+/// What opens in its usual program. As in FreeHand, nothing that could run is on the list.
+const OPENS: [str; 24] = [
+    "pdf", "png", "jpg", "jpeg", "gif", "webp", "tif", "tiff", "bmp", "heic", "txt", "md", "csv", "tsv", "json", "log",
+    "rtf", "docx", "xlsx", "pptx", "odt", "ods", "odp", "svg",
+]
+
+pub fn can_open(path: str) -> bool {
+    let kind = extension(path)
+    for x in OPENS { if x == kind { return true } }
+    false
+}
+
+/// The rows of a table in comma- or tab-separated text, with quoted cells. At most 1,000 rows of 100 cells.
+pub fn table(text: str, by: std.text.Char) -> Vec<Vec<str>> {
+    let rows: Vec<Vec<str>> = []
+    let row: Vec<str> = []
+    let cell = std.text.Builder.new()
+    // Inside quotes a quote is written twice, so what one means shows at the next letter.
+    let quoted = false
+    let ending = false
+    for c in text.chars() {
+        if quoted && !ending {
+            if c == '"' { ending = true } else { cell.push_char(c) }
+            continue
+        }
+        if ending {
+            ending = false
+            if c == '"' { cell.push_char(c); continue }
+            quoted = false
+        }
+        if c == '"' { quoted = true } else if c == by || c == '\n' {
+            if row.len() < 100 { row.push(cell.to_str()) }
+            cell.clear()
+            if c != '\n' { continue }
+            rows.push(row)
+            row = []
+            if rows.len() == 1000 { return rows }
+        } else if c != '\r' { cell.push_char(c) }
+    }
+    if cell.len() > 0 || !row.is_empty() {
+        row.push(cell.to_str())
+        rows.push(row)
+    }
+    rows
+}
+
+// ---- reading, on the worker's side ----
+
+pub fn do_files(mut s: State, t: FileTask) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    match t {
+        .List { root, folder } => {
+            let found = try { list_folder(root, folder)? } catch {
+                std.sys.IoError { path, kind } => {
+                    s.files.problem = "${kind.message()}: $path"
+                    s.files.items = []
+                    // The folder in view may be gone. Then the next look starts from the top.
+                    s.files.folder = root.clone()
+                    return
+                },
+            }
+            s.files.problem = ""
+            sort_items(mut found, s.files.recent)
+            s.files.items = found
+        },
+        .Read(path) => {
+            for i in 0..s.files.pages.len() {
+                if s.files.pages[i].path != path { continue }
+                let old = s.files.pages[i].clone()
+                if !old.picture.is_none() { s.files.spent.push(old.picture) }
+                let (page, fresh) = read_page(s.files.root, path)
+                page.source = old.source
+                page.lines = old.lines
+                s.files.pages[i] = page
+                s.files.fresh = move fresh
+                return
+            }
+        },
+        .Launch(path) => if inside(s.files.root, path) && can_open(path) { launch(path)? },
+        .Reveal(path) => if inside(s.files.root, path) { reveal(path)? },
+    }
+}
+
+/// A link inside the folder can lead out of it, so both paths are resolved first.
+priv fn inside(root: str, path: str) -> bool needs { std.sys.Fs } {
+    try { is_under(std.sys.Fs.resolve(root)?, std.sys.Fs.resolve(path)?) } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn list_folder(root: str, folder: str) -> Vec<Item> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<Item> = []
+    if !inside(root, folder) { fail std.sys.IoError { path: folder.clone(), kind: .Denied } }
+    for e in std.sys.Fs.list(folder)? {
+        let path = agent.native("$folder/${e.name}")
+        if e.name == ".git" || (e.kind is .Symlink && !inside(root, path)) { continue }
+        let about = try std.sys.Fs.stat(path)
+        if about is .Ok(x) {
+            out.push(Item { name: e.name.clone(), path, folder: x.kind is .Dir, bytes: x.len,
+                modified: x.modified.ns / 1000000000 })
+        }
+    }
+    out
+}
+
+priv fn trouble(path: str, why: str) -> (Page, Option<Fresh>) {
+    (Page { path: path.clone(), form: .Problem, text: why.clone() }, .None)
+}
+
+pub fn read_page(root: str, path: str) -> (Page, Option<Fresh>) needs { std.sys.Fs } {
+    if !inside(root, path) { return trouble(path, "This file no longer exists, or is outside the working folder.") }
+    let kind = extension(path)
+    let pictures: Vec<str> = ["png", "jpg", "jpeg", "gif", "webp"]
+    let documents: Vec<str> = ["pdf", "docx", "xlsx", "pptx", "odt", "ods", "odp", "zip"]
+    let picture = pictures.contains(kind)
+    if documents.contains(kind) {
+        return trouble(path, "This type of document has no preview here. Open it with its usual program instead.")
+    }
+    let limit = if picture { PICTURE_MAX } else { TEXT_MAX }
+    let size = try std.sys.Fs.stat(path)
+    if size is .Ok(x) && x.len > limit {
+        return trouble(path, "This file is too large to preview (limit ${limit / 1000000} MB).")
+    }
+    let raw = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind, .. } => return trouble(path, "This file could not be read: ${kind.message()}."),
+    }
+    if picture {
+        let p = match try image.decode(raw.view_of(), image.Caps.default()) {
+            .Ok(p) => move p,
+            .Err(_) => return trouble(path, "This picture could not be read."),
+        }
+        if p.w > 8192 || p.h > 8192 { return trouble(path, "This picture is too large to preview.") }
+        let page = Page { path: path.clone(), form: .Picture, wide: p.w.to_f32(), high: p.h.to_f32() }
+        let fresh = Fresh { path: path.clone(), w: p.w.to_u64(), h: p.h.to_u64(), pixels: move p.pixels }
+        return (page, .Some(move fresh))
+    }
+    let binary = "This is a binary file or not UTF-8 text."
+    let text = std.text.from_utf8(raw.clone()) catch { std.Malformed { .. } => return trouble(path, binary) }
+    for b in raw { if b < 32 && b != '\n' && b != '\r' && b != '\t' && b != 12 { return trouble(path, binary) } }
+    text = agent.unix_lines(text)
+    if text.starts_with("\u{feff}") { text = text[3..text.len()].clone() }
+    let rows = if kind == "csv" { table(text, std.text.Char(',')) } else if kind == "tsv" {
+        table(text, std.text.Char('\t'))
+    } else { [] }
+    let marked = kind == "md" || kind == "markdown"
+    let form: Form = if !rows.is_empty() { .Table } else if marked { .Markdown } else { .Text }
+    (Page { path: path.clone(), form, text, rows }, .None)
+}
+
+priv fn away(program: str, args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command(program)
+    for x in args { std.sys.arg(mut c, x) }
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .MergeStdout, own_group: true, reset_sigpipe: true,
+    })?
+    let _ = release(move child)?
+}
+
+/// Opens a file in its usual program, or a folder in the system's file manager.
+pub fn launch(path: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    away(if std.os.target() is .Windows { "explorer.exe" } else { "xdg-open" }, [agent.native(path)])?
+}
+
+/// Shows a file in its folder.
+priv fn reveal(path: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    if std.os.target() is .Windows { away("explorer.exe", ["/select,", agent.native(path)])?; return }
+    away("xdg-open", [parent(path)])?
+}
+
+pub fn parent(path: str) -> str {
+    let at = path.replace("\\", "/").rfind("/") ?? return path.clone()
+    if at == 0 { "/" } else { path[0..at].clone() }
+}
+
+/// Hands a new picture to the window and takes old ones back. Returns whether the window must be drawn again.
+pub fn Browser.hang(mut f: Browser, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+    for x in f.spent { sh.release_image(x) }
+    f.spent = []
+    let fresh = move f.fresh
+    f.fresh = .None
+    let .Some(p) = move fresh else { return false }
+    let id = sh.upload_image(p.pixels.view_of(), p.w, p.h)
+    for x in mut f.pages { if x.path == p.path { x.picture = id; return true } }
+    f.spent.push(id)
+    false
+}
+
+// ---- drawing ----
+
+pub fn files_page(s: State, k: Look, mut v: ui.View<Msg>) {
+    let f = s.files
+    if s.work_folder().is_empty() {
+        empty_page(mut v, "folder", "No folder yet",
+            "The files of the conversation show here. Choose a project, or send a first message.", k)
+        return
+    }
+    let side = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 10.0, right: 12.0, bottom: 0.0, specified: true } })
+    v.col("files", ui.Box { h: .Fill, gap: 8.0, style: side }) { mut v =>
+        v.row("bar", ui.Box { h: .Fixed(28.0), gap: 2.0, align: .Center }) { mut v =>
+            crumbs(f, k, mut v)
+            v.spacer("push", .Fill, .Fixed(1.0))
+            segments(mut v, "order", ["Name", "Recent"], if f.recent { 1 } else { 0 }, false, k) { i =>
+                .Files(.Recent(i == 1)) }
+            icon_button(mut v, "open", "external", 28.0, "Open this folder", false, k, .OpenFolder(f.folder.clone()))
+        }
+        let st = field_style(mut v, f.filter.value.is_empty(), k)
+        let spec = ui.FieldSpec { w: .Fill, h: .Fixed(32.0), style: st }
+        v.text_field("filter", "Filter this folder", f.filter, spec) { move c => .Files(.Filter(move c)) }
+        v.on_key(.Escape, ui.Mods {}, .Close)
+        if !f.problem.is_empty() { v.text("problem", f.problem, k.problem) }
+        let q = std.text.ascii_lower_str(f.filter.value.trim())
+        let shown = [x.clone() for x in f.items if std.text.ascii_lower_str(x.name).contains(q)]
+        v.scroll("tree", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
+            if shown.is_empty() && f.problem.is_empty() {
+                let why = if q.is_empty() { "This folder is empty." } else { "Nothing here matches." }
+                empty_row(mut v, "none", why, k)
+            }
+            for i in 0..shown.len() { item_row(shown[i], i, k, mut v) }
+            v.spacer("end", .Fixed(1.0), .Fixed(12.0))
+        }
+    }
+}
+
+/// The folder as steps from the conversation's own, each a way back up.
+priv fn crumbs(f: Browser, k: Look, mut v: ui.View<Msg>) {
+    let folder = f.folder.replace("\\", "/")
+    let from = if folder.len() > f.root.len() { f.root.len() } else { folder.len() }
+    let under = folder[from..folder.len()].clone()
+    let steps: Vec<(str, str)> = [(folder_name(f.root), f.root.clone())]
+    let at = f.root.clone()
+    for x in under.split("/") {
+        if x.is_empty() { continue }
+        at = agent.native("$at/$x")
+        steps.push((x.clone(), at.clone()))
+    }
+    // The first and the last two fit; what is between them is a click on the step before away.
+    for i in 0..steps.len() {
+        if i > 0 && i + 2 < steps.len() { continue }
+        let skipped = i > 1 && i + 2 == steps.len()
+        if i > 0 { v.text_box("sep-$i", if skipped { "… /" } else { "/" }, .Hug, .Hug, k.t12_faint) }
+        let here = i + 1 == steps.len()
+        let st = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(5.0, 3.0),
+            hover_bg: if here { .None } else { .Some(k.p.hover) } })
+        let name = steps[i].0.clone()
+        if agent.char_count(name) > 18 { name = "${agent.head(name, 17)}…" }
+        v.row("step-$i", ui.Box { w: .Hug, align: .Center, style: st }) { mut v =>
+            if !here { v.on_click(.Files(.Go(steps[i].1.clone()))) }
+            v.text_box("name", name, .Hug, .Hug, if here { k.t12 } else { k.t12_muted })
+        }
+    }
+}
+
+priv fn item_row(x: Item, i: u64, k: Look, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 0.0), hover_bg: .Some(k.p.hover) })
+    v.row_at("item", i, ui.Box { h: .Fixed(30.0), gap: 9.0, align: .Center, style: st }) { mut v =>
+        v.on_click(.Files(if x.folder { .Go(x.path.clone()) } else { .Look(x.path.clone()) }))
+        let (sign, ink) = if x.folder { ("folder", k.p.muted) } else { ("file", k.p.faint) }
+        icon(mut v, "icon", sign, 15.0, ink)
+        one_line(mut v, "name", x.name, k.t13)
+        if !x.folder { v.text_box("size", file_size(x.bytes), .Hug, .Hug, k.t12_faint) }
+    }
+}
+
+pub fn file_page(s: State, wide: f32, k: Look, mut v: ui.View<Msg>) {
+    let f = s.files
+    let .Some(at) = f.at else { return }
+    let p = f.pages[at]
+    let head = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0) })
+    v.row("tabs", ui.Box { h: .Fixed(46.0), gap: 4.0, align: .Center, style: head }) { mut v =>
+        icon_button(mut v, "back", "back", 30.0, "Files", false, k, .Files(.List))
+        for i in 0..f.pages.len() {
+            let on = i == at
+            let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(k.p.hover), clip_children: true,
+                bg: if on { .Some(k.p.hover) } else { .None },
+                pad: ui.Insets { left: 9.0, top: 0.0, right: 3.0, bottom: 0.0, specified: true } })
+            v.row_at("tab", i, ui.Box { max_w: 200.0, h: .Fixed(32.0), gap: 4.0, align: .Center, style: st }) { mut v =>
+                v.on_click(.Files(.Tab(i)))
+                one_line(mut v, "name", folder_name(f.pages[i].path), if on { k.t13 } else { k.t13_muted })
+                icon_button(mut v, "shut", "close", 22.0, "Close this file", false, k, .Files(.Shut(i)))
+            }
+        }
+        v.spacer("push", .Fill, .Fixed(1.0))
+        icon_button(mut v, "close", "close", 30.0, "Close", false, k, .Panel(.None))
+    }
+    line(mut v, "line", k)
+    let bar = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 0.0, right: 10.0, bottom: 0.0, specified: true } })
+    v.row("tools", ui.Box { h: .Fixed(42.0), gap: 3.0, align: .Center, style: bar }) { mut v =>
+        v.text_box("in", "${folder_name(parent(p.path))}  ›", .Hug, .Hug, k.t12_muted)
+        v.spacer("gap", .Fixed(4.0), .Fixed(1.0))
+        one_line(mut v, "name", folder_name(p.path), k.t12)
+        if p.form is .Markdown {
+            segments(mut v, "how", ["Rendered", "Source"], if p.source { 1 } else { 0 }, false, k) { i =>
+                .Files(.Source(i == 1)) }
+        }
+        icon_button(mut v, "again", "refresh", 28.0, "Read it again", false, k, .Files(.Again))
+        icon_button(mut v, "copy", if s.copied == p.path { "check" } else { "copy" }, 28.0, "Copy the path", false, k,
+            .Copy(p.path.clone()))
+        icon_button(mut v, "reveal", "folder", 28.0, "Show in folder", false, k, .Files(.Reveal(p.path.clone())))
+        if can_open(p.path) {
+            icon_button(mut v, "launch", "external", 28.0, "Open with its usual program", false, k,
+                .Files(.Launch(p.path.clone())))
+        }
+    }
+    line(mut v, "under", k)
+    // Named by the file, so that each keeps its own place when another one is shown.
+    v.scroll("page-${p.path}", ui.Box { h: .Fill, gap: 0.0, pad: ui.Insets.xy(20.0, 16.0) }) { mut v =>
+        match p.form {
+            .Loading => v.text("wait", "Reading…", k.t13_muted),
+            .Problem => v.text("why", p.text, k.t13_muted),
+            .Picture => picture_of(p, wide - 40.0, mut v),
+            .Table => table_of(p, k, mut v),
+            .Markdown => if p.source { code_of(p, k, mut v) } else {
+                v.col("md", ui.Box { gap: 10.0 }) { mut v => markdown(p.text, k, mut v) }
+            },
+            .Text => code_of(p, k, mut v),
+        }
+    }
+}
+
+priv fn picture_of(p: Page, room: f32, mut v: ui.View<Msg>) {
+    if p.picture.is_none() || p.wide <= 0.0 { return }
+    let scale: f32 = if p.wide > room { room / p.wide } else { 1.0 }
+    v.image("picture", ui.Size.new(p.wide * scale, p.high * scale), p.picture)
+    v.describe_image(folder_name(p.path))
+}
+
+priv fn code_of(p: Page, k: Look, mut v: ui.View<Msg>) {
+    let lines = p.text.lines()
+    let end = if lines.len() < p.lines { lines.len() } else { p.lines }
+    if lines.is_empty() { v.text("empty", "This file is empty.", k.t13_muted) }
+    // In parts, so that a long file is not laid out as one text.
+    let at = 0u64
+    while at < end {
+        let to = if at + 50 < end { at + 50 } else { end }
+        v.col_ix(at, ui.Box {}) { mut v => v.text("part", std.text.join(lines.slice(at, to), "\n"), k.code) }
+        at = to
+    }
+    more_of(lines.len(), end, "lines", k, mut v)
+}
+
+priv fn more_of(all: u64, end: u64, what: str, k: Look, mut v: ui.View<Msg>) {
+    if end >= all { return }
+    v.spacer("above-more", .Fixed(1.0), .Fixed(12.0))
+    push_button(mut v, "more", "Show more (${agent.grouped(all - end)} $what left)", .Quiet, k, .Files(.More))
+}
+
+priv fn table_of(p: Page, k: Look, mut v: ui.View<Msg>) {
+    let end = if p.rows.len() < p.lines { p.rows.len() } else { p.lines }
+    let cells = 0u64
+    for r in p.rows { if r.len() > cells { cells = r.len() } }
+    // As many columns as stay readable; the file itself has the rest.
+    let shown = if cells > 12 { 12 } else { cells }
+    let head = v.style(ui.Style { bg: .Some(k.p.fill), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) })
+    let plain = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), hover_bg: .Some(k.p.hover) })
+    for i in 0..end {
+        let r = p.rows[i]
+        v.row_at("row", i, ui.Box { h: .Fixed(28.0), gap: 12.0, align: .Center,
+            style: if i == 0 { head } else { plain } }) { mut v =>
+            for j in 0..shown {
+                let cell = if j < r.len() { r[j].clone() } else { "" }
+                one_line(mut v, "cell-$j", cell, if i == 0 { k.t12 } else { k.t12_muted })
+            }
+        }
+    }
+    if cells > shown { v.text("cut", "${cells - shown} more columns are not shown.", k.t12_faint) }
+    more_of(p.rows.len(), end, "rows", k, mut v)
+}

@@ -184,7 +184,8 @@ priv fn appearance(s: State, k: Look, mut v: ui.View<Msg>) {
 
 priv fn shortcut_list(k: Look, mut v: ui.View<Msg>) {
     let all: Vec<(str, str)> = [("New conversation", "Ctrl+N"), ("Go anywhere", "Ctrl+K"), ("Settings", "Ctrl+,"),
-        ("Show or hide the sidebar", "Ctrl+B"), ("Activity", "Alt+4"), ("Close what is open", "Esc")]
+        ("Show or hide the sidebar", "Ctrl+B"), ("Side panel", "Ctrl+Alt+B"), ("Files", "Alt+1"), ("Activity", "Alt+4"),
+        ("New line in a message", "Shift+Enter"), ("Close what is open", "Esc")]
     card(mut v, "keys", k) { mut v =>
         for i in 0..all.len() {
             if i > 0 { line(mut v, "line-$i", k) }

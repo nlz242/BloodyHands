@@ -37,6 +37,7 @@ priv fn window() -> u8 needs { Files, std.sys.Stdio, ui.WindowHost } {
         opened = true
         if r.find_slot(ui.app.MAIN) is .Some(ix) && r.take_slot(ix) is .Some(slot) {
             let shown = s.logo.show(mut slot.sh, s.settings.light)
+            shown = s.files.hang(mut slot.sh) || shown
             r.restore_slot(ix, slot)
             if shown { r.invalidate(ui.app.MAIN) }
         }

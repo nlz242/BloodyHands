@@ -40,7 +40,7 @@ priv fn header(s: State, k: Look, mut v: ui.View<Msg>) {
         if !s.current.is_empty() {
             icon_button(mut v, "more", "more", 32.0, "More", s.over is .Menu, k, .Menu)
         }
-        icon_button(mut v, "panel", "panel", 32.0, "Activity", s.activity, k, .Activity)
+        icon_button(mut v, "panel", "panel", 32.0, "Side panel", s.has_panel(), k, .TogglePanel)
     }
 }
 
@@ -134,7 +134,10 @@ priv fn model_button(s: State, k: Look, mut v: ui.View<Msg>) {
     v.row("model", ui.Box { w: .Hug, h: .Fixed(28.0), gap: 5.0, align: .Center, style: st }) { mut v =>
         v.on_click(.Models)
         let name = model_label(on.model)
-        if agent.char_count(name) > 46 { name = "${agent.head(name, 45)}…" }
+        // What the service, the effort and the send button leave of the box.
+        let (_, wide) = column(s, v.width())
+        let most = if wide > 420.0 { ((wide - 250.0) / 8.0).to_f64().to_u64() } else { 14 }
+        if agent.char_count(name) > most { name = "${agent.head(name, most - 1)}…" }
         v.text_box("name", name, .Hug, .Hug, k.t12)
         let effort = EFFORT_NAMES[effort_index(on.effort)]
         v.text_box("note", "· ${service_name(on.api_base)} · $effort", .Hug, .Hug, k.t12_muted)

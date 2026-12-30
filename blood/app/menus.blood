@@ -4,7 +4,7 @@ namespace bloodyhands
 /// The left edge and the width of the column that the conversation and the composer share.
 priv fn column(s: State, w: f32) -> (f32, f32) {
     let left: f32 = if s.sidebar { SIDE_W } else { 0.0 }
-    let right: f32 = if s.activity { panel_width(w) + 1.0 } else { 0.0 }
+    let right: f32 = s.panel_room(w)
     let room = w - left - right
     let wide = if room - 48.0 < COLUMN_W { room - 48.0 } else { COLUMN_W }
     (left + (room - wide) / 2.0, wide)
@@ -142,7 +142,7 @@ priv fn place_menu(s: State, k: Look, mut v: ui.View<Msg>) {
 
 priv fn chat_menu(s: State, k: Look, mut v: ui.View<Msg>) {
     let .Some(x) = s.open() else { return }
-    let edge: f32 = if s.activity { panel_width(v.width()) + 1.0 } else { 0.0 }
+    let edge: f32 = s.panel_room(v.width())
     let b = ui.Box { w: .Fixed(230.0), pad: ui.Insets.all(6.0) }
     over(mut v, "menu", v.width() - edge - 230.0 - 48.0, 54.0, false, b, k, .None) { mut v =>
         choice_row(mut v, 0, "folder", "Open folder", "", false, k, .OpenFolder(x.folder.clone()))

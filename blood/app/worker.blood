@@ -78,7 +78,8 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
                 load(mut s)
             }
         },
-        .OpenFolder(path) => open_folder(path)?,
+        .OpenFolder(path) => launch(path)?,
+        .Files(f) => do_files(mut s, f)?,
         .ToTrash(id) => {
             move_session(s.home, id, "sessions", "trash")?
             if s.current == id {
@@ -128,6 +129,7 @@ priv fn Worker.start(mut w: Worker, mut s: State, message: str, folder: str) nee
     w.running.push(Running { id: s.current.clone(), pid, since_ms: w.clock.elapsed_ms() })
     s.working.push(s.current.clone())
     s.draft.set("")
+    if s.panel is .Files { s.list_files() }
     // Shown at once; the journal has it a moment later.
     s.entries.push(.User { text: message.clone() })
 }
@@ -137,16 +139,6 @@ priv fn refresh(mut s: State) needs { std.sys.Clock, std.sys.Fs } {
     s.now = std.time.wall_ns() / 1000000000
     s.sessions = sessions(s.home)
     s.trash = sessions(s.home, "trash")
-}
-
-/// Shows a folder in the system's file manager.
-priv fn open_folder(path: str) needs { std.sys.Process } fails { std.sys.IoError } {
-    let c = std.sys.command(if std.os.target() is .Windows { "explorer.exe" } else { "xdg-open" })
-    std.sys.arg(mut c, path)
-    let child = std.sys.spawn_io(c, std.sys.SpawnOptions {
-        stdin: .Null, stdout: .Null, stderr: .MergeStdout, own_group: true, reset_sigpipe: true,
-    })?
-    let _ = release(move child)?
 }
 
 /// Reads what the working conversations wrote since the last look, and notices the ones that ended.
@@ -173,7 +165,11 @@ priv fn Worker.poll(mut w: Worker, mut s: State) needs { Files } fails { std.sys
         load(mut s)
         s.notice = if done { ended(dir) } else { "The agent stopped unexpectedly. Send a message to continue." }
     }
-    if left.len() < w.running.len() { refresh(mut s) }
+    if left.len() < w.running.len() {
+        refresh(mut s)
+        // The turn may have changed the files in view.
+        if s.panel is .Files { s.list_files() }
+    }
     w.running = left
     if s.is_working() { load(mut s) }
 }

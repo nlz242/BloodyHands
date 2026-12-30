@@ -46,6 +46,10 @@ pub enum Msg {
     Close
     Sidebar
     Activity
+    /// Opens a page of the side panel and reads it again; `.None` closes the panel.
+    Panel(Panel)
+    TogglePanel
+    Files(FileMsg)
     Show(Shown)
     Up
     Down
@@ -80,6 +84,7 @@ pub enum Task {
     /// Puts the clipboard in the message box.
     Paste
     Copy(str)
+    Files(FileTask)
 }
 
 pub struct State {
@@ -88,7 +93,10 @@ pub struct State {
     pub over: Over = .None,
     pub section: Section = .General,
     pub sidebar: bool = true,
-    pub activity: bool = false,
+    pub panel: Panel = .None,
+    /// The page that the panel opens on.
+    pub tab: Panel = .Files,
+    pub files: Browser = Browser {},
     pub showing: Shown = .Running,
     /// The time, in seconds since 1970, for the ages in the lists.
     pub now: i64 = 0,
@@ -146,7 +154,7 @@ pub struct State {
 }
 
 /// As in package.blood.
-pub const VERSION: str = "0.0.4"
+pub const VERSION: str = "0.0.5"
 
 /// How many entries a conversation shows until earlier ones are asked for.
 pub const PAGE: u64 = 60
@@ -198,6 +206,7 @@ pub fn State.found(s: State) -> Vec<Found> {
     let act = "Actions"
     all.push(Found { group: act.clone(), title: "New conversation", note: "Start without a project", msg: .NewIn("") })
     all.push(Found { group: act.clone(), title: "Activity", note: "Side panel", msg: .Activity })
+    all.push(Found { group: act.clone(), title: "Files", note: "Side panel", msg: .Panel(.Files) })
     all.push(Found { group: act.clone(), title: "Show or hide the sidebar", note: "Ctrl+B", msg: .Sidebar })
     for i in 0..SECTIONS.len() {
         let (name, section) = SECTIONS[i]
@@ -336,9 +345,11 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .Activity => {
             s.over = .None
-            s.activity = !s.activity
-            s.todo.push(.Refresh)
+            s.show_panel(if s.panel is .Activity { .None } else { .Activity })
         },
+        .Panel(page) => s.show_panel(page),
+        .TogglePanel => s.show_panel(if s.has_panel() { .None } else { s.tab }),
+        .Files(m) => s.on_files(move m),
         .Show(which) => s.showing = which,
         .Up => if s.picked > 0 { s.picked -= 1 },
         .Down => if s.picked + 1 < s.found().len() { s.picked += 1 },
@@ -440,4 +451,5 @@ pub fn State.reset_view(mut s: State) {
     s.opened = []
     s.shown = PAGE
     s.follow = true
+    if s.panel is .Files { s.list_files() }
 }

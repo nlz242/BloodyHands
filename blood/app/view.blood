@@ -1,4 +1,4 @@
-/// Draws the window: the sidebar, the conversation and the activity panel, with at most one thing on top of them.
+/// Draws the window: the sidebar, the conversation and the side panel, with at most one thing on top of them.
 namespace bloodyhands
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
@@ -10,7 +10,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.row("app", ui.Box { h: .Fill }) { mut v =>
             if s.sidebar { sidebar(s, k, mut v) }
             v.col("main", ui.Box { h: .Fill }) { mut v => chat_page(s, k, mut v) }
-            if s.activity { activity_panel(s, k, mut v) }
+            if s.has_panel() { side_panel(s, k, mut v) }
         }
         match s.over {
             .None => (),
@@ -30,6 +30,8 @@ pub fn shortcuts(mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'k' }, ctrl, .Search)
     v.key(.Char { ch: 'b' }, ctrl, .Sidebar)
     v.key(.Char { ch: ',' }, ctrl, .Settings(.General))
+    v.key(.Char { ch: 'b' }, ui.Mods { cmd: true, opt: true }, .TogglePanel)
+    v.key(.Char { ch: '1' }, ui.Mods { opt: true }, .Panel(.Files))
     v.key(.Char { ch: '4' }, ui.Mods { opt: true }, .Activity)
 }
 
@@ -49,7 +51,7 @@ priv fn sidebar(s: State, k: Look, mut v: ui.View<Msg>) {
         let fresh = s.current.is_empty()
         nav(mut v, "new", "plus", "New conversation", "Ctrl+N", fresh, k, .NewIn(""))
         nav(mut v, "search", "search", "Search", "Ctrl+K", false, k, .Search)
-        nav(mut v, "activity", "activity", "Activity", "", s.activity, k, .Activity)
+        nav(mut v, "activity", "activity", "Activity", "", s.panel is .Activity, k, .Activity)
         v.spacer("gap", .Fixed(1.0), .Fixed(12.0))
         v.scroll("sessions", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
             head_row(mut v, "own", "Conversations", k, .NewIn(""))
@@ -129,30 +131,17 @@ priv fn session_row(s: State, x: Session, left: f32, k: Look, mut v: ui.View<Msg
     }
 }
 
-pub fn panel_width(window: f32) -> f32 { if window < 1200.0 { 340.0 } else { 440.0 } }
-
-priv fn activity_panel(s: State, k: Look, mut v: ui.View<Msg>) {
-    let edge = v.style(ui.Style { bg: .Some(k.p.hair) })
-    v.rect("panel-edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: edge })
-    v.col("panel", ui.Box { w: .Fixed(panel_width(v.width())), h: .Fill }) { mut v =>
-        let head = v.style(ui.Style { pad: ui.Insets { left: 20.0, top: 0.0, right: 12.0, bottom: 0.0,
-            specified: true } })
-        v.row("head", ui.Box { h: .Fixed(48.0), align: .Center, gap: 4.0, style: head }) { mut v =>
-            one_line(mut v, "title", "Activity", k.t13_strong)
-            icon_button(mut v, "refresh", "refresh", 30.0, "Refresh", false, k, .Minute)
-            icon_button(mut v, "close", "close", 30.0, "Close", false, k, .Activity)
-        }
-        line(mut v, "line", k)
-        v.scroll("list", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
-            segments(mut v, "which", ["Running", "Failed", "All"], match s.showing {
-                .Running => 0, .Failed => 1, .All => 2,
-            }, false, k) { i => .Show(if i == 0 { .Running } else if i == 1 { .Failed } else { .All }) }
-            let shown = [x.clone() for x in s.sessions if match s.showing {
-                .Running => s.working.contains(x.id), .Failed => x.failed && !s.working.contains(x.id), .All => true,
-            }]
-            if shown.is_empty() { nothing(s, k, mut v) }
-            for x in shown { activity_row(s, x, k, mut v) }
-        }
+/// The panel's list of conversations that work, failed or just exist.
+pub fn activity_page(s: State, k: Look, mut v: ui.View<Msg>) {
+    v.scroll("list", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        segments(mut v, "which", ["Running", "Failed", "All"], match s.showing {
+            .Running => 0, .Failed => 1, .All => 2,
+        }, false, k) { i => .Show(if i == 0 { .Running } else if i == 1 { .Failed } else { .All }) }
+        let shown = [x.clone() for x in s.sessions if match s.showing {
+            .Running => s.working.contains(x.id), .Failed => x.failed && !s.working.contains(x.id), .All => true,
+        }]
+        if shown.is_empty() { nothing(s, k, mut v) }
+        for x in shown { activity_row(s, x, k, mut v) }
     }
 }
 
@@ -174,13 +163,5 @@ priv fn nothing(s: State, k: Look, mut v: ui.View<Msg>) {
         .Failed => ("Nothing failed", "Conversations whose last turn ended in an error appear here."),
         .All => ("No conversations yet", "Every conversation appears here."),
     }
-    v.spacer("above", .Fixed(1.0), .Fixed(44.0))
-    v.col("nothing", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-        let tile = v.style(ui.Style { radius: 12.0, bg: .Some(k.p.fill) })
-        v.row("tile", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0), align: .Center, justify: .Center, style: tile }) {
-            mut v => icon(mut v, "icon", "activity", 18.0, k.p.muted)
-        }
-        v.text_box("title", title, .Hug, .Hug, k.t13_strong)
-        v.text_box("note", note, .Hug, .Hug, k.t12_muted)
-    }
+    empty_page(mut v, "activity", title, note, k)
 }

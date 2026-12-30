@@ -1,0 +1,74 @@
+/// The side panel. Each of its pages is drawn in a file of its own, and is listed in PAGES once it works.
+namespace bloodyhands
+
+@derive(Copy, Eq)
+pub enum Panel { None, Activity, Changes, Files, Git, Preview }
+
+/// The pages with a tab, in FreeHand's order: Changes, Files, Git, Preview. Activity opens from the sidebar instead.
+pub const PAGES: [(str, Panel); 1] = [("Files", .Files)]
+
+pub fn State.has_panel(s: State) -> bool { !(s.panel is .None) }
+
+/// What the panel takes from the window's width, with its edge.
+pub fn State.panel_room(s: State, window: f32) -> f32 {
+    if !s.has_panel() { return 0.0 }
+    let narrow = window < 1200.0
+    let reading = s.panel is .Files && s.files.at.is_some()
+    1.0 + (if reading { window * (if narrow { 0.42 } else { 0.45 }) } else if narrow { 340.0 } else { 440.0 })
+}
+
+/// Shows a page of the panel, and reads what it needs.
+pub fn State.show_panel(mut s: State, page: Panel) {
+    s.over = .None
+    s.panel = page
+    if !(page is .None | .Activity) { s.tab = page }
+    match page {
+        .Activity => s.todo.push(.Refresh),
+        .Files => s.list_files(),
+        _ => (),
+    }
+}
+
+pub fn side_panel(s: State, k: Look, mut v: ui.View<Msg>) {
+    let edge = v.style(ui.Style { bg: .Some(k.p.hair) })
+    v.rect("panel-edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: edge })
+    let wide = s.panel_room(v.width()) - 1.0
+    let clip = v.style(ui.Style { clip_children: true })
+    v.col("panel", ui.Box { w: .Fixed(wide), h: .Fill, style: clip }) { mut v =>
+        // A document takes the whole panel, with its own tabs.
+        if s.panel is .Files && s.files.at.is_some() { file_page(s, wide, k, mut v); return }
+        let head = v.style(ui.Style { pad: ui.Insets { left: 20.0, top: 0.0, right: 12.0, bottom: 0.0,
+            specified: true } })
+        v.row("head", ui.Box { h: .Fixed(48.0), align: .Center, gap: 4.0, style: head }) { mut v =>
+            if s.panel is .Activity { one_line(mut v, "title", "Activity", k.t13_strong) } else {
+                let at = 0u64
+                for i in 0..PAGES.len() { if PAGES[i].1 == s.panel { at = i } }
+                segments(mut v, "pages", [p.0.clone() for p in PAGES], at, false, k) { i => .Panel(PAGES[i].1) }
+                v.spacer("push", .Fill, .Fixed(1.0))
+            }
+            icon_button(mut v, "refresh", "refresh", 30.0, "Refresh", false, k, .Panel(s.panel))
+            icon_button(mut v, "close", "close", 30.0, "Close", false, k, .Panel(.None))
+        }
+        line(mut v, "line", k)
+        match s.panel {
+            .Activity => activity_page(s, k, mut v),
+            .Files => files_page(s, k, mut v),
+            _ => (),
+        }
+    }
+}
+
+/// What an empty page says: an icon, what is missing, and what would be there.
+pub fn empty_page(mut v: ui.View<Msg>, sign: str, title: str, note: str, k: Look) {
+    v.spacer("above", .Fixed(1.0), .Fixed(44.0))
+    v.col("nothing", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        let tile = v.style(ui.Style { radius: 12.0, bg: .Some(k.p.fill) })
+        v.row("tile", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0), align: .Center, justify: .Center, style: tile }) {
+            mut v => icon(mut v, "icon", sign, 18.0, k.p.muted)
+        }
+        v.text_box("title", title, .Hug, .Hug, k.t13_strong)
+        v.row("note-row", ui.Box { justify: .Center }) { mut v =>
+            v.col("note-box", ui.Box { w: .Hug, max_w: 320.0 }) { mut v => v.text("note", note, k.t12_muted) }
+        }
+    }
+}

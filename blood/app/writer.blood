@@ -377,7 +377,8 @@ pub fn draw_writer(mut v: ui.View<Msg>, key: str, hint: str, w: Writer, l: Layou
                 if to == w.caret { .None } else { .Some(.Drag(to)) }
             } else { .None },
             .Up { .. } | .Cancel => if w.dragging { .Some(.Release) } else { .None },
-            .Text { text } => .Some(.Insert(text.clone())),
+            // Alt with a letter is a shortcut, not writing. AltGr comes without Alt here.
+            .Text { text } => if e.mods.opt { .None } else { .Some(.Insert(text.clone())) },
             .Composing { text, .. } => .Some(.Compose(text.clone())),
             .Key { key, .. } => key_act(w, l, key, e.mods),
             .Wheel { dy, .. } => {

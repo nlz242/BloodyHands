@@ -123,6 +123,59 @@ test "typing is undone by the word, and a long message keeps the caret in view" 
     assert first_row(w, 30, 29, 12) == 4
 }
 
+test "a table keeps quoted commas, quotes and line breaks" {
+    let t = table("a,b\n\"x, y\",\"say \"\"hi\"\"\"\n\"two\nlines\",é", std.text.Char(','))
+    assert t.len() == 3
+    assert t[1] == ["x, y", "say \"hi\""]
+    assert t[2] == ["two\nlines", "é"]
+}
+
+test "only what is in the folder is under it" {
+    assert is_under("/work", "/work/a/b") && is_under("/work/", "/work")
+    assert !is_under("/work", "/work-2/a") && !is_under("/work", "/etc")
+    assert is_under("C:\\work", "C:\\work\\a.txt")
+    assert can_open("/a/Report.PDF") && !can_open("/a/setup.exe") && !can_open("/a/run")
+    assert extension("a/b.tar.gz") == "gz" && file_size(1536) == "1.5 KB"
+}
+
+test "the Files page lists, opens and closes files" {
+    let s = sample()
+    let w = scene(s)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .TogglePanel, mut cmds)
+    assert s.panel is .Files && s.todo.len() == 1
+    s.files.folder = "/work/src"
+    s.files.root = "/work"
+    s.files.items = [
+        Item { name: "b.md", path: "/work/src/b.md", folder: false, modified: 9 },
+        Item { name: "A.txt", path: "/work/src/A.txt", folder: false, modified: 5 },
+        Item { name: "lib", path: "/work/src/lib", folder: true },
+    ]
+    update(mut s, .Files(.Recent(false)), mut cmds)
+    assert [x.name.clone() for x in s.files.items] == ["lib", "A.txt", "b.md"]
+    update(mut s, .Files(.Recent(true)), mut cmds)
+    assert [x.name.clone() for x in s.files.items] == ["lib", "b.md", "A.txt"]
+    for p in ["/work/src/b.md", "/work/src/A.txt", "/work/src/b.md"] {
+        update(mut s, .Files(.Look(p.clone())), mut cmds)
+    }
+    assert s.files.pages.len() == 2 && s.files.at == .Some(0)
+    let sh = ui.FakeShell {}
+    for form in [Form.Loading, Form.Text, Form.Markdown, Form.Table, Form.Problem] {
+        s.files.pages[0] = Page { path: "/work/src/b.md", form, text: "# One\n\ntwo", rows: [["a", "b"], ["1"]] }
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+    update(mut s, .Files(.Shut(0)), mut cmds)
+    assert s.files.pages.len() == 1 && s.files.at == .Some(0)
+    update(mut s, .Files(.Shut(0)), mut cmds)
+    assert s.files.at.is_none()
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    // Another conversation starts from its own folder.
+    update(mut s, .NewIn("/other"), mut cmds)
+    assert s.files.root == "/other" && s.files.pages.is_empty()
+}
+
 test "keys reach the message box in the window" {
     let s = sample()
     let w = scene(s)
@@ -201,7 +254,7 @@ test "the menus and the activity panel draw" {
     update(mut s, .Open("a"), mut cmds)
     update(mut s, .Menu, mut cmds)
     let _ = scene(s)
-    assert s.over is .Menu && s.activity && !s.sidebar
+    assert s.over is .Menu && s.panel is .Activity && !s.sidebar
     s.working.push("a")
     update(mut s, .ToTrash("a"), mut cmds)
     assert !s.notice.is_empty()
@@ -251,7 +304,8 @@ test "names and ages read as in FreeHand" {
 
 test "every icon has a path, and the logo's pictures can be read" {
     for n in ["plus", "search", "send", "more", "stop", "close", "check", "chev", "down", "globe", "trash", "copy",
-        "side", "folder", "refresh", "panel", "gear", "activity"] { assert icon_path(n).starts_with("M ") }
+        "side", "folder", "refresh", "panel", "gear", "activity", "file", "external",
+        "back"] { assert icon_path(n).starts_with("M ") }
     for p in [SMALL_DARK_PNG, SMALL_LIGHT_PNG, LARGE_DARK_PNG, LARGE_LIGHT_PNG, TILE_PNG] {
         assert picture(p) is .Some(x) && x.pixels.len() == x.w.to_u64() * x.h.to_u64() * 4
     }
