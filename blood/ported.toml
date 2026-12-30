@@ -6,15 +6,16 @@
 # blood = ["agent/loop.blood"]
 # commit = "<full upstream commit>"
 
-# Not ported yet: the trace, Persistent, WebSocket steering, keep-alive refreshes,
+# Not ported yet: the trace, Persistent, WebSocket steering,
 # sign-ins, model lists, and session locks shared with Python on Windows.
 [[port]]
 upstream = "src/freehand/runtime/agent.py"
-blood = ["agent/loop.blood", "agent/model.blood", "agent/session.blood", "agent/errors.blood", "agent/pricing.blood"]
+blood = ["agent/loop.blood", "agent/model.blood", "agent/session.blood", "agent/errors.blood", "agent/pricing.blood",
+         "agent/keepalive.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 # The Responses, Chat Completions and Messages APIs. Every transcript is kept as Responses items, and other APIs get a
-# translation. Not ported yet: Vertex AI, WebSocket steering and cache keep-alives.
+# translation. Not ported yet: Vertex AI and WebSocket steering.
 [[port]]
 upstream = "src/freehand/runtime/providers.py"
 blood = ["agent/responses.blood", "agent/chat.blood", "agent/claude.blood"]

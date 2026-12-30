@@ -3,7 +3,7 @@ namespace agent
 
 pub bundle agent.Machine = {
     http.Tls, http.HostLookup, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process,
-    std.sys.Random, std.sys.Stdio
+    std.sys.Random, std.sys.Stdio, std.tasks.Tasks
 }
 
 priv const RETRY_DELAY_S: f64 = 0.2
@@ -325,9 +325,11 @@ pub fn Agent.failure_text(a: Agent, e: ModelError) -> str {
     "$host answered HTTP $status: $detail"
 }
 
-/// Counts a reply's tokens and cost.
-pub fn Agent.account(mut a: Agent, r: Reply) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
-    let u = child(r.resp, "usage")
+/// The tokens of one answer and what they cost.
+struct Counted { input: u64, cached: u64, written: u64, output: u64, reasoning: u64, cost: f64, known: bool }
+
+/// Adds an answer's tokens and cost to the session's counters.
+priv fn Agent.count_usage(mut a: Agent, u: std.json.Value) -> Counted {
     let input = whole(u, "input_tokens")
     let cached = whole(child(u, "input_tokens_details"), "cached_tokens")
     let written = whole(child(u, "input_tokens_details"), "cache_write_tokens")
@@ -353,11 +355,36 @@ pub fn Agent.account(mut a: Agent, r: Reply) needs { std.sys.Clock, std.sys.Fs }
     add(mut a.meta, "cache_write_tokens", written)
     add(mut a.meta, "output_tokens", output)
     add(mut a.meta, "reasoning_tokens", reasoning)
-    add(mut a.meta, "model_calls", 1)
     put(mut a.meta, "cost_usd", number(rounded(real(a.meta, "cost_usd") + cost, 6)))
+    Counted { input, cached, written, output, reasoning, cost, known }
+}
+
+/// Counts a refresh of the cache. Even a partial rewrite can cost more than many reads, so it ends the refreshes.
+fn Agent.account_refresh(mut a: Agent, u: std.json.Value, cached: u64)
+    needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let n = a.count_usage(u)
+    let hit = n.cached >= cached && n.written == 0 && n.output == 0
+    if !hit { a.warm = .None }
+    add(mut a.meta, "cache_keepalives", 1)
+    put(mut a.meta, "cache_keepalive_cost_usd", number(rounded(real(a.meta, "cache_keepalive_cost_usd") + n.cost, 6)))
+    let o = std.json.object()
+    o.push("ok", flag(true))
+    o.push("hit", flag(hit))
+    o.push("input_tokens", count(n.input))
+    o.push("cached_tokens", count(n.cached))
+    o.push("cache_write_tokens", count(n.written))
+    o.push("output_tokens", count(n.output))
+    o.push("cost_usd", if n.known { number(rounded(n.cost, 6)) } else { .Null })
+    a.journal("cache_keepalive", o.finish())?
+}
+
+/// Counts a reply's tokens and cost.
+pub fn Agent.account(mut a: Agent, r: Reply) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let n = a.count_usage(child(r.resp, "usage"))
+    add(mut a.meta, "model_calls", 1)
     // GitHub's program counts the transcript itself; what it bills can include more.
     let context = whole(r.resp, "_provider_context_tokens")
-    put(mut a.meta, "last_context_tokens", count(if context > 0 { context } else { input }))
+    put(mut a.meta, "last_context_tokens", count(if context > 0 { context } else { n.input }))
     a.context_guess = .None
     a.reply_at = a.items.len()
     put(mut a.meta, "model_latency_s", number(rounded(real(a.meta, "model_latency_s") + r.seconds, 1)))
@@ -366,12 +393,12 @@ pub fn Agent.account(mut a: Agent, r: Reply) needs { std.sys.Clock, std.sys.Fs }
     o.push("request_model", child(a.cfg, "model"))
     if a.summarizing { o.push("purpose", text("compaction")) }
     o.push("status", child(r.resp, "status"))
-    o.push("input_tokens", count(input))
-    o.push("cached_tokens", count(cached))
-    o.push("cache_write_tokens", count(written))
-    o.push("output_tokens", count(output))
-    o.push("reasoning_tokens", count(reasoning))
-    o.push("cost_usd", if known { number(rounded(cost, 6)) } else { .Null })
+    o.push("input_tokens", count(n.input))
+    o.push("cached_tokens", count(n.cached))
+    o.push("cache_write_tokens", count(n.written))
+    o.push("output_tokens", count(n.output))
+    o.push("reasoning_tokens", count(n.reasoning))
+    o.push("cost_usd", if n.known { number(rounded(n.cost, 6)) } else { .Null })
     o.push("latency_s", number(rounded(r.seconds, 1)))
     o.push("incomplete", child(r.resp, "incomplete_details"))
     a.journal("model_call", o.finish())?

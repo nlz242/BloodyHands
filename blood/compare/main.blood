@@ -15,7 +15,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         std.sys.Stdio.eprintln("usage: run SESSION | submit SESSION MESSAGE... | prices MODEL...")
         return 2
     }
-    provide { std.sys.Host, http.tls.Live, http.DnsLookup } {
+    provide { std.sys.Host, http.tls.Live, http.DnsLookup, std.tasks.PoolTasks } {
         try { command(args)? } catch {
             std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("${kind.message()}: $path"); 1 },
             agent.BadTranscript { reason } => { std.sys.Stdio.eprintln("transcript.json: $reason"); 1 },

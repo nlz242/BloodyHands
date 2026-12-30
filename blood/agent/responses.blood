@@ -408,7 +408,12 @@ priv fn Reader.at_end(mut r: Reader) -> std.json.Value fails { Attempt } {
 pub fn Agent.send(mut a: Agent, key: str) -> std.json.Value needs { agent.Machine } fails { Attempt } {
     if api_of(a.cfg) is .Copilot { return a.ask_copilot()? }
     let body = a.request_body()
-    if !(api_of(a.cfg) is .Chat) { return a.post(key, body)? }
+    if !(api_of(a.cfg) is .Chat) {
+        let sent = std.time.Timer.start()
+        let resp = a.post(key, body)?
+        a.note_cached(body, resp, sent)
+        return resp
+    }
     match try a.post(key, body) {
         .Ok(resp) => resp,
         .Err(e) => {
@@ -423,7 +428,7 @@ pub fn Agent.send(mut a: Agent, key: str) -> std.json.Value needs { agent.Machin
 }
 
 /// Where a request goes and the headers that only this kind of service wants.
-priv fn Agent.route(a: Agent, key: str, body: std.json.Value) -> (str, Vec<(str, str)>) {
+fn Agent.route(a: Agent, key: str, body: std.json.Value) -> (str, Vec<(str, str)>) {
     let headers: Vec<(str, str)> = []
     let id = dashed(field(a.meta, "session_id"))
     let kind = api_of(a.cfg)
@@ -443,7 +448,7 @@ priv fn Agent.route(a: Agent, key: str, body: std.json.Value) -> (str, Vec<(str,
 }
 
 /// How long a service may stay silent.
-priv fn idle_limit(cfg: std.json.Value) -> u64 {
+fn idle_limit(cfg: std.json.Value) -> u64 {
     let idle = whole(cfg, "stream_idle_timeout_ms")
     if idle == 0 { 300000 } else { idle }
 }

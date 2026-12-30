@@ -334,6 +334,14 @@ pub fn ClaudeStream.reply(mut s: ClaudeStream) -> std.json.Value fails { Attempt
     claude_from_json(m)?
 }
 
+/// A message's token counts as the Responses API reports them.
+pub fn claude_usage(m: std.json.Value) -> std.json.Value {
+    let u = child(m, "usage")
+    let read = whole(u, "cache_read_input_tokens")
+    let written = whole(u, "cache_creation_input_tokens")
+    usage_of(whole(u, "input_tokens") + read + written, read, written, whole(u, "output_tokens"), 0)
+}
+
 /// A message of the API as a Responses reply.
 pub fn claude_from_json(m: std.json.Value) -> std.json.Value fails { Attempt } {
     let stop = field(m, "stop_reason")
@@ -372,14 +380,12 @@ pub fn claude_from_json(m: std.json.Value) -> std.json.Value fails { Attempt } {
         } else { continue }
         output.push(o.finish())
     }
-    let u = child(m, "usage")
-    let read = whole(u, "cache_read_input_tokens")
-    let written = whole(u, "cache_creation_input_tokens")
     let o = std.json.object()
+    o.push("_stop", text(stop))
     o.push("model", child(m, "model"))
     o.push("status", text(if cut { "incomplete" } else { "completed" }))
     o.push("output", list(output))
-    o.push("usage", usage_of(whole(u, "input_tokens") + read + written, read, written, whole(u, "output_tokens"), 0))
+    o.push("usage", claude_usage(m))
     let details = child(m, "stop_details")
     if cut || stop == "refusal" {
         let why = std.json.object()

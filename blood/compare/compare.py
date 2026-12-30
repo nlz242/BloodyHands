@@ -36,7 +36,8 @@ from fakes import FakeAuth, FakeResponses, call, make_session, say, send_json, s
 
 COUNTERS = ("turn", "status", "finish_summary", "model_calls", "input_tokens", "cached_tokens", "cache_write_tokens",
             "output_tokens", "reasoning_tokens", "cost_usd", "last_context_tokens", "tool_calls", "bash_calls",
-            "transcript_edits", "throttle_waits", "cost_known", "auth", "transcript_edit_pending")
+            "transcript_edits", "throttle_waits", "cost_known", "auth", "transcript_edit_pending", "cache_keepalives",
+            "cache_keepalive_cost_usd")
 # Runs the Python agent the way compare.main runs the Blood one.
 PYTHON = """
 import sys
@@ -122,6 +123,7 @@ def reject_image(handler, request):
 
 CHAT = {"provider": "openai-chat"}
 CLAUDE = {"provider": "anthropic", "model": "claude-opus-5-5", "api_key_env": "COMPARE_KEY"}
+WARM = {**CLAUDE, "cache_keepalive_s": 0.3}
 PLAN = {"auth": "chatgpt", "max_output_tokens": 500, "stream": False}
 KEY = {"COMPARE_KEY": "sk-test"}
 
@@ -436,6 +438,28 @@ SCENARIOS = {
         [thinking("a", "b"), tool_use("bash", 1, command="true")],
         ("error", 400, {"error": {"type": "invalid_request_error", "message": "Invalid signature in thinking"}}),
         [text("ok")]]),
+    "claude: a long command keeps the cache": dict(env=KEY, config={**WARM, "cache_keepalive_max": 2}, claude=[
+        [tool_use("bash", 1, command="sleep 2; echo ready")], [text("ok")]]),
+    "claude: a refresh that would not pay": dict(env=KEY, config={**WARM, "pricing_per_token": {
+        "input": 1e-5, "cached_input": 1e-6, "cache_write": 3e-6, "output": 5e-5}}, claude=[
+        [tool_use("bash", 1, command="sleep 2")], [text("ok")]]),
+    "claude: a refresh over the budget": dict(env=KEY, config={**WARM, "max_cost_usd": 0.0019}, claude=[
+        [tool_use("bash", 1, command="sleep 1.5")], [text("ok")]]),
+    "claude: a refresh that writes": dict(env=KEY, config=WARM, service={"keepalive_usage": {
+        "input_tokens": 0, "cache_creation_input_tokens": 490, "cache_read_input_tokens": 510}}, claude=[
+        [tool_use("bash", 1, command="sleep 1.5")], [text("ok")]]),
+    "claude: refused refreshes": dict(env=KEY, config=WARM, service={"refuse_empty": True}, claude=[
+        [tool_use("bash", 1, command="sleep 1")], [tool_use("bash", 2, command="sleep 1")], [text("ok")]]),
+    "claude: a failing refresh": dict(env=KEY, config=WARM, service={"keepalive_error": (529, {})}, claude=[
+        [tool_use("bash", 1, command="sleep 1.5; echo fine")], [text("ok")]]),
+    "claude: a killed command and its cache": dict(env=KEY, config={**WARM, "cache_keepalive_max": 1}, claude=[
+        [tool_use("bash", 1, command="sleep 30", timeout_s=1)], [text("ok")]]),
+    # The command ends on time, whatever the service does.
+    "claude: a refresh without an answer": dict(env=KEY, config=WARM, seconds=8, service={
+        "answer_keepalive": lambda *_: time.sleep(15)}, claude=[
+        [tool_use("bash", 1, command="sleep 1; echo on time")], [text("ok")]]),
+    "claude: no refreshes": dict(env=KEY, config={**WARM, "cache_keepalive_s": 0}, claude=[
+        [tool_use("bash", 1, command="sleep 1")], [text("ok")]]),
 }
 
 
@@ -493,6 +517,8 @@ def observe(which, binary, scenario):
     fakes = {"fake": FakeResponses, "chat": FakeChat, "claude": FakeAnthropic}
     kind = next((k for k in fakes if k in scenario), "")
     api = fakes[kind](scenario[kind]) if kind else Script(scenario.get("steps") or [ok()])
+    for name, value in scenario.get("service", {}).items():
+        setattr(api, name, value)
     provider = scenario.get("config", {}).get("provider")
     auth = FakeAuth()
     if scenario.get("dead"):
@@ -512,7 +538,10 @@ def observe(which, binary, scenario):
         if "copilot" in scenario:
             env.update(copilot_env(folder, scenario["copilot"]))
         for left in reversed(range(scenario.get("runs", 1))):
+            began = time.monotonic()
             run = subprocess.run(command, env=env, capture_output=True, text=True, encoding="utf-8", timeout=90)
+            if time.monotonic() - began > scenario.get("seconds", 90):
+                run.returncode = "too late"
             if left and "between" in scenario:
                 path = home / "transcript.json"
                 items = json.loads(path.read_text("utf-8"))["items"]
@@ -529,6 +558,7 @@ def observe(which, binary, scenario):
         "answers": run.stdout,
         # The official SDK that Python uses for Claude has its own order of fields.
         "requests": json.loads(json.dumps(asked or api.requests, sort_keys=provider in ("anthropic", "copilot"))),
+        "refreshes": json.loads(json.dumps(getattr(api, "keepalives", []), sort_keys=True)),
         "paths": api.paths,
         "headers": [{k.lower(): v for k, v in h.items()
                      if k.lower() in ("authorization", "content-type", "session_id", "x-api-key",
@@ -537,7 +567,7 @@ def observe(which, binary, scenario):
         "counters": {k: session.get(k) for k in COUNTERS},
         "journal": [{k: v for k, v in j.items() if k in ("turn", "kind", "text", "tool", "args", "exit_code", "killed",
                                                          "chars", "status", "summary", "cost_usd", "items_after",
-                                                         "error", "reason", "purpose", "new_items", "fallback", "when") or (not provider and k in (
+                                                         "error", "reason", "purpose", "ok", "hit", "new_items", "fallback", "when") or (not provider and k in (
                                                          "tokens_before", "tokens_after_est", "images_before",
                                                          "images_after", "estimated_tokens_after", "old_items"))}
                     for j in journal],
