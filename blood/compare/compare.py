@@ -890,11 +890,8 @@ def compare_limits(binary):
 
 
 TABLES = {"sign-in": compare_sign_in, "copilot sign-in": compare_device_sign_in, "prices": compare_prices,
-<<<<<<< HEAD
-          "models": compare_models, "request bodies": compare_bodies, "questions": compare_questions}
-=======
-          "models": compare_models, "plan limits": compare_limits, "request bodies": compare_bodies}
->>>>>>> pr9
+          "models": compare_models, "plan limits": compare_limits, "request bodies": compare_bodies,
+          "questions": compare_questions}
 
 
 def main():
