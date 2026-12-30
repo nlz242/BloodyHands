@@ -155,6 +155,7 @@ pub fn close_turn(dir: str, folder: str) needs { agent.Machine } {
     if s.never || all.is_empty() || !all[all.len() - 1].end.is_empty() { return }
     let _done: Option<str> = try {
         let a = agent.Agent.open(dir)?
+        defer (move a).close()
         let _ = a.start()?
         record_end(dir, folder, all[all.len() - 1].commit, true, a)
     }

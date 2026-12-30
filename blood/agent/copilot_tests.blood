@@ -1,0 +1,77 @@
+namespace agent
+
+priv fn parsed(raw: str) -> std.json.Value { std.json.Value.parse(raw) ?? .Null }
+
+priv fn failure_of(t: CopilotTurn) -> str {
+    match try t.reply("m") { .Ok(_) => "", .Err(e) => "${e.status} ${e.body}" }
+}
+
+test "messages arrive in pieces and several at once" {
+    let from = std.bytes.Bytes.new()
+    let two = "${framed(text("é"))}${framed(parsed("{\"id\":1}"))}"
+    let one = "${framed(parsed("{\"a\":\"é\"}"))}"
+    from.push_str(one[0..one.len() - 1])
+    assert take_framed(mut from)?.is_none()
+    from.push_str(one[one.len() - 1..one.len()])
+    from.push_str(framed(parsed("{\"id\":1}")))
+    assert field(take_framed(mut from)? ?? .Null, "a") == "é"
+    assert whole(take_framed(mut from)? ?? .Null, "id") == 1
+    assert take_framed(mut from)?.is_none()
+    // Anything but an object is no message.
+    from.push_str(two)
+    assert (try take_framed(mut from)) is .Err(_)
+}
+
+test "the transcript becomes the events of a session" {
+    let items = elements(parsed(
+        """
+        [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "look"},
+            {"type": "input_image", "image_url": "data:image/png;base64,QUJD"}]},
+         {"type": "reasoning", "provider": "anthropic", "text": "secret"},
+         {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]},
+         {"type": "function_call", "call_id": "c1", "name": "bash", "arguments": "{\\"command\\":\\"ls\\"}"},
+         {"type": "function_call", "call_id": "c2", "name": "bash", "arguments": "not json"},
+         {"type": "function_call_output", "call_id": "c1", "output": "a.txt"}]
+        """))
+    let rules = ChatRules { send_reasoning: false, fill_empty: false, mistral: false }
+    let all = copilot_history(chat_messages(items, rules))?
+    let kinds = [field(e, "type") for e in all]
+    let expected = "user.message assistant.message tool.execution_start tool.execution_start tool.execution_complete"
+    assert std.text.join(kinds, " ") == expected
+    let picture = elements(child(child(all[0], "data"), "attachments"))[0].clone()
+    assert field(picture, "mimeType") == "image/png" && field(picture, "data") == "QUJD"
+    let calls = elements(child(child(all[1], "data"), "toolRequests"))
+    assert field(child(calls[0], "arguments"), "command") == "ls" && child(calls[1], "arguments").encode() == "{}"
+    assert !list(all).encode().contains("secret")
+    let far = elements(parsed(
+        """
+        [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}]}]
+        """))
+    assert (try copilot_history(far)) is .Err(_)
+}
+
+test "a prompt that is too long stays that way" {
+    let t = CopilotTurn {}
+    t.take(parsed("{\"type\":\"session.usage_info\",\"data\":{\"tokenLimit\":1000}}"))
+    t.take(parsed("{\"type\":\"session.compaction_start\",\"data\":{\"execution\":\"background\"}}"))
+    assert t.error.is_none()
+    t.take(parsed("{\"type\":\"session.compaction_start\",\"agentId\":\"x\",\"data\":{}}"))
+    assert t.error.is_none()
+    t.take(parsed("{\"type\":\"session.compaction_start\",\"data\":{\"currentTokens\":1200}}"))
+    t.take(parsed("{\"type\":\"session.error\",\"data\":{\"statusCode\":500}}"))
+    assert failure_of(t) == "413 Copilot prompt token limit exceeded (1,200 > 1,000 tokens)."
+}
+
+test "an organization's rules refuse the connection" {
+    check_policy(parsed("{\"failClosed\":false,\"managedKeys\":[]}"))?
+    for raw in ["{}", "null", "{\"failClosed\":true}", "{\"failClosed\":false,\"managedKeys\":[\"a\"]}",
+        "{\"failClosed\":false,\"bypassPermissionsDisabled\":true}"] {
+        assert (try check_policy(parsed(raw))) is .Err(e) && e.status == 403
+    }
+}
+
+test "a service's own words are never shown" {
+    let t = CopilotTurn {}
+    t.take(parsed("{\"type\":\"session.error\",\"data\":{\"statusCode\":429,\"message\":\"token ghp_1\"}}"))
+    assert failure_of(t).starts_with("429 Copilot could not complete") && !failure_of(t).contains("ghp_1")
+}

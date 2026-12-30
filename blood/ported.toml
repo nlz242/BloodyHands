@@ -14,7 +14,7 @@ blood = ["agent/loop.blood", "agent/model.blood", "agent/session.blood", "agent/
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 # The Responses, Chat Completions and Messages APIs. Every transcript is kept as Responses items, and other APIs get a
-# translation. Not ported yet: Copilot, Vertex AI, WebSocket steering and cache keep-alives.
+# translation. Not ported yet: Vertex AI, WebSocket steering and cache keep-alives.
 [[port]]
 upstream = "src/freehand/runtime/providers.py"
 blood = ["agent/responses.blood", "agent/chat.blood", "agent/claude.blood"]
@@ -36,7 +36,7 @@ upstream = "src/freehand/runtime/osutil.py"
 blood = ["agent/shell.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
-# Saved connections and the services known by name. Not ported: Vertex AI, Copilot, Cloudflare's gateway, icons, and the
+# Saved connections and the services known by name. Not ported: Vertex AI, Cloudflare's gateway, icons, and the
 # questions of the command line.
 [[port]]
 upstream = "src/freehand/connections.py"
@@ -56,10 +56,22 @@ blood = ["app/store.blood", "app/context.blood", "app/skills.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 # Saved keys, the ChatGPT sign-in and its renewal, and the list of models of a service. Not ported: Google's sign-in for
-# Vertex AI, and Copilot.
+# Vertex AI.
 [[port]]
 upstream = "src/freehand/runtime/auth.py"
 blood = ["agent/models.blood", "agent/signin.blood", "providers/login.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# GitHub's own program answers for Copilot. Python reaches it through GitHub's SDK and a second Python; here the app
+# speaks the program's protocol itself, and fetches the program from npm when the person first signs in.
+[[port]]
+upstream = "src/freehand/runtime/copilot.py"
+blood = ["agent/copilot.blood", "providers/copilot.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+[[port]]
+upstream = "src/freehand/copilot_bridge.py"
+blood = ["agent/copilot.blood", "providers/copilot.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 [[port]]

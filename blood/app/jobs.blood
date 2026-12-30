@@ -302,6 +302,7 @@ priv fn rewind(home: str, j: Job) -> Answer
     let nth: u64 = 0
     for t in texts.slice(0, j.n) { if t.trim() == text.trim() { nth += 1 } }
     let a = agent.Agent.open(dir)?
+    defer (move a).close()
     let _ = a.start()?
     let .Some(cut) = cut_point(a.items, record, text, nth) else {
         return refused("A context edit took this message out of the transcript, so the conversation cannot go back.")

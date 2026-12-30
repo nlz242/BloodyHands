@@ -1,0 +1,299 @@
+/// GitHub Copilot: getting GitHub's own program, and signing in and out with it. The program does the sign-in and keeps
+/// it. Nothing here ever sees the person's tokens.
+namespace providers
+
+/// A release of the program for one kind of computer, as GitHub publishes it on npm.
+struct Release { pub package: str, pub bytes: u64, pub sha512: str }
+
+/// How long the person has for authorizing the code; GitHub ends it at 15 minutes.
+priv const CODE_MS: u64 = 900000
+priv const DEVICE_PAGE: str = "https://github.com/login/device"
+/// How much is fetched the first time, for the question that comes before it.
+pub const COPILOT_MB: u64 = 160
+
+priv fn release() -> Option<Release> needs { std.sys.Process } {
+    if std.os.target() is .Windows {
+        // Windows on Arm runs this one as well.
+        return .Some(Release {
+            package: "copilot-win32-x64", bytes: 147866161,
+            sha512: "86/Po1e3INAezL994WhHpL50pzKzPQqxLR262UgZZQOUmC5ryQSPJt2Yuugxc027gKw59hY9kmwYiRfTwc0u8g==",
+        })
+    }
+    if !(std.os.target() is .Linux) { return .None }
+    let c = std.sys.command("uname")
+    std.sys.arg(mut c, "-m")
+    let asked = std.sys.Process.run_status(c) catch { std.sys.IoError { .. } => return .None }
+    match asked.stdout.trim() {
+        "x86_64" => .Some(Release {
+            package: "copilot-linux-x64", bytes: 167592306,
+            sha512: "uJP0BWdjpbWv0VqIGA4iPhTMrmXOS7dcNcv+e1aSdfgG4r0iDXXEJPHH2ckHcBQUqtp1yQQRQNqHFAYepkPAkg==",
+        }),
+        "aarch64" => .Some(Release {
+            package: "copilot-linux-arm64", bytes: 162179228,
+            sha512: "1xEgR2/HjYU9Cqhh9o1L0cLFwl25ztHMLi5orXYfnI24hpcc0yP0L2oTbql0CAxjOd9VfiFHLEcwqU35SZadag==",
+        }),
+        _ => .None,
+    }
+}
+
+/// A program that comes with the system. On Windows another one of the same name can come first in PATH, such as Git's
+/// tar, which reads "C:" as the name of a computer.
+priv fn system_program(name: str) -> str needs { std.sys.Env } {
+    if !(std.os.target() is .Windows) { return name.clone() }
+    let root = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
+    "$root\\System32\\$name.exe"
+}
+
+priv fn trouble(body: str) -> agent.CopilotError { agent.CopilotError { status: 400, body: body.clone() } }
+
+priv fn stopped(home: str) -> bool needs { std.sys.Fs } { !(std.sys.Fs.exists("$home/signin.json") ?? true) }
+
+/// A failure of this computer, said to the person like the others.
+priv fn local(path: str, kind: std.sys.IoKind) -> agent.CopilotError { trouble("${kind.message()}: $path") }
+
+priv fn note(home: str, state: str, more: Vec<(str, str)>) needs { std.sys.Fs } fails { agent.CopilotError } {
+    let all: Vec<(str, str)> = [("service", "copilot")]
+    for (k, v) in more { all.push((k.clone(), v.clone())) }
+    note_state(home, state, all) catch { std.sys.IoError { path, kind } => fail local(path, kind) }
+}
+
+/// Runs one of the system's programs in `folder` until it is done or the person cancels. Meanwhile it says how much of
+/// `file` there is, out of `bytes`.
+priv fn run_quietly(home: str, folder: str, c: std.sys.Command, file: str = "", bytes: u64 = 1) -> bool
+    needs { std.sys.Fs, std.sys.Process } fails { agent.CopilotError } {
+    let here = c.clone()
+    std.sys.in_dir(mut here, folder)
+    let child = std.sys.spawn_io(here, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true,
+    }) catch { std.sys.IoError { .. } => fail trouble("This needs the program ${c.program}. Install it and try again.") }
+    errdefer (move child).abort()
+    let shown: u64 = 0
+    let ended: Option<std.sys.Exit> = .None
+    while ended.is_none() {
+        ended = child.wait_within(300000000) catch { std.sys.IoError { path, kind } => {
+            if !(kind is .TimedOut) { fail local(path, kind) }
+            .None
+        } }
+        if stopped(home) { fail trouble("stopped") }
+        if file.is_empty() { continue }
+        let size = match try std.sys.Fs.stat(file) { .Ok(s) => s.len, .Err(_) => 0 }
+        let percent = std.num.min(size * 100 / bytes, 100)
+        if percent != shown {
+            shown = percent
+            note(home, "fetching", [("percent", "$percent")])?
+        }
+    }
+    let _ = try (move child).close_exit()
+    ended is .Some(e) && e is .Code { code } && code == 0
+}
+
+/// Fetches the program, checks that it is the very one FreeHand's SDK is made for, and puts it in place.
+priv fn install(home: str) needs { Online } fails { agent.CopilotError } {
+    let .Some(r) = release() else { fail trouble("GitHub publishes no Copilot program for this kind of computer.") }
+    let folder = agent.join(home, "copilot-runtime")
+    let work = agent.join(folder, "new-${std.time.wall_ns()}")
+    std.sys.Fs.make_dir_all(work) catch { std.sys.IoError { path, kind } => fail local(path, kind) }
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    note(home, "fetching", [("percent", "0")])?
+    let packed = agent.join(work, "copilot.tgz")
+    let fetch = std.sys.command(system_program("curl"))
+    for a in ["--fail", "--silent", "--location", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout",
+        "30", "--speed-limit", "1000", "--speed-time", "60", "--output", "copilot.tgz",
+        "https://registry.npmjs.org/@github/${r.package}/-/${r.package}-${agent.COPILOT_RELEASE}.tgz"] {
+        std.sys.arg(mut fetch, a)
+    }
+    if !run_quietly(home, work, fetch, packed, r.bytes)? {
+        fail trouble("The download of GitHub's Copilot program failed. Check the network and try again.")
+    }
+    let sum = sha512_of(packed) catch { std.sys.IoError { path, kind } => fail local(path, kind) }
+    if sum != r.sha512 {
+        fail trouble("What was downloaded is not GitHub's Copilot program as it was published, so it was thrown away.")
+    }
+    let open = std.sys.command(system_program("tar"))
+    for a in ["-xzf", "copilot.tgz"] { std.sys.arg(mut open, a) }
+    if !run_quietly(home, work, open)? {
+        fail trouble("GitHub's Copilot program could not be unpacked. Is the disk full?")
+    }
+    std.sys.Fs.rename(agent.join(work, "package"), agent.join(folder, agent.COPILOT_RELEASE)) catch {
+        // Another window may have been faster.
+        std.sys.IoError { path, kind } => if agent.copilot_program(home).is_empty() { fail local(path, kind) },
+    }
+}
+
+/// The checksum of a file, in the form npm gives it.
+fn sha512_of(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let sum = std.crypto.Sha512.new()
+    let size = std.sys.Fs.size(fd)?
+    let at: u64 = 0
+    while at < size {
+        let piece = std.bytes.Bytes.new()
+        let n = std.sys.Fs.read_at(fd, at, 1048576, mut piece)?
+        if n == 0 { break }
+        sum.update(piece.view_of())
+        at += n
+    }
+    let digest = sum.finish()
+    std.enc.base64_str(digest[0..64], .Standard)
+}
+
+/// Who signed in with GitHub last, or "". The program itself decides when it is asked something.
+pub fn copilot_account(home: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if agent.copilot_program(home).is_empty() { return "" }
+    let raw = agent.read_optional("$home/copilot-status.json") catch { std.sys.IoError { .. } => .None }
+    let v = std.json.Value.parse(raw ?? "") ?? .Null
+    if agent.child(v, "authenticated").as_bool() ?? false {
+        let login = agent.field(v, "login")
+        return if login.is_empty() { "GitHub" } else { login }
+    }
+    ""
+}
+
+/// Whether the program can sign calls: with a sign-in made here, or with a token in the environment.
+pub fn copilot_ready(home: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if !copilot_account(home).is_empty() { return true }
+    if agent.copilot_program(home).is_empty() { return false }
+    for name in ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"] {
+        if !(std.sys.Env.var(name) ?? "").is_empty() { return true }
+    }
+    false
+}
+
+priv fn remember_login(home: str, now: agent.CopilotLogin) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let o = std.json.object()
+    o.push("authenticated", agent.flag(now.signed_in))
+    o.push("login", agent.text(now.login))
+    agent.write_private("$home/copilot-status.json", o.finish().encode())?
+}
+
+/// The whole sign-in with GitHub, for a process of its own. It comes after the person agreed to the download and to
+/// where the program keeps the sign-in. The window reads `sign_in_state` meanwhile and shows the code.
+pub fn copilot_sign_in(home: str, open_browser: bool) -> u8 needs { Online } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(home)?
+    let why = try {
+        note(home, "starting", [])?
+        if agent.copilot_program(home).is_empty() { install(home)? }
+        let c = agent.Copilot.start(home)?
+        let got = try authorize(home, mut c, open_browser)
+        (move c).end()
+        let now = got?
+        if !now.signed_in { fail trouble("GitHub Copilot sign-in was not completed.") }
+        remember_login(home, now)?
+        note(home, "done", [("email", now.login)])?
+        return 0
+    } catch {
+        agent.CopilotError { body, .. } => body,
+        std.sys.IoError { path, kind } => "${kind.message()}: $path",
+    }
+    // A person who cancelled has taken the state away.
+    if !stopped(home) { note_state(home, "failed", [("service", "copilot"), ("reason", why)])? }
+    1
+}
+
+priv fn authorize(home: str, mut c: agent.Copilot, open_browser: bool) -> agent.CopilotLogin
+    needs { Online } fails { agent.CopilotError } {
+    let wait = agent.Patience { ms: CODE_MS, file: "$home/signin.json", while_there: true }
+    let host = std.json.object()
+    host.push("host", agent.text("https://github.com"))
+    let begun = c.request("account.deviceCodeLogin.begin", host.finish(), wait)?
+    let flow = std.json.object()
+    flow.push("flowId", agent.child(begun, "flowId"))
+    let id = flow.finish()
+    let done = try {
+        let step = agent.child(begun, "step")
+        let answered = false
+        loop {
+            let ask = id.clone()
+            match next_step(step, answered)? {
+                .Done => break,
+                // The person agreed to that before anything started.
+                .Consent => { answered = true; agent.put(mut ask, "allowPlaintext", agent.flag(true)) },
+                .Code { code } => {
+                    note(home, "waiting", [("url", DEVICE_PAGE), ("code", code)])?
+                    if open_browser { open_page(DEVICE_PAGE) }
+                },
+                .Wait => {},
+            }
+            step = c.request("account.deviceCodeLogin.advance", ask, wait) catch {
+                agent.CopilotError { status, body } => {
+                    if body == "expired" { fail trouble("The GitHub code expired before it was authorized. Try again.") }
+                    fail agent.CopilotError { status, body }
+                },
+            }
+        }
+    }
+    if done is .Err(_) {
+        let short = agent.Patience { ms: 3000 }
+        let _ = try c.request("account.deviceCodeLogin.cancel", id, short)
+    }
+    done?
+    c.login()?
+}
+
+/// What to do about a step of the sign-in.
+pub enum LoginStep { Done, Consent, Code { code: str }, Wait }
+
+pub fn next_step(step: std.json.Value, answered: bool) -> LoginStep fails { agent.CopilotError } {
+    let kind = agent.field(step, "kind")
+    let outcome = agent.field(agent.child(step, "result"), "status")
+    if kind == "completed" && outcome == "completed" { return .Done }
+    if outcome == "needs-plaintext-consent" {
+        if !answered { return .Consent }
+        fail trouble("GitHub authorized the sign-in, but its Copilot program could not save it.")
+    }
+    if kind == "device-code" {
+        let page = agent.field(step, "verificationUri")
+        while page.ends_with("/") { page = page[0..page.len() - 1].clone() }
+        if page != DEVICE_PAGE { fail trouble("Copilot returned an unexpected GitHub verification address.") }
+        return .Code { code: agent.field(step, "userCode") }
+    }
+    if kind == "awaiting" { return .Wait }
+    if kind == "error" { fail trouble("GitHub authorization failed or expired. Try again.") }
+    if outcome == "declined" { fail trouble("The GitHub sign-in was declined; nothing was saved.") }
+    fail trouble(if outcome == "needs-account-selection" {
+        "Copilot found several GitHub accounts, and BloodyHands cannot choose between them."
+    } else { "Copilot sign-in stopped at a step that BloodyHands cannot answer." })
+}
+
+/// Signs out of the program's own sign-in, for a process of its own. GitHub keeps the authorization until the person
+/// removes it there.
+pub fn copilot_sign_out(home: str) -> u8 needs { Online } fails { std.sys.IoError } {
+    note_state(home, "leaving", [("service", "copilot")])?
+    let why = try {
+        let c = agent.Copilot.start(home)?
+        let nothing = std.json.object().finish()
+        let left = try {
+            let _ = c.request("account.logoutCurrent", nothing, agent.Patience { ms: 30000 })?
+            c.login()?
+        }
+        (move c).end()
+        let now = left?
+        remember_login(home, now)?
+        let still = "You are signed out here. A token in COPILOT_GITHUB_TOKEN, GH_TOKEN or GITHUB_TOKEN still signs calls."
+        note(home, "done", if now.signed_in { [("reason", still)] } else { [] })?
+        return 0
+    } catch {
+        agent.CopilotError { body, .. } => body,
+        std.sys.IoError { path, kind } => "${kind.message()}: $path",
+    }
+    note_state(home, "failed", [("service", "copilot"), ("reason", why)])?
+    1
+}
+
+/// Whether signing in fetches the program first.
+pub fn copilot_needs_program(home: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    agent.copilot_program(home).is_empty()
+}
+
+/// The models of the subscription.
+priv fn copilot_models(home: str) -> Vec<str>
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { agent.Attempt } {
+    let all = try {
+        let c = agent.Copilot.start(home)?
+        let got = try c.models()
+        (move c).end()
+        got?
+    } catch { agent.CopilotError { status, body } => fail .Status { status, body, retry_after: .None } }
+    [agent.field(m, "id") for m in all]
+}

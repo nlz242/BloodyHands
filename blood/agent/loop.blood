@@ -151,7 +151,7 @@ pub fn Agent.budget_stop(a: Agent) -> str {
 }
 
 pub fn Agent.context_full(a: Agent) -> Outcome {
-    let window = whole(a.cfg, "context_window")
+    let window = a.window()
     let of = if window > 0 { " of ${grouped(window)}" } else { "" }
     let last = grouped(whole(a.meta, "last_context_tokens"))
     outcome("context_full", joined([

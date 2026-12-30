@@ -1,0 +1,666 @@
+/// GitHub Copilot, through GitHub's own program. FreeHand reaches it with Microsoft's Python SDK; this speaks the same
+/// protocol to the same program: JSON-RPC with Content-Length headers, over its input and output.
+///
+/// Every model call gets a session of its own there: it takes over the transcript as it stands, makes one model call and
+/// is deleted. The program never runs a command. The calls that the model asks for come back here.
+namespace agent
+
+pub const COPILOT: str = "copilot"
+pub const COPILOT_BASE: str = "https://api.githubcopilot.com"
+/// The release that FreeHand's SDK is pinned to. Parts of its protocol are experimental, so another one may not fit.
+pub const COPILOT_RELEASE: str = "1.0.119"
+priv const COPILOT_PROTOCOL: u64 = 4
+/// How long the program may take for what does not involve the model.
+priv const COPILOT_STEP_MS: u64 = 60000
+
+pub struct CopilotError { pub status: u64, pub body: str }
+
+priv fn trouble(body: str, status: u64 = 400) -> CopilotError { CopilotError { status, body: body.clone() } }
+
+/// What ends a wait: silence for `ms`, or a file that appears, or with `while_there` one that goes away.
+pub struct Patience { pub ms: u64, pub file: str = "", pub while_there: bool = false }
+
+priv fn Patience.is_over(p: Patience) -> bool needs { std.sys.Fs } {
+    !p.file.is_empty() && (std.sys.Fs.exists(p.file) ?? p.while_there) != p.while_there
+}
+
+/// The program, started.
+pub struct Copilot {
+    priv child: std.sys.IoChild,
+    priv incoming: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv asked: u64 = 0,
+    /// The models that take a reasoning effort, once asked.
+    priv thinkers: Option<Vec<str>> = .None,
+}
+
+/// Where the program keeps its state, the GitHub sign-in included.
+pub fn copilot_state(home: str) -> str { join(home, "copilot-sdk") }
+
+/// The program: the one BLOODYHANDS_COPILOT names, or the one that signing in installed. "" when there is none.
+pub fn copilot_program(home: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let named = std.sys.Env.var("BLOODYHANDS_COPILOT") ?? ""
+    if !named.is_empty() { return named }
+    if home.is_empty() { return "" }
+    let name = if std.os.target() is .Windows { "copilot.exe" } else { "copilot" }
+    let own = join(home, "copilot-runtime/$COPILOT_RELEASE/$name")
+    if std.sys.Fs.exists(own) ?? false { own } else { "" }
+}
+
+/// Its environment. A Copilot connection must not become another service or go through another address because of what
+/// is set for other programs. Its keychain is off, so that a sign-in made here is not shared with them.
+priv fn copilot_env(home: str) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for (k, v) in std.sys.Env.vars() {
+        let name = std.text.upper(k)
+        let ours = name == "COPILOT_HOME" || name == "COPILOT_DISABLE_KEYTAR"
+        let detour = name == "GITHUB_COPILOT_API_TOKEN" || name == "COPILOT_API_URL"
+        if !name.starts_with("COPILOT_PROVIDER") && !ours && !detour { out.push("$k=$v") }
+    }
+    out.push("COPILOT_HOME=${copilot_state(home)}")
+    out.push("COPILOT_DISABLE_KEYTAR=1")
+    out
+}
+
+pub fn Copilot.start(home: str) -> Copilot
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { CopilotError } {
+    let program = copilot_program(home)
+    if program.is_empty() { fail trouble("GitHub Copilot is not set up here. Sign in with GitHub in Settings.", 401) }
+    let c = std.sys.command(program)
+    for a in ["--headless", "--no-auto-update", "--stdio"] { std.sys.arg(mut c, a) }
+    c.env = .Some(copilot_env(home))
+    // What it says there may hold details of the account, so nothing reads it.
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
+    }) catch {
+        std.sys.IoError { kind, .. } => fail trouble("Could not start GitHub's Copilot program (${kind.message()})."),
+    }
+    let started = Copilot { child: move child }
+    errdefer (move started).end()
+    let hello = std.json.Value.parse("{\"supportedTaskKinds\":[\"agent\",\"client\",\"shell\"]}") ?? .Null
+    let said = started.request("connect", hello, Patience { ms: COPILOT_STEP_MS })?
+    if whole(said, "protocolVersion") != COPILOT_PROTOCOL {
+        fail trouble("This version of GitHub's Copilot program is not one that BloodyHands can work with.")
+    }
+    started
+}
+
+/// Ends it. It stops by itself once nobody can ask it anything.
+pub fn Copilot.end(move c: Copilot) needs { std.sys.Process } {
+    c.child.close_stdin()
+    let gone = c.child.wait_within(2000000000) catch { std.sys.IoError { .. } => .None }
+    let Copilot { child, .. } = move c
+    if gone.is_none() { (move child).abort() } else { let _ = try (move child).close_exit() }
+}
+
+/// A message with its header.
+pub fn framed(message: std.json.Value) -> str {
+    let raw = message.encode()
+    "Content-Length: ${raw.len()}\r\n\r\n$raw"
+}
+
+/// Takes the first whole message out of `from`.
+pub fn take_framed(mut from: std.bytes.Bytes) -> Option<std.json.Value> fails { CopilotError } {
+    let all = from.view_of()
+    let at: u64 = 0
+    while at + 4 <= all.len() && !(all[at] == 13 && all[at + 1] == 10 && all[at + 2] == 13 && all[at + 3] == 10) { at += 1 }
+    if at + 4 > all.len() {
+        if all.len() > 4096 { fail trouble("GitHub's Copilot program sent an invalid response.") }
+        return .None
+    }
+    let size: Option<u64> = .None
+    for line in std.text.from_utf8_lossy(all[0..at]).split("\r\n") {
+        let low = std.text.lower(line)
+        if low.starts_with("content-length:") { size = try std.num.parse_u64(low[15..low.len()].trim()) }
+    }
+    let .Some(n) = size else { fail trouble("GitHub's Copilot program sent an invalid response.") }
+    if all.len() - at - 4 < n { return .None }
+    let message = std.json.Value.parse(std.text.from_utf8_lossy(all[at + 4..at + 4 + n])) ?? .Null
+    from.consume(at + 4 + n)
+    if !message.is_object() { fail trouble("GitHub's Copilot program sent an invalid response.") }
+    .Some(message)
+}
+
+priv fn Copilot.tell(mut c: Copilot, message: std.json.Value) fails { CopilotError } {
+    c.child.write_all(std.bytes.of_str(framed(message))) catch {
+        std.sys.IoError { .. } => fail trouble("Could not send the request to GitHub's Copilot program."),
+    }
+}
+
+priv fn Copilot.next(mut c: Copilot, wait: Patience) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Fs } fails { CopilotError } {
+    let silent = std.time.Timer.start()
+    loop {
+        if take_framed(mut c.incoming)? is .Some(m) { return m.clone() }
+        if wait.is_over() { fail trouble("stopped", 0) }
+        if silent.elapsed_ms() > wait.ms { fail trouble("Copilot timed out; retry or check your connection.", 408) }
+        let more = c.child.read_stdout_within(mut c.incoming, 100000000) catch {
+            std.sys.IoError { kind, .. } => {
+                if kind is .TimedOut | .WouldBlock { continue }
+                0
+            },
+        }
+        if more == 0 { fail trouble("GitHub's Copilot program stopped before it answered.") }
+    }
+}
+
+/// Takes one message in: an event for `turn`, or a request, which nothing here can serve.
+priv fn Copilot.hear(mut c: Copilot, m: std.json.Value, mut turn: CopilotTurn) fails { CopilotError } {
+    if field(m, "method") == "session.event" {
+        turn.take(child(child(m, "params"), "event"))
+    } else if has(m, "method") && has(m, "id") {
+        let why = std.json.object()
+        why.push("code", std.json.Value.from_i64(-32601))
+        why.push("message", text("Not supported"))
+        let o = std.json.object()
+        o.push("jsonrpc", text("2.0"))
+        o.push("id", child(m, "id"))
+        o.push("error", why.finish())
+        c.tell(o.finish())?
+    }
+}
+
+/// Asks for something and waits for the answer. What `turn` hears meanwhile can end the wait.
+priv fn Copilot.ask(mut c: Copilot, method: str, params: std.json.Value, mut turn: CopilotTurn, wait: Patience)
+    -> std.json.Value needs { std.sys.Clock, std.sys.Fs } fails { CopilotError } {
+    turn.check()?
+    c.asked += 1
+    let o = std.json.object()
+    o.push("jsonrpc", text("2.0"))
+    o.push("id", count(c.asked))
+    o.push("method", text(method))
+    o.push("params", params)
+    c.tell(o.finish())?
+    loop {
+        let m = c.next(wait)?
+        if has(m, "method") {
+            c.hear(m, mut turn)?
+            turn.check()?
+            continue
+        }
+        if child(m, "id").as_u64() != .Some(c.asked) { continue }
+        let error = child(m, "error")
+        if truthy(error) {
+            // Its text can hold headers, addresses or tokens, so it only tells which failure this is.
+            let expired = std.text.lower(field(error, "message")).contains("expired")
+            fail trouble(if expired { "expired" } else { joined([
+                "GitHub Copilot could not complete this operation. Check the sign-in, the model access and the ",
+                "network.",
+            ]) })
+        }
+        return child(m, "result")
+    }
+}
+
+/// Asks for something that has nothing to do with a session.
+pub fn Copilot.request(mut c: Copilot, method: str, params: std.json.Value, wait: Patience) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Fs } fails { CopilotError } {
+    c.ask(method, params, mut CopilotTurn {}, wait)?
+}
+
+/// A call into one session.
+priv fn Copilot.in_session(mut c: Copilot, id: str, method: str, more: std.json.Value, mut turn: CopilotTurn,
+    wait: Patience) -> std.json.Value needs { std.sys.Clock, std.sys.Fs } fails { CopilotError } {
+    let params = more.clone()
+    put(mut params, "sessionId", text(id))
+    c.ask("session.$method", params, mut turn, wait)?
+}
+
+priv fn nothing() -> std.json.Value { std.json.object().finish() }
+
+/// Who is signed in there.
+pub struct CopilotLogin { pub signed_in: bool, pub login: str }
+
+pub fn Copilot.login(mut c: Copilot) -> CopilotLogin needs { std.sys.Clock, std.sys.Fs } fails { CopilotError } {
+    let said = c.request("auth.getStatus", nothing(), Patience { ms: COPILOT_STEP_MS })?
+    CopilotLogin { signed_in: child(said, "isAuthenticated").as_bool() ?? false, login: field(said, "login") }
+}
+
+priv fn Copilot.signed_in(mut c: Copilot) needs { std.sys.Clock, std.sys.Fs } fails { CopilotError } {
+    if !c.login()?.signed_in { fail trouble("Not signed in with GitHub Copilot. Sign in with GitHub in Settings.", 401) }
+}
+
+/// The models of the subscription, as the program describes them.
+pub fn Copilot.models(mut c: Copilot) -> Vec<std.json.Value>
+    needs { std.sys.Clock, std.sys.Fs } fails { CopilotError } {
+    c.signed_in()?
+    elements(child(c.request("models.list", nothing(), Patience { ms: COPILOT_STEP_MS })?, "models"))
+}
+
+/// Whether a model takes a reasoning effort. Auto has its own.
+priv fn Copilot.takes_effort(mut c: Copilot, model: str) -> bool
+    needs { std.sys.Clock, std.sys.Fs } fails { CopilotError } {
+    if c.thinkers.is_none() {
+        let all = child(c.request("models.list", nothing(), Patience { ms: COPILOT_STEP_MS })?, "models")
+        c.thinkers = .Some([field(m, "id") for m in elements(all)
+            if truthy(child(child(child(m, "capabilities"), "supports"), "reasoningEffort"))])
+    }
+    (c.thinkers ?? []).contains(model)
+}
+
+// ---- what a session is given
+
+/// The transcript as the events of a session, from the messages of the Chat Completions form.
+pub fn copilot_history(messages: Vec<std.json.Value>) -> Vec<std.json.Value> fails { CopilotError } {
+    let out: Vec<std.json.Value> = []
+    for i in 0..messages.len() {
+        let m = messages[i].clone()
+        let role = field(m, "role")
+        let said = plain(child(m, "content"))
+        if role == "user" {
+            let o = std.json.object()
+            o.push("content", text(said))
+            o.push("attachments", list(attached(child(m, "content"))?))
+            out.push(event_of("user.message", o.finish()))
+        } else if role == "assistant" {
+            let calls: Vec<std.json.Value> = []
+            let runs: Vec<std.json.Value> = []
+            for call in elements(child(m, "tool_calls")) {
+                let called = child(call, "function")
+                // Arguments that were not JSON were refused with an explanation, which follows as the result.
+                let args = std.json.Value.parse(field(called, "arguments")) ?? nothing()
+                let o = std.json.object()
+                o.push("toolCallId", child(call, "id"))
+                o.push("name", child(called, "name"))
+                o.push("arguments", args)
+                calls.push(o.finish())
+                let r = std.json.object()
+                r.push("toolCallId", child(call, "id"))
+                r.push("toolName", child(called, "name"))
+                r.push("arguments", args)
+                runs.push(event_of("tool.execution_start", r.finish()))
+            }
+            let o = std.json.object()
+            o.push("messageId", text("freehand-$i"))
+            o.push("content", text(said))
+            o.push("toolRequests", list(calls))
+            out.push(event_of("assistant.message", o.finish()))
+            for r in runs { out.push(r.clone()) }
+        } else {
+            let result = std.json.object()
+            result.push("content", text(said))
+            let o = std.json.object()
+            o.push("toolCallId", child(m, "tool_call_id"))
+            o.push("success", flag(true))
+            o.push("result", result.finish())
+            out.push(event_of("tool.execution_complete", o.finish()))
+        }
+    }
+    out
+}
+
+priv fn event_of(kind: str, data: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    o.push("type", text(kind))
+    o.push("data", data)
+    o.finish()
+}
+
+priv fn attached(content: std.json.Value) -> Vec<std.json.Value> fails { CopilotError } {
+    let out: Vec<std.json.Value> = []
+    for part in elements(content) {
+        let url = image_url(part)
+        if url.is_empty() { continue }
+        let halves = url.split(";base64,")
+        if !url.starts_with("data:") || halves.len() != 2 {
+            fail trouble("Copilot image inputs must be inline data URLs, not remote URLs or paths.")
+        }
+        let o = std.json.object()
+        o.push("type", text("blob"))
+        o.push("mimeType", text(halves[0][5..halves[0].len()].clone()))
+        o.push("data", text(halves[1]))
+        o.push("displayName", text("image"))
+        out.push(o.finish())
+    }
+    out
+}
+
+/// The settings of a session. Everything that the program could add by itself is off: its tools, instructions,
+/// memory, skills, hooks and further steps. The prompt and the tools are ours alone.
+priv fn session_params(id: str, model: str, effort: str, prompt: str, tools: std.json.Value) -> std.json.Value {
+    let out = std.json.Value.parse("""
+    {"experiments": {"enableExperimentalMode": false}, "permissions": {"request": false},
+     "interaction": {"requestElicitation": false, "requestExitPlanMode": false, "requestAutoModeSwitch": false},
+     "github": {"fetchManagedSettings": true, "telemetryEnabled": false},
+     "events": {"streaming": true, "includeSubAgentStreamingEvents": true},
+     "execution": {"autopilot": {"continuationEnabled": false, "maxContinues": 0}, "maxToolTurns": 1},
+     "mcp": {"oauthTokenStorage": "in-memory", "envValueMode": "direct"},
+     "state": {"embeddingCacheStorage": "in-memory", "skipEmbeddingRetrieval": true, "enableCrossSessionStore": false,
+               "infiniteSessions": {"enabled": false}, "memory": {"enabled": false}},
+     "agents": {"localDiscoveryOnly": true}, "enableConfigDiscovery": false, "instructions": {"onDemandDiscovery": false},
+     "hooks": {"enableRepositoryHooks": false, "enableHostHooks": false}, "git": {"enableHostGitOperations": false},
+     "skills": {"enabled": false}}
+    """) ?? .Null
+    put(mut out, "sessionId", text(id))
+    put(mut out, "model", text(model))
+    if !effort.is_empty() {
+        let o = std.json.object()
+        o.push("reasoningEffort", text(effort))
+        put(mut out, "inference", o.finish())
+    }
+    let system = std.json.object()
+    system.push("mode", text("replace"))
+    system.push("content", text(prompt))
+    put(mut out, "systemMessage", system.finish())
+    let all: Vec<std.json.Value> = []
+    let names: Vec<std.json.Value> = []
+    for t in elements(tools) {
+        let o = std.json.object()
+        for k in ["name", "description", "parameters"] { o.push(k, child(t, k)) }
+        o.push("defer", text("never"))
+        o.push("hasHandler", flag(false))
+        o.push("overridesBuiltInTool", flag(true))
+        all.push(o.finish())
+        names.push(text("custom:${field(t, "name")}"))
+    }
+    let given = std.json.object()
+    given.push("definitions", list(all))
+    given.push("availableTools", list(names))
+    put(mut out, "tools", given.finish())
+    out
+}
+
+priv fn session_options() -> std.json.Value {
+    std.json.Value.parse("""
+    {"agents": {"localDiscoveryOnly": true}, "git": {"coauthorEnabled": false},
+     "instructions": {"skipCustomInstructions": true}, "plugins": {"installed": []},
+     "skills": {"includedBuiltinSkills": []}, "tools": {"manageScheduleEnabled": false}}
+    """) ?? .Null
+}
+
+/// An organization's rules for Copilot, such as asking before each command, cannot be kept by an app that runs the
+/// commands itself. So a connection that has any is refused.
+pub fn check_policy(v: std.json.Value) fails { CopilotError } {
+    let open = child(v, "failClosed").as_bool() == .Some(false)
+    let strict = false
+    for k in ["managedKeys", "bypassPermissionsDisabled", "policyHelperFailure", "sandboxEnabledByUndeterminedPolicy"] {
+        if truthy(child(v, k)) { strict = true }
+    }
+    if open && !strict { return }
+    fail trouble(joined([
+        "This Copilot connection has managed settings or unresolved policy. BloodyHands' external tool loop cannot ",
+        "enforce those controls; use an approved Copilot client instead.",
+    ]), 403)
+}
+
+// ---- what comes back
+
+/// What one session has said so far.
+pub struct CopilotTurn {
+    pub error: Option<CopilotError> = .None,
+    priv messages: Vec<std.json.Value> = [],
+    priv usage: std.json.Value = .Null,
+    /// The most tokens that a prompt may have, and how many this one has.
+    pub window: u64 = 0,
+    pub context: u64 = 0,
+    priv finish: str = "",
+    priv refused: bool = false,
+    /// It does not fit, and nothing that comes later changes that.
+    priv full: bool = false,
+    priv active: bool = false,
+    priv complete: bool = false,
+    pub done: bool = false,
+    priv thoughts: str = "",
+    /// Text that has not been shown yet.
+    pub fresh: str = "",
+}
+
+priv fn CopilotTurn.check(t: CopilotTurn) fails { CopilotError } {
+    if t.error is .Some(e) { fail trouble(e.body, e.status) }
+}
+
+pub fn too_long(tokens: u64, limit: u64) -> CopilotError {
+    let detail = if limit > 0 && tokens > limit { " (${grouped(tokens)} > ${grouped(limit)} tokens)" } else if limit > 0 {
+        " (limit ${grouped(limit)} tokens)"
+    } else { "" }
+    trouble("Copilot prompt token limit exceeded$detail.", 413)
+}
+
+pub fn CopilotTurn.take(mut t: CopilotTurn, event: std.json.Value) {
+    let data = child(event, "data")
+    // What the program's own helpers do is not the reply.
+    if t.full || truthy(child(event, "agentId")) || truthy(child(data, "agentId")) { return }
+    let kind = field(event, "type")
+    if kind == "session.usage_info" {
+        let limit = whole(data, "tokenLimit")
+        if limit > 0 && (t.window == 0 || limit < t.window) { t.window = limit }
+    }
+    if kind == "session.compaction_start" {
+        if field(data, "execution") == "background" { return }
+        // It would summarize a session that is thrown away, so this counts as a prompt that is too long.
+        if t.error.is_none() {
+            let limit = whole(data, "tokenLimit")
+            t.error = .Some(too_long(whole(data, "currentTokens"), if limit > 0 { limit } else { t.window }))
+            t.full = true
+        }
+        return
+    }
+    if kind == "assistant.turn_start" { t.active = true }
+    if kind == "session.managed_settings_resolved" {
+        check_policy(data) catch { CopilotError { status, body } => t.error = .Some(CopilotError { status, body }) }
+    }
+    if t.error.is_some() || (!t.active && kind != "session.error") { return }
+    match kind {
+        "assistant.message_delta" => t.fresh.push(field(data, "deltaContent")),
+        "assistant.reasoning_delta" => t.thoughts.push(field(data, "deltaContent")),
+        "assistant.message" => t.messages.push(data),
+        "assistant.usage" => {
+            t.usage = usage_of(whole(data, "inputTokens"), whole(data, "cacheReadTokens"), whole(data, "cacheWriteTokens"),
+                whole(data, "outputTokens"), 0)
+            t.finish = field(data, "finishReason")
+            t.refused = truthy(child(data, "contentFilterTriggered")) || t.finish == "content_filter"
+        },
+        "session.error" => {
+            // The limit of one step ends every session. That is how the calls get here, not a failure.
+            if field(data, "errorType") == "max_tool_turns" && t.complete { return }
+            let status = whole(data, "statusCode")
+            // The service's own text can hold headers, addresses or tokens.
+            t.error = .Some(trouble(joined([
+                "Copilot could not complete the request. Check the selected model, subscription, organization ",
+                "policies and network.",
+            ]), if status > 0 { status } else { 400 }))
+        },
+        "session.idle" => t.done = true,
+        _ => {},
+    }
+    if t.messages.is_empty() || t.usage.is_null() { return }
+    let last = t.messages[t.messages.len() - 1].clone()
+    let parts = whole(last, "chunkCount")
+    if whole(last, "chunkIndex") + 1 >= (if parts > 0 { parts } else { 1 }) {
+        t.complete = true
+        t.done = true
+    }
+}
+
+/// The reply in the form of the Responses API.
+pub fn CopilotTurn.reply(t: CopilotTurn, model: str) -> std.json.Value fails { CopilotError } {
+    t.check()?
+    let o = std.json.object()
+    o.push("model", text(model))
+    o.push("usage", if t.usage.is_null() { nothing() } else { t.usage })
+    if t.window > 0 { o.push("_provider_context_window", count(t.window)) }
+    if t.context > 0 { o.push("_provider_context_tokens", count(t.context)) }
+    if !t.thoughts.is_empty() { o.push("_thoughts", text(t.thoughts)) }
+    if t.refused {
+        o.push("status", text("completed"))
+        o.push("output", list([]))
+        o.push("refusal", thinking("content_filter"))
+        return o.finish()
+    }
+    if t.messages.is_empty() { fail trouble("Copilot ended the request without an assistant response.") }
+    let said = ""
+    let calls: Vec<std.json.Value> = []
+    let seen: Vec<str> = []
+    for m in t.messages {
+        said.push(field(m, "content"))
+        for call in elements(child(m, "toolRequests")) {
+            let id = field(call, "toolCallId")
+            if seen.contains(id) { continue }
+            seen.push(id.clone())
+            let given = child(call, "arguments")
+            let c = std.json.object()
+            c.push("type", text("function_call"))
+            c.push("call_id", text(id))
+            c.push("name", child(call, "name"))
+            c.push("arguments", text(python_json(if truthy(given) { given } else { nothing() }, true)))
+            calls.push(c.finish())
+        }
+    }
+    let output: Vec<std.json.Value> = []
+    if !said.is_empty() {
+        let part = std.json.object()
+        part.push("type", text("output_text"))
+        part.push("text", text(said))
+        let m = std.json.object()
+        m.push("type", text("message"))
+        m.push("role", text("assistant"))
+        m.push("content", list([part.finish()]))
+        output.push(m.finish())
+    }
+    for c in calls { output.push(c.clone()) }
+    let cut = t.finish == "length" || t.finish == "max_tokens"
+    o.push("status", text(if cut { "incomplete" } else { "completed" }))
+    o.push("output", list(output))
+    if cut {
+        let why = std.json.object()
+        why.push("reason", text("max_output_tokens"))
+        o.push("incomplete_details", why.finish())
+    }
+    o.finish()
+}
+
+// ---- a model call
+
+/// One model call through the program, which stays started for the next one of this turn.
+pub fn Agent.ask_copilot(mut a: Agent) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Attempt } {
+    let mode = field(a.cfg, "auth")
+    let base = api_base(a.cfg)
+    if truthy(child(a.cfg, "gateway")) || (!base.is_empty() && base != COPILOT_BASE) || (!mode.is_empty() && mode != "auto")
+        || truthy(child(a.cfg, "request_extra")) || truthy(child(a.cfg, "max_output_tokens")) {
+        fail .Status { status: 400, retry_after: .None, body: joined([
+            "Copilot uses the official SDK sign-in; custom endpoints, authentication modes, request_extra and ",
+            "max_output_tokens are not supported.",
+        ]) }
+    }
+    let kept = std.mem.replace(mut a.copilot, .None)
+    let answered = try {
+        let c = match move kept { .Some(c) => c, .None => Copilot.start(a.keys_home)? }
+        let got = try a.copilot_call(mut c)
+        match move got {
+            .Ok(reply) => {
+                let none = std.mem.replace(mut a.copilot, .Some(move c))
+                if move none is .Some(other) { (move other).end() }
+                reply
+            },
+            // The next attempt starts anew.
+            .Err(e) => { (move c).end(); fail e },
+        }
+    }
+    match move answered {
+        .Ok(reply) => reply,
+        .Err(e) => {
+            if a.stopping() { fail .Cut { detail: "stopped" } }
+            fail .Status { status: e.status, body: e.body, retry_after: .None }
+        },
+    }
+}
+
+priv fn Agent.copilot_call(mut a: Agent, mut c: Copilot) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random } fails { CopilotError } {
+    let model = field(a.cfg, "model")
+    let effort = field(a.cfg, "reasoning_effort")
+    let rules = ChatRules { send_reasoning: false, fill_empty: false, mistral: false }
+    let events = copilot_history(chat_messages(a.outgoing(), rules))?
+    c.signed_in()?
+    if !effort.is_empty() && !c.takes_effort(model)? { effort = "" }
+    let id = dashed(new_id() catch { std.sys.IoError { .. } => fail trouble("This computer gave no random number.") })
+    let stop = if a.watched { "${a.home}/.state/stop" } else { "" }
+    let step = Patience { ms: COPILOT_STEP_MS, file: stop }
+    let turn = CopilotTurn {}
+    let params = session_params(id, model, effort, a.prompt, a.tools())
+    let _ = c.ask("session.create", params, mut turn, step)?
+    let got = try a.copilot_step(mut c, id, events, mut turn)
+    // The program must not go on with the calls by itself, nor keep the conversation.
+    for method in ["abort", "delete"] {
+        let _ = try c.in_session(id, method, nothing(), mut CopilotTurn {}, Patience { ms: 5000 })
+    }
+    got?
+}
+
+priv fn Agent.copilot_step(mut a: Agent, mut c: Copilot, id: str, events: Vec<std.json.Value>, mut turn: CopilotTurn)
+    -> std.json.Value needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { CopilotError } {
+    let stop = if a.watched { "${a.home}/.state/stop" } else { "" }
+    let step = Patience { ms: COPILOT_STEP_MS, file: stop.clone() }
+    let _ = c.in_session(id, "options.update", session_options(), mut turn, step)?
+    check_policy(c.in_session(id, "managedSettings.get", nothing(), mut turn, step)?)?
+    let given = std.json.object()
+    given.push("events", list(events.clone()))
+    let _ = c.in_session(id, "history.importConversation", given.finish(), mut turn, step)?
+    // Only a count of what was imported says how full the context is. Not every version can give it.
+    let quick = Patience { ms: 1000, file: stop.clone() }
+    let counted = c.in_session(id, "metadata.getContextAttribution", nothing(), mut turn, quick) catch {
+        CopilotError { .. } => .Null,
+    }
+    counted = child(counted, "contextAttribution")
+    if whole(counted, "promptTokenLimit") > 0 {
+        turn.window = whole(counted, "promptTokenLimit")
+        turn.context = whole(counted, "totalTokens")
+    }
+    turn.check()?
+    if turn.window > 0 && turn.context > turn.window { fail too_long(turn.context, turn.window) }
+    if a.watched { show_live(a, "", true) }
+    let one = std.json.Value.parse("{\"messages\":[],\"maxToolTurns\":1}") ?? .Null
+    let _ = c.in_session(id, "sendMessages", one, mut turn, step)?
+    let wait = Patience { ms: idle_limit(a.cfg), file: stop }
+    loop {
+        if !turn.fresh.is_empty() {
+            if a.watched { show_live(a, turn.fresh, false) }
+            turn.fresh = ""
+        }
+        turn.check()?
+        if turn.done { break }
+        let m = c.next(wait)?
+        c.hear(m, mut turn)?
+    }
+    check_policy(c.in_session(id, "managedSettings.get", nothing(), mut turn, step)?)?
+    turn.reply(field(a.cfg, "model"))?
+}
+
+// ---- how full the context is
+
+/// The model's window, or "0" when nobody said. A subscription can allow less than the model takes, and the program
+/// says how much with each reply.
+pub fn Agent.window(a: Agent) -> u64 {
+    let set = whole(a.cfg, "context_window")
+    if !(api_of(a.cfg) is .Copilot) { return set }
+    let sample = child(a.meta, "copilot_window")
+    let limit = whole(sample, "limit")
+    if limit == 0 || field(sample, "model") != field(a.cfg, "model") { return set }
+    if set > 0 && set < limit { set } else { limit }
+}
+
+/// About how many tokens the last reply and its results add to the next request, when only an estimate can tell.
+pub fn Agent.context_growth(a: Agent) -> u64 {
+    if !(api_of(a.cfg) is .Copilot) || a.reply_at >= a.items.len() { return 0 }
+    let since = a.items.slice(a.reply_at, a.items.len())
+    if open_calls(since).is_empty() && !has_result(since) { return 0 }
+    let rules = ChatRules { send_reasoning: false, fill_empty: false, mistral: false }
+    let n: u64 = 0
+    // Our own notes come after the estimate.
+    for m in chat_messages(since, rules) { if field(m, "role") != "user" { n += letters(m) } }
+    (n + 3) / 4
+}
+
+priv fn has_result(items: Vec<std.json.Value>) -> bool {
+    for it in items { if field(it, "type") == "function_call_output" { return true } }
+    false
+}
+
+/// The length of every text in it, apart from ids.
+priv fn letters(v: std.json.Value) -> u64 {
+    if v.as_str() is .Some(s) { return char_count(s) }
+    let n: u64 = 0
+    for x in elements(v) { n += letters(x) }
+    if v.is_object() { for k in keys_of(v) { if k != "id" { n += letters(child(v, k)) } } }
+    n
+}

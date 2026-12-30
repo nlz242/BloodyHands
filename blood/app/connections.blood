@@ -5,9 +5,9 @@ namespace bloodyhands
 /// What a connection's service answered when it was asked for its models.
 pub struct Listed { pub id: str, pub models: Vec<str>, pub problem: str = "" }
 
-/// Where the ChatGPT sign-in is.
+/// Where a sign-in is, with ChatGPT or with GitHub. Fetching: GitHub's own program is on its way.
 @derive(Copy, Eq)
-pub enum Signing { No, Starting, Waiting, Leaving }
+pub enum Signing { No, Starting, Fetching, Waiting, Leaving }
 
 pub struct Links {
     /// The connection of new conversations.
@@ -36,8 +36,16 @@ pub struct Links {
     pub pending: str = "",
     /// Who is signed in with ChatGPT, or "".
     pub account: str = "",
+    /// Who is signed in with GitHub, or "", and whether its program must be fetched first.
+    pub github: str = "",
+    pub no_program: bool = false,
     pub signing: Signing = .No,
     pub sign_url: str = "",
+    /// What to enter at GitHub, and how much of its program has arrived.
+    pub sign_code: str = "",
+    pub percent: str = "",
+    /// The sign-in at hand is GitHub's.
+    pub with_github: bool = false,
     pub since: u64 = 0,
     /// The model menu: the connection it shows, whether it shows the list of them, and the search.
     pub browsing: str = "",
@@ -71,6 +79,8 @@ pub enum LinkMsg {
     Check(str)
     Offered(str)
     SignIn { fresh: bool }
+    /// Signs in with GitHub, or out.
+    GitHub { leave: bool }
     SignOut
     Cancel
     Page
@@ -94,6 +104,8 @@ pub enum LinkTask {
     Remove(str)
     Ask(str)
     SignIn { fresh: bool }
+    /// Signs in with GitHub, or out.
+    GitHub { leave: bool }
     SignOut
     Cancel
     Page(str)
@@ -131,8 +143,9 @@ pub fn Links.is_star(l: Links, id: str, model: str) -> bool {
 
 /// The service that a connection belongs to, or None for an address of the person's own.
 pub fn service_for(c: providers.Connection) -> Option<providers.Service> {
-    if agent.field(c.config, "auth") == "chatgpt" {
-        for x in providers.services() { if x.id == "chatgpt" { return .Some(x.clone()) } }
+    let own = if c.provider() == agent.COPILOT { "copilot" } else { agent.field(c.config, "auth") }
+    if own == "copilot" || own == "chatgpt" {
+        for x in providers.services() { if x.id == own { return .Some(x.clone()) } }
     }
     providers.service_of(c.provider(), c.address())
 }
@@ -142,8 +155,13 @@ pub fn is_ready(c: providers.Connection) -> bool {
     !c.signed_by.is_empty() || (service_for(c).is_none() && c.provider() != agent.ANTHROPIC)
 }
 
+/// Whether a connection is used by signing in, and not with a key.
+priv fn signs_in(c: providers.Connection) -> bool {
+    agent.field(c.config, "auth") == "chatgpt" || c.provider() == agent.COPILOT
+}
+
 pub fn missing(c: providers.Connection) -> str {
-    if agent.field(c.config, "auth") == "chatgpt" { "Needs you to sign in" } else { "Needs an API key" }
+    if signs_in(c) { "Needs you to sign in" } else { "Needs an API key" }
 }
 
 /// The connection of the conversation in view, or of new ones.
@@ -370,10 +388,18 @@ pub fn State.on_link(mut s: State, move m: LinkMsg, mut cmds: ui.Cmds<Msg>) {
         .SignIn { fresh } => {
             s.notice = ""
             s.links.signing = .Starting
+            s.links.with_github = false
             s.todo.push(.Link(.SignIn { fresh }))
+        },
+        .GitHub { leave } => {
+            s.notice = ""
+            s.links.signing = if leave { .Leaving } else { .Starting }
+            s.links.with_github = true
+            s.todo.push(.Link(.GitHub { leave }))
         },
         .SignOut => {
             s.links.signing = .Leaving
+            s.links.with_github = false
             s.todo.push(.Link(.SignOut))
         },
         .Cancel => {
@@ -467,6 +493,8 @@ pub fn State.offer(mut s: State, id: str, models: Vec<str>, problem: str) -> boo
 /// Reads the connections again. When settings.json is damaged there are none, and nothing may replace it.
 pub fn read_links(mut s: State) needs { Files } fails { std.sys.IoError, providers.Refused } {
     s.links.account = providers.signed_in_as(s.home)
+    s.links.github = providers.copilot_account(s.home)
+    s.links.no_program = providers.copilot_needs_program(s.home)
     let kept = agent.child(json_at("${s.home}/settings.json"), "favorite_models")
     s.links.stars = []
     for id in agent.keys_of(kept) {
@@ -562,6 +590,13 @@ priv fn change_links(mut s: State, t: LinkTask, now: u64) -> str
             start_self([if fresh { "--sign-in-again" } else { "--sign-in" }])?
             ""
         },
+        .GitHub { leave } => {
+            providers.cancel_sign_in(s.home)?
+            s.links.sign_url = ""
+            s.links.since = now
+            start_self([if leave { "--sign-out-github" } else { "--sign-in-github" }])?
+            ""
+        },
         .SignOut => {
             s.links.since = now
             start_self(["--sign-out"])?
@@ -600,6 +635,15 @@ pub fn hear_links(mut s: State, now: u64) needs { Files } {
     }
     if s.links.signing is .No { return }
     let at = providers.sign_in_state(s.home)
+    if s.links.signing is .Leaving && s.links.with_github {
+        let ended = at.state == "done" || at.state == "failed"
+        if ended || now > s.links.since + BEGIN_MS {
+            s.links.signing = .No
+            do_links(mut s, .Read, now)
+            if ended && !at.reason.is_empty() { s.notice = at.reason.clone() }
+        }
+        return
+    }
     if s.links.signing is .Leaving {
         if providers.signed_in_as(s.home).is_empty() || now > s.links.since + BEGIN_MS {
             s.links.signing = .No
@@ -608,11 +652,18 @@ pub fn hear_links(mut s: State, now: u64) needs { Files } {
         return
     }
     match at.state {
-        "waiting" => { s.links.signing = .Waiting; s.links.sign_url = at.url.clone() },
+        "waiting" => {
+            s.links.signing = .Waiting
+            s.links.sign_url = at.url.clone()
+            s.links.sign_code = at.code.clone()
+        },
+        "fetching" => { s.links.signing = .Fetching; s.links.percent = at.percent.clone() },
         "failed" => { s.links.signing = .No; s.notice = at.reason.clone() },
         "done" => {
             s.links.signing = .No
-            if s.links.adding == "chatgpt" { s.links.account = at.email.clone(); s.save_link() } else {
+            let same = s.links.adding == (if s.links.with_github { "copilot" } else { "chatgpt" })
+            if s.links.with_github { s.links.github = at.email.clone() } else { s.links.account = at.email.clone() }
+            if same { s.save_link() } else {
                 do_links(mut s, .Read, now)
             }
         },
@@ -659,6 +710,8 @@ pub fn look_up(id: str) -> u8 needs { agent.Machine } {
 pub fn sign(how: str) -> u8 needs { agent.Machine } {
     let home = app_home()
     try {
+        if how == "--sign-in-github" { return providers.copilot_sign_in(home, true)? }
+        if how == "--sign-out-github" { return providers.copilot_sign_out(home)? }
         if how == "--sign-out" { let _ = providers.sign_out(home)?; 0u8 } else {
             providers.sign_in(home, true, how == "--sign-in-again")?
         }
@@ -672,7 +725,8 @@ priv fn status_of(s: State, c: providers.Connection, k: Look) -> (ui.Color, str)
     if s.links.answer(c.id) is .Some(x) && x.models.is_empty() {
         return if service_for(c).is_none() { (k.p.amber, "No list of models") } else { (k.p.ok, "Ready") }
     }
-    if s.links.answer(c.id).is_some() || !c.signed_by.is_empty() { (k.p.ok, "Ready") } else {
+    // The models found before a sign-out say nothing about now.
+    if !c.signed_by.is_empty() || (s.links.answer(c.id).is_some() && !signs_in(c)) { (k.p.ok, "Ready") } else {
         (k.p.edge, "Not checked")
     }
 }
@@ -772,11 +826,36 @@ priv fn sign_buttons(s: State, k: Look, mut v: ui.View<Msg>) {
     v.spacer("sign-gap", .Fixed(1.0), .Fixed(8.0))
 }
 
+/// What the person agrees to by signing in with GitHub.
+priv fn github_note(s: State) -> str {
+    let place = agent.native(agent.copilot_state(s.home))
+    agent.joined([
+        "BloodyHands reaches Copilot through GitHub's own program",
+        if s.links.no_program { ", which it downloads once from npm (about ${providers.COPILOT_MB} MB). " } else { ". " },
+        "The program runs with its system keychain turned off, so your GitHub sign-in is kept in a file under $place ",
+        "instead of the keychain.",
+    ])
+}
+
+priv fn github_buttons(s: State, k: Look, mut v: ui.View<Msg>) {
+    if s.links.github.is_empty() { v.text("github-note", github_note(s), k.t13_muted) }
+    v.row("github", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        if s.links.github.is_empty() {
+            push_button(mut v, "in", "Agree and sign in with GitHub", .Primary, k, .Link(.GitHub { leave: false }))
+        } else {
+            v.text_box("who", "Signed in as ${s.links.github}", .Hug, .Hug, k.t13_soft)
+            push_button(mut v, "out", "Sign out", .Quiet, k, .Link(.GitHub { leave: true }))
+        }
+    }
+    v.spacer("github-gap", .Fixed(1.0), .Fixed(8.0))
+}
+
 priv fn link_form(s: State, c: providers.Connection, k: Look, mut v: ui.View<Msg>) {
     let own = service_for(c).is_none()
     let save = Msg.Link(.Save)
-    let plan = agent.field(c.config, "auth") == "chatgpt"
-    if plan || c.signed_by == "sign-in" { sign_buttons(s, k, mut v) }
+    let copilot = c.provider() == agent.COPILOT
+    let plan = signs_in(c)
+    if copilot { github_buttons(s, k, mut v) } else if plan || c.signed_by == "sign-in" { sign_buttons(s, k, mut v) }
     labelled(mut v, "name", "Name", "", "Name", s.links.name, save, k) { move x => .Name(move x) }
     if own {
         labelled(mut v, "address", "Address", "The service's API address, usually ending in /v1.", "http://…/v1",
@@ -845,15 +924,22 @@ priv fn signing(s: State, k: Look, mut v: ui.View<Msg>) {
     card(mut v, "signing", k) { mut v =>
         v.row("row", ui.Box { min_h: 56.0, gap: 8.0, align: .Center, pad: ui.Insets.xy(20.0, 12.0) }) { mut v =>
             let said = match s.links.signing {
-                .Waiting => "Finish signing in in your browser.",
+                .Waiting => if s.links.with_github { "Enter code ${s.links.sign_code} on GitHub." } else {
+                    "Finish signing in in your browser."
+                },
+                .Fetching => if s.links.percent == "100" { "Checking GitHub's program…" } else {
+                    "Downloading GitHub's program… ${s.links.percent}%"
+                },
                 .Leaving => "Signing out…",
                 _ => "Starting sign-in…",
             }
             v.text_box("text", said, .Fill, .Hug, k.t13_soft)
             if s.links.signing is .Waiting {
                 push_button(mut v, "page", "Open sign-in page", .Quiet, k, .Link(.Page))
-                push_button(mut v, "copy", if s.copied == s.links.sign_url { "Copied" } else { "Copy link" }, .Quiet, k,
-                    .Copy(s.links.sign_url.clone()))
+                let (what, name) = if s.links.with_github { (s.links.sign_code.clone(), "Copy code") } else {
+                    (s.links.sign_url.clone(), "Copy link")
+                }
+                push_button(mut v, "copy", if s.copied == what { "Copied" } else { name }, .Quiet, k, .Copy(what.clone()))
             }
             if !(s.links.signing is .Leaving) { push_button(mut v, "cancel", "Cancel", .Quiet, k, .Link(.Cancel)) }
         }
@@ -897,7 +983,9 @@ priv fn plain_name(x: providers.Service) -> str {
 }
 
 priv fn service_tile(mut v: ui.View<Msg>, x: providers.Service, k: Look) {
-    let about = if x.id == "chatgpt" { "Your ChatGPT plan, no key" } else if x.auth == "none" {
+    let about = if x.id == "chatgpt" { "Your ChatGPT plan, no key" } else if x.id == "copilot" {
+        "Your Copilot subscription, no key"
+    } else if x.auth == "none" {
         "Runs on this computer"
     } else if x.id == "custom" { "Any compatible endpoint" } else { "API key" }
     let st = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(k.p.hair), hover_bg: .Some(k.p.hover),
@@ -954,14 +1042,20 @@ priv fn add_form(s: State, x: providers.Service, k: Look, mut v: ui.View<Msg>) {
     v.text("use-name", "Use for new conversations", k.t14_strong)
     segments(mut v, "use", ["Yes", "No"], if s.links.use_it { 0 } else { 1 }, false, k) { i => .Link(.UseIt(i == 0)) }
     v.spacer("use-gap", .Fixed(1.0), .Fixed(8.0))
-    let sign = x.auth == "chatgpt" && s.links.account.is_empty()
-    if sign { v.text("sign-note", "Opens ChatGPT in your browser to sign in.", k.t13_muted) }
+    let github = x.id == "copilot"
+    let sign = if github { s.links.github.is_empty() } else { x.auth == "chatgpt" && s.links.account.is_empty() }
+    if sign {
+        let note = if github { github_note(s) } else { "Opens ChatGPT in your browser to sign in." }
+        v.text("sign-note", note, k.t13_muted)
+    }
     v.row("end", ui.Box { justify: .End }) { mut v =>
-        if sign { push_button(mut v, "sign", "Sign in with ChatGPT", .Primary, k, .Link(.SignIn { fresh: false })) } else {
+        if sign && github {
+            push_button(mut v, "sign", "Agree and sign in with GitHub", .Primary, k, .Link(.GitHub { leave: false }))
+        } else if sign { push_button(mut v, "sign", "Sign in with ChatGPT", .Primary, k, .Link(.SignIn { fresh: false })) } else {
             push_button(mut v, "create", "Add connection", .Primary, k, create)
         }
     }
-    if x.auth == "none" { return }
+    if x.auth == "none" || github { return }
     v.text("care", agent.joined([
         if x.auth == "chatgpt" { "" } else { "Use a key with a low spending limit. " },
         "Blood's encryption is new and has not been audited.",

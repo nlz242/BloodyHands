@@ -212,11 +212,12 @@ pub fn Agent.tools(a: Agent) -> std.json.Value {
 
 /// The kind of service that a session talks to.
 @derive(Copy, Eq)
-pub enum Api { Responses, Chat, Claude }
+pub enum Api { Responses, Chat, Claude, Copilot }
 
 pub fn api_of(cfg: std.json.Value) -> Api {
     let named = field(cfg, "provider")
-    if named == CHAT { .Chat } else if named == ANTHROPIC { .Claude } else { .Responses }
+    if named == CHAT { return .Chat }
+    if named == ANTHROPIC { .Claude } else if named == COPILOT { .Copilot } else { .Responses }
 }
 
 /// The request as it goes out, in the form of the session's service.
@@ -225,6 +226,8 @@ pub fn Agent.request_body(a: Agent) -> std.json.Value needs { std.sys.Fs } {
         .Chat => a.chat_body(!(child(a.meta, "no_stream_options").as_bool() ?? false)),
         .Claude => a.claude_body(),
         .Responses => a.responses_body(),
+        // GitHub's program writes that one.
+        .Copilot => .Null,
     }
 }
 
@@ -284,7 +287,7 @@ pub fn key_name(cfg: std.json.Value) -> str {
     let named = field(cfg, "api_key_env")
     if !named.is_empty() { return named }
     match api_of(cfg) {
-        .Chat => "",
+        .Chat | .Copilot => "",
         .Claude => if claude_base(cfg) == CLAUDE_BASE { "ANTHROPIC_API_KEY" } else { "" },
         .Responses => if api_base(cfg) == API_BASE { "OPENAI_API_KEY" } else { "" },
     }
@@ -382,7 +385,7 @@ priv fn Reader.take(mut r: Reader, name: str, data: str) -> str fails { Attempt 
             if r.claude.stopped { r.whole = .Some(r.claude.reply()?) }
             shown
         },
-        .Responses => {
+        .Responses | .Copilot => {
             if ended { fail .Cut { detail: "the stream ended before response.completed" } }
             r.responses.take(name, data)?
             if r.responses.done is .Some(done) { r.whole = .Some(checked(done)?) }
@@ -396,14 +399,14 @@ priv fn Reader.at_end(mut r: Reader) -> std.json.Value fails { Attempt } {
     match r.kind {
         .Chat => r.chat.reply(false)?,
         .Claude => r.claude.reply()?,
-        .Responses => fail .Cut { detail: "the stream ended before response.completed" },
+        .Responses | .Copilot => fail .Cut { detail: "the stream ended before response.completed" },
     }
 }
 
 /// One request to the service, with no retries. The reply is in the form of the Responses API, whichever API it came
 /// from. Fields that begin with "_" are for call_model.
-pub fn Agent.send(a: Agent, key: str) -> std.json.Value
-    needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { Attempt } {
+pub fn Agent.send(mut a: Agent, key: str) -> std.json.Value needs { agent.Machine } fails { Attempt } {
+    if api_of(a.cfg) is .Copilot { return a.ask_copilot()? }
     let body = a.request_body()
     if !(api_of(a.cfg) is .Chat) { return a.post(key, body)? }
     match try a.post(key, body) {
@@ -439,6 +442,12 @@ priv fn Agent.route(a: Agent, key: str, body: std.json.Value) -> (str, Vec<(str,
     ("$base/responses", headers)
 }
 
+/// How long a service may stay silent.
+priv fn idle_limit(cfg: std.json.Value) -> u64 {
+    let idle = whole(cfg, "stream_idle_timeout_ms")
+    if idle == 0 { 300000 } else { idle }
+}
+
 priv fn Agent.post(a: Agent, key: str, body: std.json.Value) -> std.json.Value
     needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { Attempt } {
     let kind = api_of(a.cfg)
@@ -448,8 +457,7 @@ priv fn Agent.post(a: Agent, key: str, body: std.json.Value) -> std.json.Value
     }
     if kind is .Claude && key.is_empty() { fail claude_needs_key(key_name(a.cfg)) }
     let (url, headers) = a.route(key, body)
-    let idle = whole(a.cfg, "stream_idle_timeout_ms")
-    if idle == 0 { idle = 300000 }
+    let idle = idle_limit(a.cfg)
     let req = http.ClientRequest.post(url).with_json_body(body.encode())
         .with_timeout(http.ClientTimeout {
             connect_ms: idle, headers_ms: idle, total_ms: 0, idle_ms: if a.watched { 200 } else { idle },
@@ -484,7 +492,7 @@ priv fn Agent.post(a: Agent, key: str, body: std.json.Value) -> std.json.Value
         return match kind {
             .Chat => chat_from_json(data, used)?,
             .Claude => claude_from_json(data)?,
-            .Responses => checked(data)?,
+            .Responses | .Copilot => checked(data)?,
         }
     }
     read_events(a, mut s, idle, Reader { kind, chat: ChatStream { used } })?

@@ -239,10 +239,9 @@ priv fn summary_request(items: Vec<std.json.Value>, previous: str, split: bool, 
 priv struct Unfit { why: str }
 
 /// The settings for a summary's request: no tools, and a reply that fits beside what it is about.
-priv fn summary_config(cfg: std.json.Value, content: str) -> std.json.Value fails { Unfit } {
+priv fn summary_config(cfg: std.json.Value, window: u64, content: str) -> std.json.Value fails { Unfit } {
     let set = whole(cfg, "max_output_tokens")
     let cap = if set > 0 { set } else { 16384 }
-    let window = whole(cfg, "context_window")
     if window > 0 {
         let used = estimate(user_item(content)) + estimate(text(summary_system())) + 1024
         cap = std.num.min(cap, if window > used { window - used } else { 0 })
@@ -266,7 +265,7 @@ priv fn summary_config(cfg: std.json.Value, content: str) -> std.json.Value fail
 pub fn Agent.ask_summary(mut a: Agent, content: str) -> str needs { agent.Machine } fails { Unfit } {
     let limited = a.budget_stop()
     if !limited.is_empty() { fail Unfit { why: limited } }
-    let for_summary = summary_config(a.cfg, content)?
+    let for_summary = summary_config(a.cfg, a.window(), content)?
     let items = a.items.clone()
     let cfg = a.cfg.clone()
     let prompt = a.prompt.clone()
@@ -311,7 +310,7 @@ pub fn Agent.no_summary(a: Agent, why: str) -> bool needs { std.sys.Clock, std.s
 pub fn Agent.compact(mut a: Agent, force: bool) -> bool needs { agent.Machine } fails { std.sys.IoError } {
     if a.replaced.is_some() { return false }
     let set = summaries_of(a.cfg)
-    let limit = summary_limit(set, whole(a.cfg, "context_window"))
+    let limit = summary_limit(set, a.window())
     if !force && limit.is_none() { return false }
     let before = a.context_tokens()
     if !force && before <= (limit ?? 0) { return false }
@@ -330,7 +329,7 @@ pub fn Agent.compact(mut a: Agent, force: bool) -> bool needs { agent.Machine } 
     if a.watched { a.journal("compaction_start", std.json.object().finish())? }
     let why = ""
     let parts: Vec<str> = []
-    let chat = api_of(a.cfg) is .Chat
+    let chat = api_of(a.cfg) is .Chat || api_of(a.cfg) is .Copilot
     try {
         if !cut.history.is_empty() || !cut.previous.is_empty() {
             parts.push(a.ask_summary(summary_request(cut.history, cut.previous, false, chat))?)

@@ -97,6 +97,7 @@ pub fn Agent.credential(a: Agent, renew: bool) -> Credential
     if plan_signs(a.cfg, a.keys_home) {
         return Credential { token: access_token(a.keys_home, renew)?, kind: "chatgpt" }
     }
+    if api_of(a.cfg) is .Copilot { return Credential { token: "", kind: COPILOT } }
     let key = a.key()?
     let kind = if key.is_empty() { "none" } else { "api_key" }
     Credential { token: key, kind }
@@ -252,6 +253,12 @@ pub fn Agent.call_model(mut a: Agent) -> Reply needs { agent.Machine } fails { M
 priv fn Agent.remember(mut a: Agent, resp: std.json.Value)
     needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     if has(resp, "_no_stream_options") { put(mut a.meta, "no_stream_options", flag(true)) }
+    if whole(resp, "_provider_context_window") > 0 {
+        let o = std.json.object()
+        o.push("model", child(a.cfg, "model"))
+        o.push("limit", child(resp, "_provider_context_window"))
+        put(mut a.meta, "copilot_window", o.finish())
+    }
     if a.summarizing { return }
     for it in elements(child(resp, "output")) {
         if field(it, "type") != "reasoning" { continue }
@@ -260,6 +267,7 @@ priv fn Agent.remember(mut a: Agent, resp: std.json.Value)
         thoughts.push(field(child(it, "block"), "thinking"))
         for t in thoughts { if !t.trim().is_empty() { a.journal_text("reasoning", "text", t)? } }
     }
+    if !field(resp, "_thoughts").trim().is_empty() { a.journal_text("reasoning", "text", field(resp, "_thoughts"))? }
     if api_of(a.cfg) is .Claude {
         let sent = claude_messages(a.items, field(a.cfg, "model")).len()
         put(mut a.meta, "request_ends", with_request_end(child(a.meta, "request_ends"), sent))
@@ -281,6 +289,9 @@ pub fn Agent.failure_text(a: Agent, e: ModelError) -> str {
     if status == 0 { return "No answer from $host$retried: $detail" }
     if status == 401 && field(a.meta, "auth") == "chatgpt" {
         return "$host did not accept the ChatGPT sign-in (HTTP 401): $detail Sign in again in Settings."
+    }
+    if status == 401 && api_of(a.cfg) is .Copilot {
+        return "GitHub Copilot sign-in was not accepted. Sign in again in Settings."
     }
     if status == 401 && env.is_empty() {
         return joined([
@@ -344,8 +355,11 @@ pub fn Agent.account(mut a: Agent, r: Reply) needs { std.sys.Clock, std.sys.Fs }
     add(mut a.meta, "reasoning_tokens", reasoning)
     add(mut a.meta, "model_calls", 1)
     put(mut a.meta, "cost_usd", number(rounded(real(a.meta, "cost_usd") + cost, 6)))
-    put(mut a.meta, "last_context_tokens", count(input))
+    // GitHub's program counts the transcript itself; what it bills can include more.
+    let context = whole(r.resp, "_provider_context_tokens")
+    put(mut a.meta, "last_context_tokens", count(if context > 0 { context } else { input }))
     a.context_guess = .None
+    a.reply_at = a.items.len()
     put(mut a.meta, "model_latency_s", number(rounded(real(a.meta, "model_latency_s") + r.seconds, 1)))
     let o = std.json.object()
     o.push("model", child(r.resp, "model"))

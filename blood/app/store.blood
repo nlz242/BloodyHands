@@ -338,6 +338,7 @@ priv fn turn(dir: str) -> (str, str)
     let message = agent.field(given, "text")
     let pictures = [p.as_str() ?? "" for p in agent.elements(agent.child(given, "pictures"))]
     let a = agent.Agent.open(dir)?
+    defer (move a).close()
     a.watched = true
     a.keys_home = app_home()
     let resumed = a.start()?
