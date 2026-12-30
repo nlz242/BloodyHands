@@ -1,0 +1,289 @@
+/// What can be written after a slash or an @: the app's own commands, messages that are kept as commands, skills,
+/// and the files of the conversation's folder.
+namespace bloodyhands
+
+@derive(Copy, Eq)
+pub enum Origin { App, Builtin, Skill, File }
+
+pub struct Slash { pub name: str, pub about: str, pub origin: Origin, pub path: str = "" }
+
+/// What the app does itself. A command file or a skill of the same name does not take its place.
+pub const APP_COMMANDS: [(str, str); 10] = [
+    ("new", "start a new conversation"), ("model", "choose the model"), ("effort", "choose the reasoning effort"),
+    ("copy", "copy the last reply"), ("skills", "your skills"), ("mcp", "your MCP servers"),
+    ("settings", "open the settings"), ("context", "how the context is managed"), ("help", "every shortcut"),
+    ("files", "the files of this conversation"),
+]
+
+priv fn init_text() -> str {
+    agent.joined([
+        "Look through this repository and write an AGENTS.md at its root for coding agents that work here: how ",
+        "to set it up, build, lint and run the tests (the exact commands), how the code is laid out, and the ",
+        "conventions and rules that matter here. Keep it short and specific to this repository. If there is an ",
+        "AGENTS.md already, improve it rather than starting over.\n\n$$ARGUMENTS",
+    ])
+}
+
+priv fn review_text() -> str {
+    agent.joined([
+        "Review my uncommitted changes (`git diff` and `git diff --staged`, and new files) as a careful reviewer ",
+        "would: bugs, missed cases, and anything that does not do what it seems to mean, most important first, ",
+        "each with the file and line. Do not change any file.\n\n$$ARGUMENTS",
+    ])
+}
+
+pub fn is_command_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 40 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let plain = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+        if !plain && (i == 0 || (b != '-' && b != '_')) { return false }
+    }
+    true
+}
+
+/// Every command here, by name. A later one replaces an earlier one: the ones that come with the app, the skills, the
+/// person's own files, and the files of a trusted project.
+pub fn commands(home: str, folder: str, project: bool) -> Vec<Slash> needs { std.sys.Env, std.sys.Fs } {
+    let all: Vec<Slash> = [
+        Slash { name: "init", about: "write an AGENTS.md for this repository", origin: .Builtin },
+        Slash { name: "review", about: "review the uncommitted changes", origin: .Builtin },
+    ]
+    for x in skills(home, folder, project) {
+        let name = std.text.ascii_lower_str(x.name)
+        let about = if x.about.is_empty() { "a skill" } else { agent.head(x.about, 200) }
+        if is_command_name(name) { all.push(Slash { name, about, origin: .Skill, path: x.path.clone() }) }
+    }
+    let folders: Vec<str> = ["$home/commands"]
+    for base in project_folders(folder, project) { folders.push("$base/.freehand/commands") }
+    for f in folders {
+        let found = std.sys.Fs.list(f) catch { std.sys.IoError { .. } => continue }
+        for e in found {
+            if !e.name.ends_with(".md") { continue }
+            let name = std.text.ascii_lower_str(e.name[0..e.name.len() - 3].clone())
+            let path = agent.native("$f/${e.name}")
+            if !is_command_name(name) { continue }
+            let text = agent.head(read_lossy(path) ?? continue, 20000)
+            let about = of_header(front_matter(text).0, "description")
+            if about.is_empty() { about = first_words(text) }
+            all.push(Slash { name, about: agent.head(about, 200), origin: .File, path })
+        }
+    }
+    for x in APP_COMMANDS { all.push(Slash { name: x.0.clone(), about: x.1.clone(), origin: .App }) }
+    let out: Vec<Slash> = []
+    for i in 0..all.len() {
+        let last = true
+        for j in i + 1..all.len() { if all[j].name == all[i].name { last = false } }
+        if last { out.push(all[i].clone()) }
+    }
+    out.sort_by({ (a: Slash, b: Slash) -> Ordering => a.name.cmp(b.name) })
+    out
+}
+
+priv fn without_header(text: str) -> str {
+    let lines = text.lines()
+    if lines.is_empty() || lines[0].trim() != "---" { return text.clone() }
+    for i in 1..lines.len() {
+        if lines[i].trim() == "---" { return std.text.join(lines.slice(i + 1, lines.len()), "\n") }
+    }
+    text.clone()
+}
+
+priv fn first_words(text: str) -> str {
+    for l in without_header(text).lines() {
+        let x = l.trim()
+        while x.starts_with("#") { x = x[1..x.len()].clone() }
+        if !x.trim().is_empty() { return x.trim() }
+    }
+    ""
+}
+
+/// The name of the command that a message starts with, and the words after it. A path such as /usr/bin is not one.
+pub fn command_of(message: str) -> Option<(str, str)> {
+    let text = message.trim()
+    if !text.starts_with("/") { return .None }
+    let end = text.len()
+    for (i, c) in text.char_indices() { if std.text.is_whitespace(c) { end = i; break } }
+    let name = std.text.ascii_lower_str(text[1..end].clone())
+    if is_command_name(name) { .Some((name, text[end..text.len()].trim())) } else { .None }
+}
+
+/// The names after a slash in the middle of a message, but not in code.
+pub fn names_inside(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let fenced = false
+    for l in text.lines() {
+        let line = l.trim()
+        if line.starts_with("```") || line.starts_with("~~~") { fenced = !fenced; continue }
+        if fenced { continue }
+        let parts = l.split("`")
+        for i in 0..parts.len() {
+            if i % 2 == 1 { continue }
+            for w in parts[i].split_whitespace() {
+                let x = w.clone()
+                while x.ends_with(".") || x.ends_with(",") { x = x[0..x.len() - 1].clone() }
+                if !x.starts_with("/") { continue }
+                let name = std.text.ascii_lower_str(x[1..x.len()].clone())
+                if is_command_name(name) && !out.contains(name) { out.push(name) }
+            }
+        }
+    }
+    out
+}
+
+priv fn use_skill(x: Slash) -> str { "Use the `${x.name}` skill: read ${x.path} first and follow it." }
+
+/// The message that the model gets for what the person wrote, or why there is none.
+pub fn expand(all: Vec<Slash>, message: str) -> Result<str, str> needs { std.sys.Fs } {
+    let started = command_of(message)
+    let lead = ""
+    let text = message.clone()
+    if started is .Some((name, words)) {
+        let found: Option<Slash> = .None
+        for x in all { if x.name == name { found = .Some(x.clone()) } }
+        let .Some(x) = found else { return .Err("There is no command /$name.") }
+        if !(x.origin is .Skill) {
+            let body = match x.origin {
+                .Builtin => if name == "init" { init_text() } else { review_text() },
+                _ => without_header(read_lossy(x.path) ?? ""),
+            }
+            if body.contains("$$ARGUMENTS") { return .Ok(body.replace("$$ARGUMENTS", words).trim()) }
+            return .Ok((if words.is_empty() { body } else { "${body.trim_end()}\n\n$words" }).trim())
+        }
+        lead = name.clone()
+        text = "${use_skill(x)}\n\n$words".trim_end()
+    }
+    let notes: Vec<str> = []
+    for name in names_inside(message) {
+        for x in all { if x.name == name && x.origin is .Skill && name != lead { notes.push(use_skill(x)) } }
+    }
+    .Ok(if notes.is_empty() { text } else { "${text.trim_end()}\n\n${std.text.join(notes, "\n")}" })
+}
+
+// ---- files ----
+
+const MOST_FILES: u64 = 20000
+
+/// The files under a folder: git's own list where there is one, which leaves out what the repository ignores.
+pub fn files_under(folder: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+    let c = std.sys.command("git")
+    // A repository's own settings can name a program that git would run.
+    for x in ["-c", "core.fsmonitor=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard"] {
+        std.sys.arg(mut c, x)
+    }
+    std.sys.in_dir(mut c, folder)
+    std.sys.timeout(mut c, 10000000000)
+    let ran = try std.sys.run_bytes(c, 8000000)
+    if ran is .Ok(r) && r.status is .Code { code: 0 } && !r.timed_out {
+        let names = [x.clone() for x in std.text.from_utf8_lossy(r.stdout.view_of()).split("\0") if !x.is_empty()]
+        return if names.len() > MOST_FILES { names.slice(0, MOST_FILES) } else { names }
+    }
+    let out: Vec<str> = []
+    let left: Vec<str> = [""]
+    let at = 0u64
+    while at < left.len() && out.len() < MOST_FILES {
+        let under = left[at].clone()
+        at += 1
+        let found = std.sys.Fs.list("$folder/$under") catch { std.sys.IoError { .. } => continue }
+        for e in found {
+            if e.kind is .Dir {
+                if !e.name.starts_with(".") && e.name != "node_modules" && e.name != "__pycache__" {
+                    left.push("$under${e.name}/")
+                }
+            } else { out.push("$under${e.name}") }
+        }
+    }
+    out
+}
+
+/// The files that match what was typed after an @, the best first: in the name before in the path, and short
+/// ones first.
+pub fn matching(names: Vec<str>, typed: str) -> Vec<str> {
+    let q = std.text.ascii_lower_str(typed)
+    let hits: Vec<(u64, str)> = []
+    for name in names {
+        let low = std.text.ascii_lower_str(name)
+        if !low.contains(q) { continue }
+        let last = folder_name(low)
+        let rank: u64 = if last.starts_with(q) { 0 } else if last.contains(q) { 100000 } else { 200000 }
+        hits.push((rank + name.len(), name.clone()))
+    }
+    hits.sort_by({ (a: (u64, str), b: (u64, str)) -> Ordering => a.0.cmp(b.0) })
+    let out: Vec<str> = []
+    for h in hits { if out.len() < 30 { out.push(h.1.clone()) } }
+    out
+}
+
+// ---- what is offered while typing ----
+
+pub struct Hint { pub label: str, pub note: str, pub text: str }
+
+pub struct Hints {
+    /// The commands and files here, and the folder they are for.
+    pub commands: Vec<Slash> = [],
+    pub files: Vec<str> = [],
+    pub at: str = "?",
+    pub shown: Vec<Hint> = [],
+    pub picked: u64 = 0,
+    /// Where the word that a hint replaces starts.
+    pub from: u64 = 0,
+    /// The text for which the person closed the list.
+    pub closed: str = "",
+}
+
+/// The slash or @ word that ends at the caret, and where it starts.
+pub fn typed_word(text: str, caret: u64) -> Option<(str, u64)> {
+    let from = 0u64
+    let before = text[0..caret].clone()
+    for (i, c) in before.char_indices() { if std.text.is_whitespace(c) { from = i + 1 } }
+    let word = before[from..before.len()].clone()
+    if word.starts_with("@") || word.starts_with("/") { .Some((word, from)) } else { .None }
+}
+
+/// Works out the list again after a change of the text or the caret.
+pub fn State.hint(mut s: State) {
+    let ask = s.make_hints()
+    if ask { s.todo.push(.Hints(s.work_folder())) }
+}
+
+/// The same once the lists have been read, which are then new enough.
+pub fn State.hint_again(mut s: State) { let _ = s.make_hints() }
+
+/// Returns whether the lists must be read again: for another folder, and at the start of each word, because the
+/// conversation makes new files.
+priv fn State.make_hints(mut s: State) -> bool {
+    let old = if s.hints.shown.is_empty() { "" } else { s.hints.shown[s.hints.picked].text.clone() }
+    s.hints.shown = []
+    let w = s.draft
+    if w.caret != w.anchor || w.text == s.hints.closed { return false }
+    s.hints.closed = ""
+    let .Some((word, from)) = typed_word(w.text, w.caret) else { return false }
+    let folder = s.work_folder()
+    if s.hints.at != folder { return true }
+    s.hints.from = from
+    let typed = word[1..word.len()].clone()
+    if word.starts_with("@") {
+        for name in matching(s.hints.files, typed) {
+            let inside = if name.contains("/") { parent(name) } else { "" }
+            s.hints.shown.push(Hint { label: folder_name(name), note: inside, text: "@$name " })
+        }
+    } else {
+        let low = std.text.ascii_lower_str(typed)
+        for x in s.hints.commands {
+            if !x.name.starts_with(low) || (from > 0 && !(x.origin is .Skill)) { continue }
+            s.hints.shown.push(Hint { label: "/${x.name}", note: x.about.clone(), text: "/${x.name} " })
+        }
+    }
+    s.hints.picked = 0
+    for i in 0..s.hints.shown.len() { if s.hints.shown[i].text == old { s.hints.picked = i } }
+    word.len() == 1
+}
+
+/// Writes the picked hint in the message, in the place of the word that asked for it.
+pub fn State.take_hint(mut s: State, i: u64) {
+    if i >= s.hints.shown.len() { return }
+    let text = s.hints.shown[i].text.clone()
+    s.hints.shown = []
+    s.draft.act(.Erase { from: s.hints.from, to: s.draft.caret })
+    s.draft.act(.Insert(text))
+}

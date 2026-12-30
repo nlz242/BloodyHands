@@ -13,12 +13,13 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             if s.has_panel() { side_panel(s, k, mut v) }
         }
         match s.over {
-            .None => (),
+            .None => if !s.hints.shown.is_empty() { hint_list(s, k, mut v) },
             .Search => search_box(s, k, mut v),
             .Models => model_menu(s, k, mut v),
             .Places => place_menu(s, k, mut v),
             .Menu => chat_menu(s, k, mut v),
             .Settings => settings_dialog(s, k, mut v),
+            .Trust => trust_dialog(s, k, mut v),
         }
     }
 }

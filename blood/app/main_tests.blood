@@ -176,6 +176,84 @@ test "the Files page lists, opens and closes files" {
     assert s.files.root == "/other" && s.files.pages.is_empty()
 }
 
+test "a skill's header gives its name, what it is for and whether the model hears of it" {
+    let text = "---\nname: 'release'\ndescription: >\n  Cut a\n  release: tag it\n---\nDo it"
+    let x = read_skill("/s/a/SKILL.md", "a", text)
+    assert x.name == "release" && x.about == "Cut a release: tag it" && x.offered
+    assert !read_skill("p", "b", "---\ndescription: x\ndisable-model-invocation: true\n---").offered
+    // Without its end, a header may hide a line that says no.
+    assert !read_skill("p", "b", "---\nname: b\n").offered
+    assert read_skill("p", "b", "No header").name == "b"
+    assert is_skill_name("release-notes") && !is_skill_name("../x") && !is_skill_name("") && !is_skill_name(".a")
+}
+
+test "slash commands stand for messages" {
+    let all: Vec<Slash> = [
+        Slash { name: "review", about: "", origin: .Builtin },
+        Slash { name: "release", about: "", origin: .Skill, path: "/s/SKILL.md" },
+    ]
+    provide { std.sys.Host } {
+        assert expand(all, "Just words") == .Ok("Just words")
+        assert expand(all, "/usr/local/bin is a path") == .Ok("/usr/local/bin is a path")
+        assert expand(all, "/revew") is .Err(_)
+        assert expand(all, "/review the tests") is .Ok(x) && x.ends_with("the tests") && !x.contains("ARGUMENTS")
+        let use = "Use the `release` skill: read /s/SKILL.md first and follow it."
+        assert expand(all, "/release 1.2") == .Ok("$use\n\n1.2")
+        assert expand(all, "Then /release.") == .Ok("Then /release.\n\n$use")
+        assert expand(all, "The word `/release` in code") == .Ok("The word `/release` in code")
+    }
+}
+
+test "typing a slash or an @ offers what is there" {
+    let s = sample()
+    let w = scene(s)
+    let sh = ui.FakeShell {}
+    s.hints = Hints { at: "/work", files: ["src/main.py", "docs/domain.md", "README.md"], commands: [
+        Slash { name: "review", about: "look", origin: .Builtin }, Slash { name: "release", about: "", origin: .Skill },
+    ] }
+    w.input_with(mut s, .Focus { id: draft_id() }, draw, on)
+    for c in ["/", "r", "e"] { w.input_with(mut s, .Commit { text: c.clone() }, draw, on) }
+    assert s.hints.shown.len() == 2 && s.hints.shown[0].label == "/review"
+    // The keys are the ones of the last drawing.
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Down, mods: ui.Mods {} }, draw, on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw, on)
+    assert s.draft.text == "/release " && s.hints.shown.is_empty()
+    s.draft.set("see ")
+    for c in ["@", "m", "a", "i"] { w.input_with(mut s, .Commit { text: c.clone() }, draw, on) }
+    assert [h.label.clone() for h in s.hints.shown] == ["main.py", "domain.md"]
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw, on)
+    assert s.hints.shown.is_empty() && s.draft.text == "see @mai"
+    // In the middle of a message only skills make sense.
+    s.draft.set("a /")
+    s.hint()
+    assert s.hints.shown.len() == 1
+}
+
+test "a new folder asks for trust before the message goes, and skills can be written" {
+    let s = sample()
+    s.over = .Trust
+    s.draft.set("Hello")
+    let _ = scene(s)
+    let cmds = ui.Cmds.new<Msg>()
+    s.todo = []
+    update(mut s, .Trust(true), mut cmds)
+    assert s.todo.len() == 2 && s.todo[0] is .Trust { yes: true, .. } && s.todo[1] is .Start { .. }
+    update(mut s, .Settings(.Skills), mut cmds)
+    s.skills.all = [("notes", "---\ndescription: Write notes\n---\n")]
+    update(mut s, .Skill(.Edit("")), mut cmds)
+    let w = scene(s)
+    w.input_with(mut s, .Focus { id: skill_name_id() }, draw, on)
+    w.input_with(mut s, .Commit { text: "notes" }, draw, on)
+    s.todo = []
+    update(mut s, .Skill(.Save), mut cmds)
+    assert s.todo.is_empty()
+    update(mut s, .Skill(.Save), mut cmds)
+    assert s.todo.len() == 1 && s.todo[0] is .SaveSkill { name, .. } && name == "notes"
+}
+
 test "keys reach the message box in the window" {
     let s = sample()
     let w = scene(s)
@@ -439,6 +517,6 @@ test "a new conversation has the settings, the folder and its title" {
     let cfg = std.json.Value.parse(raw) ?? .Null
     assert agent.field(cfg, "model") == "m" && agent.field(cfg, "workdir") == "/work"
     assert !busy(session_dir(home, made.id))
-    assert context_block("/").contains("cwd: /\n")
+    assert context_block("/nowhere", "/", false).contains("cwd: /\n")
     }
 }

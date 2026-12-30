@@ -4,7 +4,7 @@ namespace bloodyhands
 
 /// What is open on top of the conversation.
 @derive(Copy, Eq)
-pub enum Over { None, Search, Models, Places, Menu, Settings }
+pub enum Over { None, Search, Models, Places, Menu, Settings, Trust }
 
 @derive(Copy, Eq)
 pub enum Section {
@@ -50,6 +50,14 @@ pub enum Msg {
     Panel(Panel)
     TogglePanel
     Files(FileMsg)
+    /// Whether the folder of the new conversation is trusted.
+    Trust(bool)
+    HintUp
+    HintDown
+    HintTake
+    HintPick(u64)
+    HintClose
+    Skill(SkillMsg)
     Show(Shown)
     Up
     Down
@@ -85,6 +93,12 @@ pub enum Task {
     Paste
     Copy(str)
     Files(FileTask)
+    Trust { folder: str, yes: bool }
+    /// Reads the commands and the files that can be named in a message.
+    Hints(str)
+    Skills
+    SaveSkill { name: str, text: str }
+    RemoveSkill(str)
 }
 
 pub struct State {
@@ -118,6 +132,8 @@ pub struct State {
     pub stopping: Vec<str> = [],
     pub draft: Writer = Writer {},
     pub greeted: bool = false,
+    pub hints: Hints = Hints {},
+    pub skills: SkillPage = SkillPage {},
     /// Where a new conversation works, or "" for a workspace of its own.
     pub place: str = "",
     /// The box for a folder's path in the list of places.
@@ -154,7 +170,7 @@ pub struct State {
 }
 
 /// As in package.blood.
-pub const VERSION: str = "0.0.5"
+pub const VERSION: str = "0.0.6"
 
 /// How many entries a conversation shows until earlier ones are asked for.
 pub const PAGE: u64 = 60
@@ -231,6 +247,10 @@ pub fn query_id() -> ui.Id {
     let panel = ui.key("root").child("search").child("at").child("across").child("panel")
     panel.child("query-row").child("query")
 }
+pub fn skill_name_id() -> ui.Id {
+    let panel = ui.key("root").child("settings").child("at").child("across").child("panel")
+    panel.child("split").child("page").child("scroll").child("Skills").child("name")
+}
 
 pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
@@ -250,6 +270,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.notice = ""
             s.doomed = ""
             s.todo.push(.Refresh)
+            if section is .Skills { s.todo.push(.Skills) }
             if section is .Models {
                 s.key.set("")
                 s.model.set(s.settings.model)
@@ -272,6 +293,28 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 _ => (),
             }
             s.draft.act(act)
+            if !(act is .Focus(_) | .Scroll(_)) { s.hint() }
+        },
+        .Trust(yes) => {
+            s.over = .None
+            s.todo.push(.Trust { folder: s.place.clone(), yes })
+            update(mut s, .Send, mut cmds)
+        },
+        .HintUp => if s.hints.picked > 0 { s.hints.picked -= 1 },
+        .HintDown => if s.hints.picked + 1 < s.hints.shown.len() { s.hints.picked += 1 },
+        .HintTake => s.take_hint(s.hints.picked),
+        .HintPick(i) => {
+            s.take_hint(i)
+            cmds.focus(draft_id())
+        },
+        .HintClose => {
+            s.hints.closed = s.draft.text.clone()
+            s.hints.shown = []
+        },
+        .Skill(m) => {
+            let shut = !s.skills.open
+            s.on_skill(move m)
+            if shut && s.skills.open { cmds.focus(skill_name_id()) }
         },
         .Folder(change) => { let _ = s.folder.apply_change(change) },
         .Key(change) => { let _ = s.key.apply_change(change) },
@@ -299,6 +342,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Send => {
             let message = s.message()
             if message.is_empty() || s.is_working() { return }
+            s.hints.shown = []
+            if s.own_command(message, mut cmds) { return }
             s.notice = ""
             s.follow = true
             let folder = if s.open() is .Some(x) { x.folder.clone() } else { s.place.clone() }
@@ -389,6 +434,30 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         // Deleting for good cannot be undone, so it takes a second click.
         .Delete(id) => if s.doomed == id { s.todo.push(.Delete(id)) } else { s.doomed = id },
     }
+}
+
+/// Carries out a slash command of the app. Returns false for a message.
+priv fn State.own_command(mut s: State, message: str, mut cmds: ui.Cmds<Msg>) -> bool {
+    let .Some((name, _words)) = command_of(message) else { return false }
+    let msg: Msg = match name {
+        "new" => .NewIn(""),
+        "model" | "effort" => .Models,
+        "skills" => .Settings(.Skills),
+        "mcp" => .Settings(.Servers),
+        "settings" => .Settings(.General),
+        "context" => .Settings(.Context),
+        "help" => .Settings(.Shortcuts),
+        "files" => .Panel(.Files),
+        "copy" => {
+            let last = ""
+            for e in s.entries { if e is .Reply { text, .. } { last = text.clone() } }
+            .Copy(last)
+        },
+        _ => return false,
+    }
+    s.draft.set("")
+    update(mut s, move msg, mut cmds)
+    true
 }
 
 priv fn State.start_new(mut s: State, folder: str, mut cmds: ui.Cmds<Msg>) {

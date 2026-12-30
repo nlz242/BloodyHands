@@ -66,6 +66,30 @@ def a_turn_and_the_next(tmp: Path):
     api.close()
 
 
+def what_a_folder_adds(tmp: Path):
+    """AGENTS.md and skills go in the first message, a project's only when the conversation was started as trusted."""
+    (tmp / "home/skills/notes").mkdir(parents=True)
+    (tmp / "home/skills/notes/SKILL.md").write_text("---\nname: notes\ndescription: Write notes\n---\n")
+    (tmp / "home/AGENTS.md").write_text("Mine: be brief.")
+    project = tmp / "project"
+    (project / ".git").mkdir(parents=True)
+    (project / ".agents/skills/ship").mkdir(parents=True)
+    (project / ".agents/skills/ship/SKILL.md").write_text("---\nname: ship\ndescription: Ship it\n---\n")
+    (project / "AGENTS.md").write_text("Outer rule.")
+    (project / "sub").mkdir()
+    (project / "sub/CLAUDE.md").write_text("Inner rule, é.", encoding="utf-8")
+    for trusted in (True, False):
+        api = FakeResponses([[say("Fine.")]])
+        session = make_session(tmp / str(trusted), api.url, workdir=str(project / "sub"), project_instructions=trusted)
+        assert start(session, tmp / "home", "Hello").wait(60) == 0, done(session)
+        sent = json.dumps(api.requests[0], ensure_ascii=False)
+        assert "Mine: be brief." in sent and "- notes: Write notes" in sent
+        assert ("Outer rule." in sent, "Inner rule, é." in sent, "- ship: Ship it" in sent) == (trusted,) * 3
+        if trusted:
+            assert sent.index("Mine:") < sent.index("Outer") < sent.index("Inner") < sent.index("- notes")
+        api.close()
+
+
 def stop_during_a_command(tmp: Path):
     api = FakeResponses([[call("bash", 1, command="echo begun; sleep 60; echo ended")], [say("Not asked for.")]])
     session = session_in(tmp, api.url)
@@ -152,7 +176,8 @@ def the_models_of_a_service(tmp: Path):
     assert "Nothing answers" in ask(base)["problem"], ask(base)
 
 
-for test in (the_models_of_a_service, a_turn_and_the_next, stop_during_a_command, stop_during_a_reply):
+for test in (the_models_of_a_service, a_turn_and_the_next, what_a_folder_adds, stop_during_a_command,
+             stop_during_a_reply):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         test(Path(folder))
     print("ok", test.__name__)

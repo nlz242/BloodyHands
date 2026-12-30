@@ -183,39 +183,6 @@ pub fn title_of(message: str) -> str {
     if agent.char_count(line) > 80 { "${agent.head(line, 79)}…" } else { line }
 }
 
-priv fn parent_with(folder: str, name: str) -> str needs { std.sys.Fs } {
-    let at = folder.clone()
-    loop {
-        if std.sys.Fs.exists(std.path.join(at, name)) ?? false { return at }
-        let up = std.path.parent(at) ?? ""
-        if up.is_empty() || up == at { return "" }
-        at = up
-    }
-}
-
-/// What the model is told about this computer, once, in front of the first message.
-pub fn context_block(folder: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
-    let os = match std.os.target() { .Windows => "Windows", .MacOs => "macOS", _ => "Linux" }
-    let arch = match std.os.host_arch() {
-        .Some(a) => " (${if a is .X86_64 { "x86_64" } else { "arm64" }})",
-        .None => "",
-    }
-    let shell = std.path.file_name(std.sys.Env.var("SHELL") ?? "sh") ?? "sh"
-    let lines: Vec<str> = ["cwd: $folder", "os: $os$arch", "shell: $shell (commands run in bash -lc)"]
-    let day = try { std.time.format_civil(std.time.local(std.sys.Clock.wall())?, "%Y-%m-%d") }
-    if day is .Ok(d) { lines.push("date: $d") }
-    let root = parent_with(folder, ".git")
-    if !root.is_empty() { lines.push("git repository: $root") }
-    "<context>\n<environment>\n${std.text.join(lines, "\n")}\n</environment>\n</context>\n\n"
-}
-
-/// A message as the person wrote it.
-pub fn without_context(message: str) -> str {
-    if !message.starts_with("<context>") { return message.clone() }
-    let at = message.find("</context>") ?? return message.clone()
-    message[at + 10..message.len()].trim()
-}
-
 /// Makes a conversation that works in `folder`, or in a workspace of its own when that is empty.
 pub fn create_session(home: str, folder: str, title: str, s: Settings) -> Session
     needs { Files } fails { std.sys.IoError } {
@@ -239,6 +206,8 @@ pub fn create_session(home: str, folder: str, title: str, s: Settings) -> Sessio
     // The person can stop a turn at any time.
     agent.put(mut cfg, "max_turns", .Null)
     agent.put(mut cfg, "reasoning_summary", agent.text("auto"))
+    // Decided once, when the conversation starts.
+    agent.put(mut cfg, "project_instructions", agent.flag(!own && (trust(home, folder) ?? false)))
     let _ = agent.write_json("$dir/config.json", cfg)?
     let info = std.json.object()
     info.push("id", agent.text(id))
@@ -369,7 +338,10 @@ priv fn turn(dir: str) -> (str, str)
     a.watched = true
     a.keys_home = app_home()
     let resumed = a.start()?
-    if !resumed { message = "${context_block(agent.field(a.cfg, "workdir"))}$message" }
+    if !resumed {
+        let project = agent.child(a.cfg, "project_instructions").as_bool() ?? false
+        message = "${context_block(app_home(), agent.field(a.cfg, "workdir"), project)}$message"
+    }
     let end = a.submit(message)?
     forget(path)?
     (end.status, end.summary)

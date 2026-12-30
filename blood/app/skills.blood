@@ -1,0 +1,128 @@
+/// The Skills page of the settings: the person's own skills, and a box to write one.
+namespace bloodyhands
+
+pub struct SkillPage {
+    pub all: Vec<(str, str)> = [],
+    pub open: bool = false,
+    /// The skill being changed, or "" for a new one.
+    pub old: str = "",
+    pub name: ui.TextField = ui.TextField {},
+    pub text: Writer = Writer {},
+    /// The skill whose removal, or replacement, waits for a second click.
+    pub sure: str = "",
+}
+
+pub enum SkillMsg {
+    Edit(str)
+    Name(ui.FieldChange)
+    Write { act: Act, top: u64 }
+    Cancel
+    Save
+    Remove(str)
+}
+
+const EXAMPLE: str = "---\nname: \ndescription: \n---\n"
+
+pub fn State.on_skill(mut s: State, move m: SkillMsg) {
+    match move m {
+        .Edit(name) => {
+            let text = EXAMPLE
+            for x in s.skills.all { if x.0 == name { text = x.1.clone() } }
+            s.skills.open = true
+            s.skills.sure = ""
+            s.notice = ""
+            s.skills.name.set(name)
+            s.skills.old = name
+            s.skills.text.set(agent.unix_lines(text))
+        },
+        .Name(change) => { let _ = s.skills.name.apply_change(change) },
+        .Write { act, top } => {
+            s.skills.text.top = top
+            match act {
+                .Copy | .Cut => s.todo.push(.Copy(s.skills.text.selected())),
+                .Paste => s.todo.push(.Paste),
+                _ => (),
+            }
+            s.skills.text.act(act)
+        },
+        .Cancel => {
+            s.skills.open = false
+            s.notice = ""
+        },
+        .Save => {
+            let name = s.skills.name.value.trim()
+            let text = s.skills.text.text.clone()
+            s.notice = ""
+            if !is_skill_name(name) {
+                s.notice = "Use letters, digits, dots, underscores or dashes for the skill's name."
+                return
+            }
+            if text.trim().is_empty() || text.len() > 1000000 { s.notice = "The skill is empty or too large."; return }
+            let taken = false
+            for x in s.skills.all { if x.0 == name && name != s.skills.old { taken = true } }
+            if taken && s.skills.sure != name {
+                s.skills.sure = name
+                s.notice = "There is a skill with this name. Save again to replace it."
+                return
+            }
+            s.todo.push(.SaveSkill { name, text })
+        },
+        .Remove(name) => if s.skills.sure == name { s.todo.push(.RemoveSkill(name)) } else { s.skills.sure = name },
+    }
+}
+
+/// The room that the settings leave for a line of text in a box, in a window this wide.
+priv fn skill_text_width(window: f32) -> f32 {
+    let wide: f32 = if window - 48.0 < 1120.0 { window - 48.0 } else { 1120.0 }
+    let page = wide - 247.0 - 136.0
+    (if page < 720.0 { page } else { 720.0 }) - 26.0
+}
+
+pub fn skills_page(s: State, k: Look, mut v: ui.View<Msg>) {
+    v.row("top", ui.Box { align: .Center }) { mut v =>
+        v.text_box("mine", "Your skills", .Fill, .Fixed(24.0), k.t16_strong)
+        push_button(mut v, "new", "New skill", .Quiet, k, .Skill(.Edit("")))
+    }
+    v.spacer("s0", .Fixed(1.0), .Fixed(4.0))
+    if s.skills.all.is_empty() { empty_card(mut v, "No skills yet.", k) } else {
+        card(mut v, "list", k) { mut v =>
+            for i in 0..s.skills.all.len() {
+                let (name, text) = (s.skills.all[i].0.clone(), s.skills.all[i].1.clone())
+                if i > 0 { line(mut v, "line-$i", k) }
+                let about = of_header(front_matter(text).0, "description")
+                setting(mut v, "skill-$i", name, about, k) { mut v =>
+                    push_button(mut v, "edit", "Edit", .Quiet, k, .Skill(.Edit(name.clone())))
+                    let label = if s.skills.sure == name { "Click again to remove" } else { "Remove" }
+                    push_button(mut v, "remove", label, .Danger, k, .Skill(.Remove(name.clone())))
+                }
+            }
+        }
+    }
+    v.text("where", agent.joined([
+        "They are kept in ${agent.native("${s.home}/skills")}. A trusted project adds its own from .agents/skills and ",
+        ".freehand/skills. New conversations are told about them, and /name uses one.",
+    ]), k.t13_muted)
+    if !s.skills.open { return }
+    v.spacer("s1", .Fixed(1.0), .Fixed(12.0))
+    v.text("write", if s.skills.old.is_empty() { "Write a skill" } else { "Change ${s.skills.old}" }, k.t16_strong)
+    let st = field_style(mut v, s.skills.name.value.is_empty(), k)
+    v.text_field("name", "release-notes", s.skills.name, ui.FieldSpec { style: st }) { move c =>
+        Msg.Skill(.Name(move c))
+    }
+    v.on_key(.Escape, ui.Mods {}, .Close)
+    let box = v.style(ui.Style { radius: 8.0, bg: .Some(k.p.bg), border_w: 1.0, border: .Some(k.p.edge),
+        pad: ui.Insets.xy(12.0, 10.0) })
+    v.row("text-box", ui.Box { style: box }) { mut v =>
+        let room = skill_text_width(v.width())
+        let l = s.skills.text.layout(mut v, room)
+        draw_writer(mut v, "text", "---", s.skills.text, l, false, k) { move act, top =>
+            .Skill(.Write { act, top })
+        }
+        v.on_key(.Escape, ui.Mods {}, .Close)
+    }
+    v.text("review", "Review a skill before you save it: conversations follow it.", k.t13_muted)
+    v.row("buttons", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+        push_button(mut v, "cancel", "Cancel", .Quiet, k, .Skill(.Cancel))
+        push_button(mut v, "save", "Save skill", .Primary, k, .Skill(.Save))
+    }
+}

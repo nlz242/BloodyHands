@@ -64,7 +64,12 @@ priv fn use_clipboard(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) need
         let .Some(ix) = r.find_slot(ui.app.MAIN) else { return }
         let .Some(slot) = r.take_slot(ix) else { return }
         if t is .Copy(text) { let _ = slot.sh.clipboard_write(text) }
-        if t is .Paste && slot.sh.clipboard_read() is .Some(text) { s.draft.act(.Insert(text)) }
+        if t is .Paste && slot.sh.clipboard_read() is .Some(text) {
+            if s.over is .Settings { s.skills.text.act(.Insert(text)) } else {
+                s.draft.act(.Insert(text))
+                s.hint()
+            }
+        }
         r.restore_slot(ix, slot)
     }
 }

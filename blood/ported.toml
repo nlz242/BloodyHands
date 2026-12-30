@@ -35,11 +35,11 @@ upstream = "src/freehand/prompt.md"
 blood = ["app/prompt.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
-# Starting a session: its files and the environment part of its first message. Trusted folders, AGENTS.md, skills, MCP
-# servers and titles written by a model are not ported.
+# Starting a session: its files and the environment part of its first message. Its trusted folders, AGENTS.md
+# and skills too. MCP servers and titles written by a model are not ported.
 [[port]]
 upstream = "src/freehand/session.py"
-blood = ["app/store.blood"]
+blood = ["app/store.blood", "app/context.blood", "app/skills.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 # Only the list of models of a service with an API key, or with none.
@@ -48,8 +48,13 @@ upstream = "src/freehand/runtime/auth.py"
 blood = ["agent/models.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
-# The window's look: colours, sizes, icons, layout and the names of its pages. The side panel has Activity only, and
-# Context, MCP servers and Skills say that they are not here yet.
+[[port]]
+upstream = "src/freehand/usercommands.py"
+blood = ["app/commands.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# The window's look: colours, sizes, icons, layout and the names of its pages. The side panel has Files and
+# Activity only, and Context and MCP servers say that they are not here yet.
 [[port]]
 upstream = "src/freehand/web/app.css"
 blood = ["app/theme.blood", "app/view.blood", "app/chat.blood", "app/menus.blood", "app/settings.blood"]

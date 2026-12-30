@@ -1,7 +1,7 @@
 /// The desktop app: one window, no command line.
 Package {
     name: "bloodyhands"
-    version: "0.0.5"
+    version: "0.0.6"
     entry: "bloodyhands.main"
     deps: [
         Dep { name: "agent", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }

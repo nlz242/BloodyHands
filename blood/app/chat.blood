@@ -109,9 +109,18 @@ priv fn composer_box(s: State, k: Look, mut v: ui.View<Msg>) {
             pad: ui.Insets { left: 6.0, top: 10.0, right: 10.0, bottom: 9.0, specified: true } })
         v.col("box", ui.Box { style: st }) { mut v =>
             let room = ui.Insets { left: 10.0, top: 7.0, right: 10.0, bottom: 16.0, specified: true }
+            let hinting = !s.hints.shown.is_empty() && s.over is .None
             v.row("around", ui.Box { pad: room }) { mut v =>
-                draw_writer(mut v, "draft", "Ask anything, or describe a task", s.draft, s.writing(mut v), k)
-                v.on_key(.Enter, ui.Mods {}, .Send)
+                draw_writer(mut v, "draft", "Ask anything, or describe a task", s.draft, s.writing(mut v), hinting, k) {
+                    move act, top => .Write { act, top }
+                }
+                v.on_key(.Enter, ui.Mods {}, if hinting { .HintTake } else { .Send })
+                if hinting {
+                    v.on_key(.Tab, ui.Mods {}, .HintTake)
+                    v.on_key(.Up, ui.Mods {}, .HintUp)
+                    v.on_key(.Down, ui.Mods {}, .HintDown)
+                    v.on_key(.Escape, ui.Mods {}, .HintClose)
+                }
             }
             v.row("line", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 v.spacer("push", .Fill, .Fixed(1.0))

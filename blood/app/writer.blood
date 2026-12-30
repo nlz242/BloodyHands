@@ -323,7 +323,9 @@ pub fn Writer.shown(w: Writer) -> str {
 
 pub fn visible_rows(l: Layout) -> u64 { if l.rows.len() > MOST_ROWS { MOST_ROWS } else { l.rows.len() } }
 
-pub fn draw_writer(mut v: ui.View<Msg>, key: str, hint: str, w: Writer, l: Layout, k: Look) {
+/// With `hinting`, a list is open at the box, and the keys that move in it are left to the caller.
+pub fn draw_writer(mut v: ui.View<Msg>, key: str, hint: str, w: Writer, l: Layout, hinting: bool, k: Look,
+    send: fn(move Act, u64) -> Msg) {
     let text = w.shown()
     let middle = w.composing.len() > 0
     let caret = l.stop(if middle { w.start() + w.composing.len() } else { w.caret })
@@ -380,7 +382,9 @@ pub fn draw_writer(mut v: ui.View<Msg>, key: str, hint: str, w: Writer, l: Layou
             // Alt with a letter is a shortcut, not writing. AltGr comes without Alt here.
             .Text { text } => if e.mods.opt { .None } else { .Some(.Insert(text.clone())) },
             .Composing { text, .. } => .Some(.Compose(text.clone())),
-            .Key { key, .. } => key_act(w, l, key, e.mods),
+            .Key { key, .. } => if hinting && (key is .Up | .Down) && !e.mods.shift { .None } else {
+                key_act(w, l, key, e.mods)
+            },
             .Wheel { dy, .. } => {
                 let last = l.rows.len() - most
                 let up = if top > 2 { top - 2 } else { 0 }
@@ -391,7 +395,7 @@ pub fn draw_writer(mut v: ui.View<Msg>, key: str, hint: str, w: Writer, l: Layou
             .Blur => .Some(.Focus(false)),
             _ => .None,
         }
-        if act is .Some(a) { .Send(.Write { act: a, top }) } else { .Pass }
+        if act is .Some(a) { .Send(send(move a, top)) } else { .Pass }
     }
 }
 

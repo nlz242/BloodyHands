@@ -83,7 +83,7 @@ priv fn section(s: State, k: Look, mut v: ui.View<Msg>) {
             }
         },
         .Servers => empty_card(mut v, "MCP servers are not in BloodyHands yet.", k),
-        .Skills => empty_card(mut v, "Skills are not in BloodyHands yet.", k),
+        .Skills => skills_page(s, k, mut v),
         .Usage => usage(s, k, mut v),
         .Workspaces => workspaces(s, k, mut v),
         .Trash => trash(s, k, mut v),
@@ -185,7 +185,8 @@ priv fn appearance(s: State, k: Look, mut v: ui.View<Msg>) {
 priv fn shortcut_list(k: Look, mut v: ui.View<Msg>) {
     let all: Vec<(str, str)> = [("New conversation", "Ctrl+N"), ("Go anywhere", "Ctrl+K"), ("Settings", "Ctrl+,"),
         ("Show or hide the sidebar", "Ctrl+B"), ("Side panel", "Ctrl+Alt+B"), ("Files", "Alt+1"), ("Activity", "Alt+4"),
-        ("New line in a message", "Shift+Enter"), ("Close what is open", "Esc")]
+        ("New line in a message", "Shift+Enter"), ("Commands and skills", "/"), ("A file of the project", "@"),
+        ("Close what is open", "Esc")]
     card(mut v, "keys", k) { mut v =>
         for i in 0..all.len() {
             if i > 0 { line(mut v, "line-$i", k) }
