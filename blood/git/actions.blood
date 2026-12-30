@@ -1,0 +1,153 @@
+/// The Git panel's buttons as one request and one answer, so that a slow one (a push asks the network, a commit runs
+/// hooks) can run in a process of its own while the window keeps working.
+namespace gitflow
+
+@derive(std.Json)
+pub struct Request {
+    pub action: str,
+    pub paths: Vec<str> = [],
+    pub branch: str = "",
+    /// Where a new worktree's branch starts.
+    pub base: str = "",
+    pub message: str = "",
+    pub title: str = "",
+    pub body: str = "",
+    /// The push target that the person was shown.
+    pub expect: Option<str> = .None,
+    /// The remote chosen for a branch that has no upstream.
+    pub upstream: Option<str> = .None,
+    pub name: str = "",
+    pub url: str = "",
+    pub path: str = "",
+    /// The person confirmed it, which what cannot be taken back or leaves this computer needs.
+    pub confirmed: bool = false,
+    /// The folders that conversations and terminals work in, which must not be removed.
+    pub in_use: Vec<str> = [],
+}
+
+@derive(std.Json)
+pub struct Answer { pub ok: bool = false, pub problem: str = "", pub done: Done = Done {} }
+
+/// Carries out a request, and says what went wrong instead of failing. No agent may be working in `cwd`: the caller
+/// knows that.
+pub fn answer(home: str, cwd: str, r: Request) -> Answer needs { Machine } {
+    try { Answer { ok: true, done: act_on(home, cwd, r)? } } catch {
+        Refused { message, .. } => Answer { problem: message.clone() },
+    }
+}
+
+const PUSH: str = "Confirm the push."
+const REMOTE: str = "Confirm the remote operation."
+
+pub fn act_on(home: str, cwd: str, r: Request) -> Done needs { Machine } fails { Refused } {
+    let root = git_root(cwd)?
+    let printed = match r.action {
+        "stage" | "unstage" | "discard" => change_files(root, r)?,
+        "commit" => commit(root, r.message)?,
+        "commit-all" => commit_all(root, r.message)?,
+        "commit-push" => {
+            require(r.confirmed, PUSH)?
+            let made = commit_all(root, r.message)?
+            "$made${push(root, .None, r.expect)?}"
+        },
+        "push" => {
+            require(r.confirmed, PUSH)?
+            push(root, r.upstream, r.expect)?
+        },
+        "create-pr" => {
+            require(r.confirmed, PUSH)?
+            let made = if r.message.trim().is_empty() { "" } else { commit_all(root, r.message)? }
+            let done = create_pr(root, r.title, r.body, r.expect)?
+            done.output = "$made${done.output}"
+            return done
+        },
+        "merge-back" => {
+            require(r.confirmed, "Confirm the merge.")?
+            return merge_back(root)?
+        },
+        "fetch" => {
+            require(r.confirmed, REMOTE)?
+            git(root, ["fetch"], LONG_S)?
+        },
+        "pull" => {
+            require(r.confirmed, REMOTE)?
+            git(root, ["pull", "--ff-only"], LONG_S)?
+        },
+        "switch" => git(root, ["switch", branch_name(root, r.branch)?], LONG_S)?,
+        "branch" => git(root, ["switch", "-c", branch_name(root, r.branch)?], LONG_S)?,
+        "merge" => git(root, ["merge", "--no-edit", branch_name(root, r.branch)?], LONG_S)?,
+        "branch-delete" => {
+            let name = branch_name(root, r.branch)?
+            require(r.confirmed, "Confirm deleting the merged branch.")?
+            git(root, ["branch", "--delete", "--", name])?
+        },
+        "worktree-add" => return new_worktree(home, root, r.branch, r.base)?,
+        "worktree-remove" => remove_worktree(root, r)?,
+        "remote-add" | "remote-remove" => change_remote(root, r)?,
+        "stash" => stash(root, ["push", "-u"])?,
+        "stash-pop" => stash(root, ["pop"])?,
+        _ => fail refused("Unknown Git operation."),
+    }
+    Done { output: printed }
+}
+
+/// With literal paths, Git 2.43 saves untracked files in the stash but leaves them in place too, and the stash can then
+/// not be taken back.
+priv fn stash(root: str, args: [str]) -> str needs { std.sys.Env, std.sys.Process } fails { Refused } {
+    run(root, words(words(GIT, ["stash"]), args), LONG_S, false)?
+}
+
+priv fn change_files(root: str, r: Request) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
+    let paths: Vec<str> = []
+    for p in r.paths { paths.push(git_entry(root, p)?) }
+    require(!paths.is_empty(), "Select at least one file.")?
+    if r.action == "stage" { return git(root, words(["add", "--"], paths))? }
+    if r.action == "discard" {
+        require(r.confirmed, "Confirm discarding these unstaged changes.")?
+        return git(root, words(["restore", "--worktree", "--"], paths))?
+    }
+    // Before the first commit there is nothing to restore the index from.
+    let empty = look(root, ["rev-parse", "--verify", "HEAD"]).is_empty()
+    git(root, words(if empty { ["rm", "--cached", "--"] } else { ["restore", "--staged", "--"] }, paths))?
+}
+
+/// Removes a clean worktree. Git itself refuses one with changes.
+priv fn remove_worktree(root: str, r: Request) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
+    let target = real(r.path)
+    let known = false
+    for w in worktrees(root)? { if same_path(real(w.path), target) { known = true } }
+    require(!r.path.is_empty() && known, "Unknown worktree.")?
+    require(!same_path(target, root), "Cannot remove the current worktree.")?
+    require(r.confirmed, "Confirm removing the clean worktree.")?
+    for folder in r.in_use {
+        require(!same_path(real(folder), target),
+            "Move the conversations in this worktree to the trash, and close its terminals, before removing it.", 409)?
+    }
+    git(root, ["worktree", "remove", "--", target])?
+}
+
+priv fn change_remote(root: str, r: Request) -> str needs { std.sys.Env, std.sys.Process } fails { Refused } {
+    let plain = made_of(r.name, ".-") && word_byte(r.name.byte(0)) && !r.name.starts_with("_")
+    require(plain, "Choose a valid remote name.")?
+    require(r.confirmed, "Confirm the remote configuration change.")?
+    if r.action == "remote-remove" { return git(root, ["remote", "remove", r.name.clone()])? }
+    require(remote_address(r.url), "Use an HTTPS or user@host:repository Git URL, without a password in it.")?
+    git(root, ["remote", "add", r.name.clone(), r.url.clone()])?
+}
+
+/// Whether an address is one that a person would give: https:// without credentials, or user@host:path. Others can
+/// name a program to run.
+pub fn remote_address(url: str) -> bool {
+    if url.starts_with("https://") {
+        let rest = url[8..url.len()].clone()
+        let host = rest.split("/")[0].clone()
+        return made_of(host.replace(":", ""), ".-") && !rest.contains("?") && !rest.contains("#")
+            && !has_control(rest) && !rest.contains(" ")
+    }
+    let parts = url.split(":")
+    if parts.len() != 2 || !made_of(parts[1], "./-") { return false }
+    let who = parts[0].split("@")
+    who.len() == 2 && made_of(who[0], ".-") && made_of(who[1], ".-") && !who[0].starts_with("-")
+}

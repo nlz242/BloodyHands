@@ -12,6 +12,7 @@ upstream merges cleanly.
 | `app/` | The window, and the process that it starts for each turn |
 | `mcp/` | MCP servers: their settings, how to reach them, and signing in to them |
 | `compare/` | Runs the Python and Blood agents on the same scripted sessions and compares them |
+| `git/` | Git status, commits and branches, and the file checkpoints that undo a turn |
 | `upstream/` | Lists the ported upstream files that changed since they were ported |
 | `ported.toml` | Which upstream files are ported, and the commit each port matches |
 

@@ -1,0 +1,7 @@
+/// Git for the person, not for the model: the Git panel, the header's one-click action, worktrees, and the snapshots of
+/// the working folder that undo goes back to. It has no user interface.
+Package {
+    name: "gitflow"
+    version: "0.0.1"
+    caps: [.Clock, .Env, .Fs, .Process, .Random]
+}

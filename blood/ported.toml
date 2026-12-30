@@ -88,3 +88,37 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 upstream = "src/freehand/cli.py"
 blood = ["mcp/command.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# Left out: remembering pull requests for a minute, and telling related worktrees apart.
+[[port]]
+upstream = "src/freehand/gitflow.py"
+blood = ["git/flow.blood", "git/status.blood", "git/run.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# Left out: the index kept warm between turns, stores made by older FreeHand versions, giving up on a folder after
+# repeated timeouts, links on Windows, and the check of free disk space there.
+[[port]]
+upstream = "src/freehand/snapshots.py"
+blood = ["git/snapshots.blood", "git/restore.blood", "git/gate.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+[[port]]
+upstream = "src/freehand/snapshot_gc.py"
+blood = ["git/sweep.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+[[port]]
+upstream = "src/freehand/gitpaths.py"
+blood = ["git/run.blood", "git/status.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+[[port]]
+upstream = "src/freehand/safepath.py"
+blood = ["git/restore.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# Its Git actions only.
+[[port]]
+upstream = "src/freehand/workbench.py"
+blood = ["git/actions.blood", "git/status.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
