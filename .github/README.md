@@ -46,18 +46,21 @@ little tested:
 - Signing in with a Google account, gateways that need an account, and sending a message into a reply that is still
   running have only been tested against stand-ins for those services.
 - The interface comes in 16 languages, but texts that FreeHand does not have are only translated into French.
-- There are no releases and no automatic updates.
+- There are no automatic updates.
 - Linux and Windows builds are tested on every change. macOS has never been tried.
 
 ## Try it
 
-**On Windows,** the quickest way is a build from GitHub, which needs a GitHub account:
+**On Windows,** the quickest way is [the latest release](https://github.com/nlz242/BloodyHands/releases/latest), whose
+notes say which FreeHand commit it matches:
 
 1. Install [Git for Windows](https://git-scm.com/download/win). The agent runs its commands in Git Bash.
-2. Open the latest successful run on the `blood` branch under
-   [Actions](https://github.com/nlz242/BloodyHands/actions/workflows/bloodyhands.yml?query=branch%3Ablood+is%3Asuccess).
-3. Download `bloodyhands-windows` at the bottom of the page, unzip it and open `bloodyhands.exe`. The program is not
-   signed, so Windows may warn you about it.
+2. Download `bloodyhands-windows-x86_64.zip`, unzip it and open `bloodyhands.exe`. The program is not signed, so Windows
+   may warn you about it.
+
+Builds of newer changes are under
+[Actions](https://github.com/nlz242/BloodyHands/actions/workflows/bloodyhands.yml?query=branch%3Ablood+is%3Asuccess), at
+the bottom of each run's page. Downloading those needs a GitHub account.
 
 **From source,** you need Blood **0.0.26**, because other versions may not compile this code:
 
