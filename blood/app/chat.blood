@@ -12,6 +12,7 @@ priv fn chat_page(s: State, k: Look, mut v: ui.View<Msg>) {
         v.spacer("lift", .Fixed(1.0), .Fixed(LIFT))
         return
     }
+    find_bar(s, k, mut v)
     let side = v.style(ui.Style { pad: ui.Insets.xy(24.0, 0.0) })
     v.scroll("talk", ui.Box { h: .Fill, style: side }) { mut v =>
         // A scrolling box puts what it holds at its left, so a row centres the column.
@@ -69,7 +70,7 @@ priv fn talk(s: State, k: Look, mut v: ui.View<Msg>) {
     let from = if s.entries.len() > s.shown { s.entries.len() - s.shown } else { 0 }
     if from > 0 { push_button(mut v, "earlier", "Show earlier ($from)", .Quiet, k, .Earlier) }
     for i in from..s.entries.len() {
-        v.col_ix(i, ui.Box {}) { mut v => entry(s, s.entries[i], i, k, mut v) }
+        v.col_ix(i, ui.Box {}) { mut v => entry(s, s.entries[i], i, .None, k, mut v) }
     }
     if !s.live.is_empty() { v.col("live", ui.Box {}) { mut v => markdown(s, s.live, wide, k, mut v) } }
     if s.is_working() {
@@ -193,17 +194,18 @@ priv fn round_button(name: str, label: str, size: f32, ready: bool, k: Look, mut
     }
 }
 
-priv fn entry(s: State, e: Entry, i: u64, k: Look, mut v: ui.View<Msg>) {
+/// Draws one entry; `inside` is its place in the fold that is entry `i`.
+priv fn entry(s: State, e: Entry, i: u64, inside: Option<u64>, k: Look, mut v: ui.View<Msg>) {
     match e {
         .User { text, pictures, n } => v.row("user", ui.Box { justify: .End, align: .Center, gap: 6.0 }) { mut v =>
             if n is .Some(at) && !s.is_working() {
                 let label = "Go back to before this message"
                 icon_button(mut v, "rewind", "rewind", 26.0, label, false, k, .Ask(.Back(at)))
             }
-            sent(s, text, pictures, i, k, mut v)
+            sent(s, text, pictures, i, s.sought(i, inside), k, mut v)
         },
         .Reply { text, at } => v.col("reply", ui.Box { gap: 10.0 }) { mut v =>
-            markdown(s, text, column(s, v.width()).1, k, mut v)
+            markdown(s, text, column(s, v.width()).1, k, mut v, s.sought(i, inside))
             if !at.is_empty() {
                 v.row("foot", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                     let done = s.copied == text
@@ -225,13 +227,16 @@ priv fn entry(s: State, e: Entry, i: u64, k: Look, mut v: ui.View<Msg>) {
         .Edited { what, note } => edited_line(what, note, k, mut v),
         .Note { text } => v.text("note", text, k.t13_muted),
         .Problem { text } => v.text("problem", text, k.problem),
-        .Worked { id, inside, took } => work_fold(s, id, inside, took, i, k, mut v),
-        .Command(c) => step(s.opened.contains(c.id), c, k, mut v),
+        .Worked { id, inside: all, took } => work_fold(s, id, all, took, i, k, mut v),
+        .Command(c) => {
+            let find = if inside.is_some() || s.finder.work { s.sought(i, inside) } else { Sought {} }
+            step(s.opened.contains(c.id), c, find, k, mut v)
+        },
     }
 }
 
 /// One command: a line that opens on what it printed.
-priv fn step(opened: bool, c: Command, k: Look, mut v: ui.View<Msg>) {
+priv fn step(opened: bool, c: Command, find: Sought, k: Look, mut v: ui.View<Msg>) {
     let running = c.state == "Running"
     v.col("command", ui.Box { gap: 6.0 }) { mut v =>
         let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(k.p.hover), pad: ui.Insets.xy(6.0, 0.0) })
@@ -252,14 +257,20 @@ priv fn step(opened: bool, c: Command, k: Look, mut v: ui.View<Msg>) {
         let whole = if c.command.contains("\n") { "${c.command}\n\n${c.output}" } else { c.output.clone() }
         let shown = if opened { whole.trim_end() } else if running { last_lines(c.output, 8) } else { "" }
         if opened && shown.is_empty() { shown = "No output" }
-        if !shown.is_empty() { code_block(shown, k, mut v) }
+        if opened && !find.words.is_empty() {
+            let here: Option<u64> = if find.part.is_some() { .Some(find.nth) } else { .None }
+            let code: Shape = .Code { lang: "", text: whole_command(c), lit: [] }
+            if marked(code, find.words, here).0 is .Code { text, lit: marks, .. } { code_block(text, k, mut v, marks) }
+        } else if !shown.is_empty() { code_block(shown, k, mut v) }
     }
 }
 
-priv fn code_block(text: str, k: Look, mut v: ui.View<Msg>) {
+priv fn code_block(text: str, k: Look, mut v: ui.View<Msg>, marks: Vec<u8> = []) {
     let st = v.style(ui.Style { radius: 8.0, bg: .Some(k.p.codebg), border_w: 1.0, border: .Some(k.p.hair),
         pad: ui.Insets.xy(14.0, 10.0) })
-    v.col("code", ui.Box { style: st }) { mut v => v.text("text", text, k.code) }
+    v.col("code", ui.Box { style: st }) { mut v =>
+        if marks.is_empty() { v.text("text", text, k.code) } else { lit_lines(text.lines(), marks, k, mut v) }
+    }
 }
 
 pub fn last_lines(s: str, most: u64) -> str {

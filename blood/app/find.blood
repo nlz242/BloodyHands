@@ -1,0 +1,356 @@
+/// Finds words in the open conversation: a bar under the header, and marks on what matches. The matches are counted in
+/// the same order in which they are drawn. FreeHand's page does this in web/app.js.
+namespace bloodyhands
+
+/// Where a match is: an entry, the one inside when that entry is a fold, the part of its text, which match of that part
+/// it is, and how far down the part.
+pub struct Hit { pub entry: u64, pub inside: Option<u64> = .None, pub part: u64 = 0, pub nth: u64 = 0, pub down: f32 = 0.0 }
+
+pub struct Finder {
+    pub open: bool = false,
+    pub field: ui.TextField = ui.TextField {},
+    /// Also looks at commands, what they printed, and what the model said on the way.
+    pub work: bool = false,
+    pub hits: Vec<Hit> = [],
+    pub at: u64 = 0,
+    /// Nothing matches in the conversation, but something does in the work.
+    pub only_work: bool = false,
+    /// For how many more frames the match may be moved into view: what it is in may have to unfold first.
+    pub reveal: u64 = 0,
+}
+
+pub enum FindMsg { Open, Type(ui.FieldChange), Next, Back, Scope(bool), Close }
+
+/// What to mark in one text: the words in small letters, and the match that the person is at.
+pub struct Sought { pub words: str = "", pub part: Option<u64> = .None, pub nth: u64 = 0 }
+
+pub fn find_field_id() -> ui.Id { main_id().child("find").child("field") }
+
+pub fn State.on_find(mut s: State, move m: FindMsg, mut cmds: ui.Cmds<Msg>) {
+    match move m {
+        .Open => {
+            if s.current.is_empty() { return }
+            s.over = .None
+            s.finder.open = true
+            s.finder.field.select_all()
+            s.finder.at = 0
+            s.find_again()
+            s.show_hit()
+            cmds.focus(find_field_id())
+        },
+        .Type(change) => {
+            let _ = s.finder.field.apply_change(change)
+            s.finder.at = 0
+            s.find_again()
+            s.show_hit()
+        },
+        .Next => s.step_hit(1),
+        .Back => s.step_hit(std.num.max(s.finder.hits.len(), 1) - 1),
+        .Scope(work) => {
+            s.finder.work = work
+            s.finder.at = 0
+            s.find_again()
+            s.show_hit()
+            cmds.focus(find_field_id())
+        },
+        .Close => {
+            s.finder.open = false
+            s.finder.work = false
+            s.finder.hits = []
+            cmds.focus(draft_id())
+        },
+    }
+}
+
+priv fn State.step_hit(mut s: State, by: u64) {
+    let n = s.finder.hits.len()
+    if n == 0 { return }
+    s.finder.at = (s.finder.at + by) % n
+    s.show_hit()
+}
+
+priv fn State.words(s: State) -> str {
+    if s.finder.open { std.text.ascii_lower_str(s.finder.field.value) } else { "" }
+}
+
+/// Finds the matches again, because the words or the conversation changed.
+pub fn State.find_again(mut s: State) {
+    s.finder.only_work = false
+    let words = s.words()
+    if words.is_empty() { s.finder.hits = []; return }
+    s.finder.hits = hits_in(s.entries, words, s.finder.work)
+    if s.finder.hits.is_empty() && !s.finder.work { s.finder.only_work = !hits_in(s.entries, words, true).is_empty() }
+    if s.finder.at >= s.finder.hits.len() { s.finder.at = 0 }
+}
+
+pub fn hits_in(all: Vec<Entry>, words: str, work: bool) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    for i in 0..all.len() {
+        match all[i] {
+            .Worked { inside, .. } => if work {
+                for j in 0..inside.len() { hits_of(inside[j], i, .Some(j), words, true, mut out) }
+            },
+            _ => hits_of(all[i], i, .None, words, work, mut out),
+        }
+    }
+    out
+}
+
+priv fn hits_of(e: Entry, entry: u64, inside: Option<u64>, words: str, work: bool, mut out: Vec<Hit>) {
+    let parts: Vec<Chunk> = match e {
+        .User { text, .. } => [Chunk { part: plain_text(split_files(text).0) }],
+        .Reply { text, .. } => pieces(text),
+        .Command(c) => if work { [Chunk { part: .Code { lang: "", text: whole_command(c), lit: [] } }] } else { [] },
+        _ => [],
+    }
+    for p in 0..parts.len() {
+        let (_, places) = marked(parts[p].part, words, .None)
+        for n in 0..places.len() { out.push(Hit { entry, inside, part: p, nth: n, down: places[n] }) }
+    }
+}
+
+pub fn plain_text(text: str) -> Shape { .Text { runs: [Run { text: text.clone() }], level: 0 } }
+
+/// What an opened command shows while something is searched for.
+pub fn whole_command(c: Command) -> str { "${c.command}\n\n${c.output}".trim_end() }
+
+/// Unfolds what the match is in, and has it scrolled into view.
+pub fn State.show_hit(mut s: State) {
+    if s.finder.hits.is_empty() { return }
+    let h = s.finder.hits[s.finder.at].clone()
+    if h.entry >= s.entries.len() { return }
+    let open: Vec<str> = []
+    match s.entries[h.entry] {
+        .Worked { id, inside, .. } => {
+            open.push(id.clone())
+            if h.inside is .Some(j) && inside[j] is .Command(c) { open.push(c.id.clone()) }
+        },
+        .Command(c) => open.push(c.id.clone()),
+        .User { .. } => open.push("message${h.entry}"),
+        _ => (),
+    }
+    for id in open { if !s.opened.contains(id) { s.opened.push(id.clone()) } }
+    let from_end = s.entries.len() - h.entry
+    if s.shown < from_end { s.shown = from_end + 5 }
+    s.follow = false
+    s.finder.reveal = 6
+}
+
+/// The place on the screen that a match is in.
+pub fn hit_id(s: State, h: Hit) -> ui.Id {
+    let at = main_id().child("talk").child("middle").child("column").index(h.entry)
+    let e = s.entries[h.entry].clone()
+    if h.inside is .Some(j) && e is .Worked { inside, .. } {
+        at = at.child("work").index(j)
+        e = inside[j].clone()
+    }
+    match e {
+        .User { .. } => at.child("user").child("sent").child("bubble"),
+        .Command(_) => at.child("command").child("code"),
+        _ => at.child("reply").child("md").child("part").index(h.part),
+    }
+}
+
+/// What to mark in the text of an entry, or of one inside a fold.
+pub fn State.sought(s: State, entry: u64, inside: Option<u64>) -> Sought {
+    let words = s.words()
+    if words.is_empty() || s.finder.hits.is_empty() { return Sought {} }
+    let h = s.finder.hits[s.finder.at]
+    // Unfolded work is marked only when it is searched too.
+    if inside.is_some() && !s.finder.work { return Sought {} }
+    if h.entry != entry || h.inside != inside { return Sought { words } }
+    Sought { words, part: .Some(h.part), nth: h.nth }
+}
+
+/// The parts of a text with their matches marked.
+pub fn lit(move all: Vec<Chunk>, find: Sought) -> Vec<Chunk> {
+    if find.words.is_empty() { return all }
+    let out: Vec<Chunk> = []
+    for i in 0..all.len() {
+        let here: Option<u64> = if find.part == .Some(i) { .Some(find.nth) } else { .None }
+        let (part, _) = marked(all[i].part, find.words, here)
+        out.push(Chunk { part, ..all[i].clone() })
+    }
+    out
+}
+
+/// A text with its matches marked, `here` being the one that the person is at, and how far down each match is.
+pub fn marked(part: Shape, words: str, here: Option<u64>) -> (Shape, Vec<f32>) {
+    let places: Vec<f32> = []
+    let out: Shape = match part {
+        .Text { runs, level } => {
+            let size = 0u64
+            for r in runs { size += r.text.len() }
+            .Text { runs: lit_runs(runs, words, here, 0.0, 1.0 / (size + 1).to_f64().to_f32(), mut places), level }
+        },
+        .Code { lang, text, .. } => {
+            let lines = text.lines()
+            let marks: Vec<u8> = []
+            for i in 0..lines.len() {
+                let mark: u8 = 0
+                for _ in matches_in(lines[i], words) {
+                    mark = if here == .Some(places.len()) || mark == 2 { 2 } else { 1 }
+                    places.push((i.to_f64() / lines.len().to_f64()).to_f32())
+                }
+                marks.push(mark)
+            }
+            if places.is_empty() { marks = [] }
+            .Code { lang: lang.clone(), text: text.clone(), lit: marks }
+        },
+        .Table { head, rows, sides } => {
+            let n = (rows.len() + 1).to_f64().to_f32()
+            let top: Vec<Vec<Run>> = []
+            for c in head { top.push(lit_runs(c, words, here, 0.0, 0.0, mut places)) }
+            let body: Vec<Vec<Vec<Run>>> = []
+            for r in 0..rows.len() {
+                let row: Vec<Vec<Run>> = []
+                let down = (r + 1).to_f64().to_f32() / n
+                for c in rows[r] { row.push(lit_runs(c, words, here, down, 0.0, mut places)) }
+                body.push(row)
+            }
+            .Table { head: top, rows: body, sides: sides.clone() }
+        },
+        .Quote(inside) => {
+            let all: Vec<Chunk> = []
+            let n = inside.len().to_f64().to_f32()
+            for i in 0..inside.len() {
+                let before = places.len()
+                let next: Option<u64> = if here is .Some(h) && h >= before { .Some(h - before) } else { .None }
+                let (one, found) = marked(inside[i].part, words, next)
+                for d in found { places.push((i.to_f64().to_f32() + d) / n) }
+                all.push(Chunk { part: one, ..inside[i].clone() })
+            }
+            .Quote(all)
+        },
+        .Picture { path, label } => .Picture { path: path.clone(), label: label.clone() },
+        .Rule => .Rule,
+    }
+    (out, places)
+}
+
+/// Where the words begin in a text.
+pub fn matches_in(text: str, words: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if words.is_empty() { return out }
+    // Only the letters of ASCII change, so that places in the text stay the same.
+    let low = std.text.ascii_lower_str(text)
+    let from = 0u64
+    while from + words.len() <= low.len() {
+        let next = low[from..].find(words) ?? low.len()
+        if next >= low.len() { break }
+        out.push(from + next)
+        from += next + words.len()
+    }
+    out
+}
+
+/// The runs, cut where a match begins and ends. A match can go over several.
+priv fn lit_runs(runs: Vec<Run>, words: str, here: Option<u64>, down: f32, each: f32, mut places: Vec<f32>) -> Vec<Run> {
+    let whole = std.text.Builder.new()
+    for r in runs { whole.push_str(r.text) }
+    let found = matches_in(whole.to_str(), words)
+    if found.is_empty() { return runs.clone() }
+    let first = places.len()
+    for at in found { places.push(down + at.to_f64().to_f32() * each) }
+    let out: Vec<Run> = []
+    let start = 0u64
+    for r in runs {
+        let end = start + r.text.len()
+        let at = start
+        for m in 0..found.len() {
+            let (from, to) = (std.num.max(found[m], at), std.num.min(found[m] + words.len(), end))
+            if from >= to { continue }
+            if from > at { out.push(Run { text: r.text[at - start..from - start].clone(), ..r.clone() }) }
+            let hit: u8 = if here == .Some(first + m) { 2 } else { 1 }
+            out.push(Run { text: r.text[from - start..to - start].clone(), hit, ..r.clone() })
+            at = to
+        }
+        if at < end { out.push(Run { text: r.text[at - start..end - start].clone(), ..r.clone() }) }
+        start = end
+    }
+    out
+}
+
+/// The background of a match, stronger for the one that the person is at.
+pub fn hit_ink(hit: u8, under: ui.Color, k: Look) -> ui.Color {
+    ui.Color.over_srgb(under, k.p.amber, if hit == 2 { 0.55 } else { 0.22 })
+}
+
+/// Lines of plain code, with those marked that have a match.
+pub fn lit_lines(lines: Vec<str>, marks: Vec<u8>, k: Look, mut v: ui.View<Msg>) {
+    let marks: Vec<u8> = if marks.is_empty() { [0 for _ in lines] } else { marks.clone() }
+    let at = 0u64
+    while at < lines.len() {
+        let to = at + 1
+        // In parts, so that a long text is not laid out as one.
+        while to < lines.len() && marks[to] == marks[at] && to - at < 50 { to += 1 }
+        let st = if marks[at] == 0 { v.style(ui.Style {}) } else {
+            v.style(ui.Style { bg: .Some(hit_ink(marks[at], k.p.codebg, k)) })
+        }
+        v.col_ix(at, ui.Box { style: st }) { mut v =>
+            v.text("part", std.text.join(lines.slice(at, to), "\n"), k.code)
+        }
+        at = to
+    }
+}
+
+/// The bar, under the header.
+pub fn find_bar(s: State, k: Look, mut v: ui.View<Msg>) {
+    let f = s.finder
+    if !f.open { return }
+    let pad = ui.Insets { left: 24.0, top: 0.0, right: 16.0, bottom: 8.0, specified: true }
+    v.row("find", ui.Box { gap: 6.0, align: .Center, pad }) { mut v =>
+        let field = v.style(ui.Style { radius: 8.0, bg: .Some(k.p.raised), hover_bg: .Some(k.p.raised), border_w: 1.0,
+            border: .Some(k.p.edge), color: .Some(if f.field.value.is_empty() { k.p.faint } else { k.p.ink }),
+            caret_ink: .Some(k.p.ink), pad: ui.Insets.xy(10.0, 5.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+        v.text_field("field", "Find in this conversation", f.field, ui.FieldSpec { h: .Fixed(32.0), style: field }) {
+            move c => Msg.Find(.Type(move c))
+        }
+        v.on_key(.Enter, ui.Mods {}, .Find(.Next))
+        v.on_key(.Enter, ui.Mods { shift: true }, .Find(.Back))
+        v.on_key(.Escape, ui.Mods {}, .Find(.Close))
+        if f.only_work { push_button(mut v, "work", "Search agent work", .Quiet, k, .Find(.Scope(true))) }
+        let count = if f.field.value.is_empty() { "" } else if f.hits.is_empty() { "No matches" } else {
+            "${f.at + 1} of ${f.hits.len()}"
+        }
+        v.text_box("count", count, .Hug, .Hug, k.t12_muted)
+        let scope = if f.work { "Search only the conversation" } else { "Include agent work" }
+        icon_button(mut v, "scope", "filter", 28.0, scope, f.work, k, .Find(.Scope(!f.work)))
+        icon_button(mut v, "back", "up", 28.0, "Previous match", false, k, .Find(.Back))
+        icon_button(mut v, "next", "down", 28.0, "Next match", false, k, .Find(.Next))
+        icon_button(mut v, "close", "close", 28.0, "Close", false, k, .Find(.Close))
+    }
+}
+
+/// The keys of the bar. Outside of a conversation there is nothing to find.
+pub fn find_keys(s: State, mut v: ui.View<Msg>) {
+    if s.current.is_empty() { return }
+    v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .Find(.Open))
+    if !s.finder.open { return }
+    v.key(.Char { ch: 'g' }, ui.Mods { cmd: true }, .Find(.Next))
+    v.key(.Char { ch: 'g' }, ui.Mods { cmd: true, shift: true }, .Find(.Back))
+}
+
+/// Scrolls the conversation to the match that the person is at.
+priv fn reveal_hit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) {
+    if !s.finder.open || s.finder.hits.is_empty() { s.finder.reveal = 0; return }
+    let h = s.finder.hits[s.finder.at].clone()
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return }
+    let .Some(slot) = r.take_slot(ix) else { return }
+    let id = main_id().child("talk")
+    let now = slot.session.scene.now_ns
+    // While it still moves, the places are not where they will be.
+    if !slot.session.scene.eph.scroll_busy(now) {
+        s.finder.reveal -= 1
+        if slot.session.scene.scroll_range_of(id) is .Some(range) && slot.session.scene.rect_of(id) is .Some(view)
+            && slot.session.scene.rect_of(hit_id(s, h)) is .Some(at) {
+            let by = at.y + at.h * h.down + 10.0 - view.y - view.h / 2.0
+            let to = std.num.clamp(slot.session.scene.scroll_of(id) + by, 0.0, range.most)
+            let step = to - slot.session.scene.scroll_of(id)
+            if step.abs() > 2.0 { let _ = slot.session.scene.eph.scroll_by(id, step, range.most, now) }
+        }
+    }
+    slot.session.invalidate()
+    r.wake_now()
+    r.restore_slot(ix, move slot)
+}

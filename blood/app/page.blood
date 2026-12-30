@@ -76,7 +76,7 @@ priv fn chunks_html(all: Vec<Chunk>) -> str {
                 let said = runs_html(runs)
                 if level > 0 { "<h$level>$said</h$level>\n" } else if x.tight { said } else { "<p>$said</p>\n" }
             },
-            .Code { lang, text: code } => {
+            .Code { lang, text: code, .. } => {
                 let label = if lang.is_empty() { "" } else { "<div class=\"lang\">${escaped(lang)}</div>" }
                 "<div class=\"code\">$label<pre><code>${code_html(lang, code)}</code></pre></div>\n"
             },

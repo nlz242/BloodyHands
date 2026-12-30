@@ -1,0 +1,65 @@
+namespace bloodyhands
+
+priv fn talk_with_work() -> State {
+    let s = sample()
+    s.current = "a"
+    let ran = Command { id: "c1", command: "cat notes", output: "one\nThe Parser is here\nthree", state: "Done" }
+    s.entries = [
+        .User { text: "Teach the parser about separators", pictures: [], n: .None },
+        .Worked { id: "work-1", inside: [.Reply { text: "I look at the parser first.", at: "" }, .Command(ran)], took: 3.0 },
+        .Reply { text: "The **par**ser is done.\n\n```\nfn parser() {}\nend\n```\n\n> parser, Parser\n\n| a | b |\n|---|---|\n| x | parser |",
+            at: "10:00" },
+    ]
+    s
+}
+
+test "matches are found in the conversation, and in the work when that is asked for" {
+    let s = talk_with_work()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Find(.Open), mut cmds)
+    s.finder.field.set("PARSER")
+    s.find_again()
+    // The message, then the reply: words of two looks, code, a quote with two and a cell of a table.
+    assert [(h.entry, h.part, h.nth) for h in s.finder.hits] == [(0, 0, 0), (2, 0, 0), (2, 1, 0), (2, 2, 0), (2, 2, 1), (2, 3, 0)]
+    update(mut s, .Find(.Back), mut cmds)
+    assert s.finder.at == 5 && s.finder.reveal > 0 && !s.follow
+    update(mut s, .Find(.Next), mut cmds)
+    assert s.finder.at == 0
+    update(mut s, .Find(.Scope(true)), mut cmds)
+    assert s.finder.hits.len() == 8 && s.finder.hits[2].inside == .Some(1)
+    // Going to a match in a command unfolds the work and the command.
+    update(mut s, .Find(.Next), mut cmds)
+    update(mut s, .Find(.Next), mut cmds)
+    assert s.opened.contains("work-1") && s.opened.contains("c1")
+    let sc = scene(s)
+    for h in s.finder.hits { assert sc.rect_of(hit_id(s, h)).is_some() }
+    // Words that are only in the work are offered there.
+    update(mut s, .Find(.Scope(false)), mut cmds)
+    s.finder.field.set("cat notes")
+    s.find_again()
+    assert s.finder.hits.is_empty() && s.finder.only_work
+    let _ = scene(s)
+    update(mut s, .Find(.Close), mut cmds)
+    assert !s.finder.open && s.sought(0, .None).words.is_empty()
+}
+
+test "a match is cut out of the runs that it goes over" {
+    let runs: Vec<Run> = [Run { text: "The " }, Run { text: "par", strong: true }, Run { text: "ser, parser" }]
+    let (out, places) = marked(.Text { runs, level: 0 }, "parser", .Some(1))
+    assert places.len() == 2 && places[0] < places[1]
+    assert out is .Text { runs: cut, .. } && [(r.text.clone(), r.hit.to_u64()) for r in cut]
+        == [("The ", 0), ("par", 1), ("ser", 1), (", ", 0), ("parser", 2)]
+    assert matches_in("aaaa", "aa") == [0, 2] && matches_in("Été été", "té") == [2, 8] && matches_in("a", "").is_empty()
+}
+
+test "a comment on a line goes into the message that is being written" {
+    let s = sample()
+    let cmds = ui.Cmds.new<Msg>()
+    s.draft.set("Look at this.")
+    update(mut s, .Review(.Comment { path: "src/a.py", line: 12, quote: "x = 1" }), mut cmds)
+    assert s.over is .Ask && s.ask is .Some(a) && a.title == "Comment on src/a.py:12"
+    let _ = scene(s)
+    if s.ask.clone() is .Some(q) { let next = q.clone(); next.field.set("Name it better"); s.ask = .Some(next) }
+    update(mut s, .Ask(.Yes), mut cmds)
+    assert s.draft.text == "Look at this.\n\nReview: src/a.py:12\n```\nx = 1\n```\nName it better"
+}

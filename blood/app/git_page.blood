@@ -415,6 +415,7 @@ priv fn changed_files(g: GitPage, how: Settings, st: gitflow.Status, k: Look, mu
         one_line(mut v, "path", g.open, k.t12)
         v.text_box("which", if g.staged { "Staged" } else { "Working tree" }, .Hug, .Hug, k.t12_muted)
         let at = agent.native("${st.root}/${g.open}")
+        quiet_link(mut v, "comment", "Comment", k, .Review(.Comment { path: g.open.clone(), line: 0, quote: "" }))
         quiet_link(mut v, "look", "Preview", k, .LookAt(at.clone()))
         let line = if g.parts.is_empty() { 0 } else { first_change(g.parts[0]) }
         quiet_link(mut v, "edit", "Open in ${editor_name(how.editor)}", k, .Tool(.Open { path: at.clone(), line }))

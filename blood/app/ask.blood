@@ -3,6 +3,8 @@ namespace bloodyhands
 
 pub enum Then {
     Git(gitflow.Request), Undo, Revert(str)
+    /// A comment on a file, or on a line of it, for the next message.
+    Comment { path: str, line: u64, quote: str }
     /// The title of a conversation, and the name of a project.
     Title(str), Project(str)
     Trash(str)
@@ -76,6 +78,7 @@ pub fn State.on_ask(mut s: State, move m: AskMsg) {
             s.ask = .None
             match a.then {
                 .Undo => s.review_job(.Undo, ""),
+                .Comment { path, line, quote } => s.add_comment(path, line, quote, typed),
                 .Revert(path) => s.review_job(.Revert, path),
                 .Title(id) => s.todo.push(.Manage(.Name { id: id.clone(), title: typed })),
                 .Project(path) => s.renamed_project(path, typed),

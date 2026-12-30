@@ -99,6 +99,8 @@ pub enum Msg {
     /// Opens what a link in a text leads to.
     Follow(str)
     Keys(KeyMsg)
+    /// The bar that finds words in the conversation.
+    Find(FindMsg)
     Notify(bool)
     /// Changes how conversations talk.
     Talk(Talk)
@@ -262,6 +264,7 @@ pub struct State {
     pub settings: Settings = Settings {},
     pub links: Links = Links {},
     pub notice: str = "",
+    pub finder: Finder = Finder {},
     /// The folder dialog is open.
     pub choosing: bool = false,
     /// The commands whose output is shown.
@@ -335,6 +338,7 @@ pub fn State.found(s: State) -> Vec<Found> {
         msg: .Terminal(.Toggle) })
     all.push(Found { group: act.clone(), title: "Git", note: "Side panel", msg: .Panel(.Git) })
     if !s.current.is_empty() {
+        all.push(Found { group: act.clone(), title: "Find in this conversation", note: "Ctrl+F", msg: .Find(.Open) })
         all.push(Found { group: act.clone(), title: "Changes", note: "Side panel",
             msg: .Review(.Turn { commit: "", to: "" }) })
     }
@@ -595,6 +599,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.panel = .Files
             s.on_files(.Look(linked_file(s.work_folder(), to)))
         },
+        .Find(m) => s.on_find(move m, mut cmds),
         .Keys(m) => s.on_keys(move m, mut cmds),
         .Notify(on) => {
             s.settings.notify = on
@@ -731,6 +736,8 @@ pub fn choice(model: str, found: str, offered: Vec<str>) -> str {
 
 pub fn State.reset_view(mut s: State) {
     s.entries = []
+    s.finder.hits = []
+    s.finder.at = 0
     s.live = ""
     s.suggestion = ""
     s.form.take([])

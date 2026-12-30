@@ -20,7 +20,7 @@ pub const DEFAULT_KEYS: [(str, str, str); 10] = [
 ]
 
 /// Keys that editing, the window or the system uses.
-const RESERVED: [str; 13] = ["Q", "W", "R", "L", "T", "C", "V", "X", "Z", "A", "Y", "F", "S"]
+const RESERVED: [str; 14] = ["Q", "W", "R", "L", "T", "C", "V", "X", "Z", "A", "Y", "F", "G", "S"]
 
 /// Every shortcut with the person's own keys, where there are any.
 pub fn binds(own: Vec<(str, str)>) -> Vec<Bind> {

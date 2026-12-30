@@ -520,6 +520,7 @@ priv fn load(mut s: State) needs { std.sys.Clock, std.sys.Fs } {
     let journal = agent.read_optional("$dir/log/journal.jsonl") catch { std.sys.IoError { .. } => .None }
     let read = entries(dir, journal ?? "", working)
     if unfolded(read) >= unfolded(s.entries) || !working { s.entries = read }
+    s.find_again()
     s.live = ""
     if working && s.entries.len() > 0 {
         let live = agent.read_optional("$dir/.state/live.txt") catch { std.sys.IoError { .. } => .None }

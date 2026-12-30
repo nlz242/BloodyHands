@@ -30,6 +30,8 @@ pub enum ReviewMsg {
     Undo
     Revert(str)
     PutBack
+    /// Asks for a comment on a line, or on the whole file when that is 0.
+    Comment { path: str, line: u64, quote: str }
     /// Two columns or one, and wrapped lines or cut ones.
     Split
     Wrap
@@ -104,6 +106,12 @@ pub fn State.on_review(mut s: State, move m: ReviewMsg) {
                 then: .Revert(path) })
         },
         .PutBack => s.review_job(.PutBack, ""),
+        .Comment { path, line, quote } => {
+            let at = if line > 0 { "$path:$line" } else { path.clone() }
+            s.put(Ask { title: "Comment on $at", text: "It is added to your message, which is not sent yet.",
+                hint: "Describe the change you want", button: "Add to message",
+                then: .Comment { path, line, quote } })
+        },
         .Split => {
             s.settings.split = !s.settings.split
             s.todo.push(.SaveLook)
@@ -113,6 +121,15 @@ pub fn State.on_review(mut s: State, move m: ReviewMsg) {
             s.todo.push(.SaveLook)
         },
     }
+}
+
+/// Puts a comment on changed code in the box, after what is there.
+pub fn State.add_comment(mut s: State, path: str, line: u64, quote: str, said: str) {
+    let at = if line > 0 { "$path:$line" } else { path.clone() }
+    let code = if quote.trim().is_empty() { "" } else { "```\n${agent.head(quote, 4000)}\n```\n" }
+    let before = s.draft.text.trim_end()
+    s.draft.set("${if before.is_empty() { "" } else { "$before\n\n" }}Review: $at\n$code$said")
+    s.say("Comment added to your message")
 }
 
 priv fn files_word(n: u64) -> str { if n == 1 { "1 file" } else { "$n files" } }
@@ -230,6 +247,8 @@ priv fn file_changes(s: State, f: gitflow.FileChange, one: bool, k: Look, mut v:
         }
         v.row("tools", ui.Box { gap: 6.0 }) { mut v =>
             let at = agent.native("${s.work_folder()}/${f.path}")
+            quiet_link(mut v, "comment", "Comment", k,
+                .Review(.Comment { path: f.path.clone(), line: 0, quote: "" }))
             if f.status != "D" {
                 quiet_link(mut v, "look", "Preview", k, .LookAt(at.clone()))
                 let first = 0u64

@@ -99,7 +99,7 @@ priv fn work_fold(s: State, id: str, inside: Vec<Entry>, took: f64, i: u64, k: L
         }
         if open {
             for j in 0..inside.len() {
-                v.col_ix(j, ui.Box {}) { mut v => entry(s, inside[j], i, k, mut v) }
+                v.col_ix(j, ui.Box {}) { mut v => entry(s, inside[j], i, .Some(j), k, mut v) }
             }
         }
     }

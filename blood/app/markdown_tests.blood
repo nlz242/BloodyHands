@@ -12,7 +12,7 @@ priv fn told(all: Vec<Chunk>) -> Vec<str> {
     for x in all {
         let said = match x.part {
             .Text { runs, level } => "${if level > 0 { "h$level " } else { "" }}${told_runs(runs)}",
-            .Code { lang, text } => "code $lang: $text",
+            .Code { lang, text, .. } => "code $lang: $text",
             .Table { head, rows, .. } => {
                 let cells = [std.text.join([told_runs(c) for c in r], ", ") for r in rows]
                 "table ${std.text.join([told_runs(c) for c in head], ", ")} / ${std.text.join(cells, " / ")}"

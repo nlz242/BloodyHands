@@ -72,6 +72,7 @@ priv fn window() -> u8 needs { Files, pty.PtySys, std.os.Libc, std.sys.Net, std.
         r.set_idle_wait_ms(std.num.min(wait, browser.wait_ms(std.sys.Clock.now()) ?? wait))
         last = follow(mut r, mut s, last)
         if s.over is .Row && s.menu_y.is_none() { place_row_menu(mut r, mut s) }
+        if s.finder.reveal > 0 { reveal_hit(mut r, mut s) }
         if s.links.reveal { show_picked(mut r, mut s) }
     }
     // Without a window nobody can see or stop what the agent does.

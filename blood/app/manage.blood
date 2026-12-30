@@ -257,6 +257,7 @@ pub fn session_menu(s: State, x: Session, header: bool, k: Look, mut v: ui.View<
     if s.menu_more {
         if header {
             choice_row(mut v, 10, "", "Look inside the model's context", "", false, k, .Panel(.Context))
+            choice_row(mut v, 17, "", "Find in this conversation", "Ctrl+F", false, k, .Find(.Open))
             choice_row(mut v, 11, "", "Copy last reply", "", false, k, .Copy(s.last_reply()))
             if s.last_message() is .Some(n) && !s.is_working() {
                 choice_row(mut v, 12, "", "Go back to a message", "", false, k, .Ask(.Back(n)))
