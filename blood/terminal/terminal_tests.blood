@@ -1,0 +1,167 @@
+namespace terminals
+
+priv fn opened() -> Terminals {
+    let t = Terminals {}
+    t.belong("one", "/")
+    t.update(.Toggle)
+    t
+}
+
+priv fn typed(t: Terminals) -> str {
+    let all = std.bytes.Bytes.new()
+    for o in t.todo { if o is .Send { bytes, .. } { all.push_bytes(bytes) } }
+    all.to_str() ?? "not text"
+}
+
+test "a shell is started as upstream starts it" {
+    assert windows_shell("C:\\Program Files\\Git\\bin\\Bash.exe").args == ["--login", "-i"]
+    assert windows_shell("C:/tools/nu.exe").args.is_empty()
+}
+
+test "a conversation has its own terminals" {
+    let t = opened()
+    assert t.open && t.current == 1 && t.mine() == [1]
+    assert t.todo[0] is .Start { id: 1, .. }
+    t.update(.New)
+    assert t.mine() == [1, 2] && t.current == 2
+    t.belong("two", "/tmp")
+    assert t.mine() == [3]
+    t.belong("one", "/")
+    assert t.current == 1
+    t.update(.Close(1))
+    assert t.current == 2 && t.open
+    t.update(.Close(2))
+    assert t.current == 0 && !t.open
+    assert t.running("") == 1
+    t.forget("two")
+    assert t.tabs.is_empty()
+}
+
+test "a new conversation has no terminal yet, and twelve are the most" {
+    let t = Terminals {}
+    t.update(.Toggle)
+    assert t.tabs.is_empty() && !t.problem.is_empty()
+    t.belong("one", "/")
+    for _ in 0..20 { t.update(.New) }
+    assert t.tabs.len() == MOST && t.problem.contains("maximum 12")
+}
+
+test "keys are sent as a terminal sends them" {
+    let t = opened()
+    t.todo = []
+    let none = ui.Mods {}
+    let ctrl = ui.Mods { cmd: true }
+    for (k, m) in [(ui.KeyIn.Char { ch: 'c' }, ctrl), (ui.KeyIn.Up, none), (ui.KeyIn.Enter, none),
+        (ui.KeyIn.Backspace, none), (ui.KeyIn.Tab, ui.Mods { shift: true }), (ui.KeyIn.Space, none),
+        (ui.KeyIn.F { n: 5 }, none), (ui.KeyIn.Char { ch: 'x' }, ui.Mods { opt: true })] {
+        if key_msg(k, m, false, false, false) is .Some(msg) { t.update(msg) }
+    }
+    t.update(.Input(.Commit { text: "é", composed: false }))
+    assert typed(t) == "\x03\x1b[A\r\x7f\x1b[Z \x1b[15~\x1bxé"
+}
+
+test "the keys that are not the shell's" {
+    let ctrl = ui.Mods { cmd: true }
+    let both = ui.Mods { cmd: true, shift: true }
+    assert key_msg(.Char { ch: 'j' }, ctrl, false, false, false).is_none()
+    assert key_msg(.Char { ch: 'b' }, ui.Mods { cmd: true, opt: true }, false, false, false).is_none()
+    assert key_msg(.Char { ch: 'c' }, ctrl, false, true, false) is .Some(.Copy)
+    assert key_msg(.Char { ch: 'v' }, ctrl, false, false, true) is .Some(.Paste)
+    assert key_msg(.Char { ch: 'v' }, ctrl, false, false, false) is .Some(.Key { .. })
+    assert key_msg(.Char { ch: 'V' }, both, false, false, false) is .Some(.Paste)
+}
+
+test "a program cannot put text on the clipboard" {
+    let t = opened()
+    t.take(0, std.bytes.of_str("\x1b]52;c;aGVsbG8=\x07"))
+    let _ = t.tick(1, .None, .None)
+    assert t.copied.is_none()
+}
+
+test "a paste is bounded, and marked for a program that asks" {
+    let t = opened()
+    t.todo = []
+    t.take(0, std.bytes.of_str("\x1b[?2004h"))
+    t.paste("a\nb")
+    assert typed(t).starts_with("\x1b[200~a") && typed(t).ends_with("b\x1b[201~")
+    let big = std.bytes.Bytes.new()
+    for _ in 0..INPUT_MAX + 1 { big.push_byte('a') }
+    t.todo = []
+    t.paste(big.to_str()?)
+    assert t.todo.is_empty() && t.problem.contains("64 KB")
+}
+
+test "the drawer is dragged by its edge, within bounds" {
+    let t = opened()
+    t.update(.Grab(260.0))
+    t.update(.Drag(-40.0))
+    t.update(.Drag(-100.0))
+    assert t.height == 360.0
+    t.update(.Drag(900.0))
+    assert t.height == 120.0
+    t.update(.Grab(260.0))
+    t.update(.Drag(-900.0))
+    assert t.shown_height(700.0) == 500.0
+}
+
+priv fn screen(t: Terminals, i: u64) -> str {
+    let out = ""
+    for r in 0..t.tabs[i].pane.term.rows() { out.push("${t.tabs[i].pane.term.row_text(r)}\n") }
+    out
+}
+
+/// Runs the shells until the first terminal shows `text`, for at most fifteen seconds.
+priv fn until(mut s: Shells, mut t: Terminals, text: str) -> bool
+    needs { pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let clock = std.time.Timer.start()
+    while clock.elapsed_ms() < 15000 {
+        let now = std.sys.Clock.now()
+        let _ = s.run(mut t, now)
+        let _ = t.tick(now, .None, .None)
+        if screen(t, 0).contains(text) { return true }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    std.os.eprint("the screen was:\n${screen(t, 0)}\n") catch { std.os.Errno { .. } => () }
+    false
+}
+
+test "a real shell runs what is typed, and ends" {
+    provide { std.sys.Host, pty.PtySys, std.os.Libc } {
+        let t = Terminals {}
+        let s = Shells {}
+        defer Shells.close(move s)
+        t.belong("one", ".")
+        // Both bash and PowerShell work this out, so the answer is not only what was typed.
+        t.start("echo \"$$((40+2))-ok\"", "Script")
+        assert until(mut s, mut t, "42-ok")
+        t.update(.Input(.Commit { text: "exit 3", composed: false }))
+        t.update(.Key { key: .Enter, mods: vt.KeyMods {}, repeat: false })
+        let clock = std.time.Timer.start()
+        while t.tabs[0].ended.is_none() && clock.elapsed_ms() < 15000 {
+            let _ = s.run(mut t, std.sys.Clock.now())
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+        assert t.tabs[0].ended == .Some(3)
+        assert t.status().starts_with("Exited (3)")
+    }
+}
+
+test "closing a terminal ends its shell" {
+    provide { std.sys.Host, pty.PtySys, std.os.Libc } {
+        let t = Terminals {}
+        let s = Shells {}
+        defer Shells.close(move s)
+        t.belong("one", ".")
+        t.start("", "")
+        let now = std.sys.Clock.now()
+        let _ = s.run(mut t, now)
+        assert s.shells.len() == 1
+        t.update(.Close(1))
+        let clock = std.time.Timer.start()
+        while !s.shells.is_empty() && clock.elapsed_ms() < 10000 {
+            let _ = s.run(mut t, std.sys.Clock.now())
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+        assert s.shells.is_empty()
+    }
+}
