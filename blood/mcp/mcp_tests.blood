@@ -62,8 +62,8 @@ test "a tool's image is saved and its path is given" {
          {"type": "image", "data": "?", "mimeType": "image/png"}, {"type": "resource_link", "uri": "x://y"}]}
         """)
         let lines = result_text(r, "/out").lines()
-        assert lines[0] == "a chart" && lines[1] == "[image (image/png) saved to ${std.path.join("/out", "image-2.png")}]"
-        assert std.sys.Fs.read(std.path.join("/out", "image-2.png"))? == [0x89u8, 0x50u8, 0x4eu8, 0x47u8]
+        assert lines[0] == "a chart" && lines[1] == "[image (image/png) saved to ${agent.join("/out", "image-2.png")}]"
+        assert std.sys.Fs.read(agent.join("/out", "image-2.png"))? == [0x89u8, 0x50u8, 0x4eu8, 0x47u8]
         assert lines[2].contains("could not be saved") && lines[3] == "[resource x://y]"
         assert result_text(parsed("{\"content\": [], \"structuredContent\": {\"n\": 1}}")) == "{\n \"n\": 1\n}"
     }
