@@ -150,3 +150,34 @@ test "an edit that is not a transcript is refused" {
     let refused = try { transcript_items("{\"items\":[1]}")?; false } catch { BadTranscript { .. } => true }
     assert refused
 }
+
+priv fn tiny_png() -> Vec<u8> fails { std.Malformed } {
+    std.enc.base64_decode_vec(std.bytes.of_str(joined([
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    ])), .Standard)?
+}
+
+test "a picture is only taken when it is whole" {
+    let png = tiny_png()?
+    assert picture_type(png.view_of()) == "image/png" && is_whole_picture(png.view_of())
+    assert !is_whole_picture(png.view_of()[0..png.len() - 6])
+    assert picture_path("/s", "$PICTURE../../etc/passwd").is_empty()
+}
+
+test "waiting messages are taken in order, by one side only" {
+    provide { std.sys.Host } {
+    let t = std.test.TempDir.with_prefix("inbox")?
+    defer std.test.TempDir.close_quiet(move t)
+    let home = t.path()
+    leave_message(home, Waiting { after: true, text: "at the end" })?
+    leave_message(home, Waiting { text: "one", pictures: ["${PICTURE}x"] })?
+    leave_message(home, Waiting { text: "two" })?
+    let all = waiting(home)
+    assert [m.text.clone() for m in all] == ["at the end", "one", "two"] && all[1].pictures.len() == 1
+    assert take_message(home, all[1].id) && !take_message(home, all[1].id)
+    // Those meant for a step that never came go first.
+    assert next_message(home) is .Some(m) && m.text == "two"
+    assert next_message(home) is .Some(m) && m.text == "at the end"
+    assert next_message(home).is_none()
+    }
+}

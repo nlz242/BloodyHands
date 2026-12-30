@@ -1,0 +1,91 @@
+/// Messages that the person sends while the model works. The window leaves each as a file in the session's
+/// `.state/inbox`; the turn's process takes them. Whoever removes the file has the message, so one that the person takes
+/// back is never sent, and one that was sent cannot be taken back.
+namespace agent
+
+@derive(Eq)
+pub struct Waiting {
+    /// The file's name, which also gives the order.
+    pub id: str = "",
+    /// It waits for the end of the turn, not for the next step.
+    pub after: bool = false,
+    pub text: str = "",
+    /// What the transcript calls the pictures.
+    pub pictures: Vec<str> = [],
+}
+
+priv fn inbox(session: str) -> str { native("$session/.state/inbox") }
+
+/// The messages that wait, the first one sent first.
+pub fn waiting(session: str) -> Vec<Waiting> needs { std.sys.Fs } {
+    let folder = inbox(session)
+    let names: Vec<str> = []
+    let found = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return [] }
+    for e in found { if e.name.ends_with(".json") { names.push(e.name.clone()) } }
+    names.sort()
+    let out: Vec<Waiting> = []
+    for name in names {
+        let raw = read_optional(native("$folder/$name")) catch { std.sys.IoError { .. } => continue }
+        let v = std.json.Value.parse(raw ?? "") ?? .Null
+        if !v.is_object() { continue }
+        out.push(Waiting {
+            id: name.clone(), after: child(v, "after").as_bool() ?? false, text: field(v, "text"),
+            pictures: [p.as_str() ?? "" for p in elements(child(v, "pictures"))],
+        })
+    }
+    out
+}
+
+pub fn leave_message(session: str, m: Waiting) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(inbox(session))?
+    let o = std.json.object()
+    o.push("after", flag(m.after))
+    o.push("text", text(m.text))
+    o.push("pictures", list([text(p) for p in m.pictures]))
+    let name = "${std.time.wall_ns()}"
+    while name.len() < 20 { name = "0$name" }
+    let path = native("${inbox(session)}/$name.json")
+    std.sys.write_text("$path.new", o.finish().encode())?
+    std.sys.Fs.rename("$path.new", path)?
+}
+
+/// Takes a message out. False when the other side has it.
+pub fn take_message(session: str, id: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.remove(native("${inbox(session)}/$id"))).is_ok()
+}
+
+/// The next message to start a turn with, once the last one was answered: first those that came too late for a step.
+pub fn next_message(session: str) -> Option<Waiting> needs { std.sys.Fs } {
+    let all = waiting(session)
+    for after in [false, true] {
+        for m in all { if m.after == after && take_message(session, m.id) { return .Some(m.clone()) } }
+    }
+    .None
+}
+
+/// Adds the messages that wait for this step to the transcript.
+pub fn Agent.take_steps(mut a: Agent) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let taken: Vec<Waiting> = []
+    for m in waiting(a.home) { if !m.after && take_message(a.home, m.id) { taken.push(m.clone()) } }
+    if taken.is_empty() { return }
+    for m in taken { a.add_user(user_with(m.text, m.pictures)) }
+    // Once a message is shown as delivered, the transcript must have it, whatever happens to the request.
+    a.save()?
+    for m in taken { a.journal_message(m, true)? }
+}
+
+pub fn Agent.add_user(mut a: Agent, item: std.json.Value) {
+    if a.edited_pending { a.edit_tail.push(item.clone()) }
+    a.items.push(item.clone())
+}
+
+pub fn Agent.journal_message(mut a: Agent, m: Waiting, queued: bool)
+    needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let o = std.json.object()
+    o.push("text", text(m.text))
+    if queued { o.push("queued", flag(true)) }
+    if queued || !m.pictures.is_empty() { o.push("images", count(m.pictures.len())) }
+    // For the window, which shows them.
+    if !m.pictures.is_empty() { o.push("pictures", list([text(p) for p in m.pictures])) }
+    a.journal("user", o.finish())?
+}

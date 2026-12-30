@@ -1,0 +1,112 @@
+namespace bloodyhands
+
+priv fn dots(w: u32, h: u32) -> image.Image {
+    let pixels: Vec<u8> = []
+    // Noise, which no format makes much smaller.
+    let n: u64 = 7
+    for i in 0..w.to_u64() * h.to_u64() * 4 {
+        n = (n * 1103515245 + 12345) % 2147483648
+        pixels.push(if i % 4 == 3 { 255 } else { (n / 65536 % 256).to_u8() })
+    }
+    image.Image { w, h, pixels }
+}
+
+test "a text file goes in a fence that it cannot close, and comes out again" {
+    let files: Vec<Attached> = [
+        Attached { name: "a.md", kind: .Text, path: "/x/a.md", text: "one:\n```\ncode\n```\n" },
+        Attached { name: "b.csv", kind: .Text, path: "/x/b.csv", text: "1,2" },
+    ]
+    let text = with_files("Look at these:\n\nplease", files)
+    assert text.contains("a.md:\n````md\none:\n```\ncode\n```\n````\n\nb.csv:\n```csv\n1,2\n```")
+    let (words, back) = split_files(text)
+    assert words == "Look at these:\n\nplease"
+    assert back.len() == 2 && back[0].name == "a.md" && back[0].text == "one:\n```\ncode\n```" && back[1].text == "1,2"
+    // Code that the person wrote in the message stays there.
+    assert split_files("Run this:\n```sh\nls\n```\nand tell me").1.is_empty()
+    let local: Vec<Attached> = [Attached { name: "a b.pdf", kind: .Local, path: "/x/a b.pdf" }]
+    assert with_files("", local) == "\"/x/a b.pdf\""
+}
+
+test "a picture that is too large is made smaller, and one that fits is left alone" {
+    let raw = image.png_encode(dots(300, 200))?
+    assert prepared(raw, 1000000)? == raw
+    let less = prepared(raw, 60000)?
+    let p = image.decode(less.view_of(), image.Caps.default())?
+    assert less.len() <= 60000 && p.w < 300 && p.w * 2 < p.h * 3 + 4 && p.h * 3 < p.w * 2 + 4
+    let broken = try { prepared([1u8, 2u8, 3u8], 1000)?; false } catch {
+        agent.BadPicture { .. } => true,
+    }
+    assert broken
+}
+
+test "a photo is turned as the camera was held" {
+    let p = dots(3, 2)
+    // Turned by a quarter four times, it is the same again.
+    let q = p.clone()
+    for _ in 0..4 { q = turned(q, 6) }
+    assert q.pixels == p.pixels && turned(p, 6).w == 2 && turned(turned(p, 6), 8).pixels == p.pixels
+    // The lower left corner of the file becomes the upper left one.
+    let first = turned(p, 6).pixels.slice(0, 4)
+    assert first == p.pixels.slice(12, 16)
+    let exif: Vec<u8> = [255, 216, 255, 225, 0, 34, 'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0, 42, 0, 0, 0, 8, 0, 1,
+        1, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0]
+    assert orientation(exif.view_of()) == 6
+    assert orientation(exif.view_of()[0..20]) == 1
+}
+
+test "a message stays with its conversation" {
+    let s = sample()
+    s.turn_to("a")
+    s.draft.set("for a")
+    s.attached.push(Attached { name: "x.pdf", kind: .Local, path: "/x.pdf" })
+    s.turn_to("b")
+    assert s.draft.text.is_empty() && s.attached.is_empty()
+    s.turn_to("a")
+    assert s.draft.text == "for a" && s.attached.len() == 1 && s.drafts.is_empty()
+}
+
+test "while the model works, Enter waits for its next step and Ctrl+Enter for its end" {
+    let s = sample()
+    s.current = "b"
+    s.working.push("b")
+    s.draft.set("Also this")
+    let w = scene(s)
+    w.input_with(mut s, .Focus { id: draft_id() }, draw, on)
+    s.todo = []
+    w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw, on)
+    assert s.todo.len() == 1 && s.todo[0] is .Leave { message, after } && message == "Also this" && !after
+    s.todo = []
+    w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } }, draw, on)
+    assert s.todo.len() == 1 && s.todo[0] is .Leave { after, .. } && after
+}
+
+test "a message that was not sent comes back with its files, before what was written since" {
+    let s = sample()
+    s.draft.set("later")
+    let file = Attached { name: "a.txt", kind: .Text, path: "/a.txt", text: "x" }
+    s.give_back(with_files("first", [file]), ["/p"])
+    assert s.draft.text == "first\n\nlater" && s.attached.len() == 2
+    assert s.attached[0].text == "x" && s.attached[1].kind is .Picture
+    let only = sample()
+    only.give_back(ONLY_PICTURES, ["/p"])
+    assert only.draft.text.is_empty() && only.pictures() == 1
+}
+
+test "attaching reads text, copies pictures and names the rest by its path" {
+    provide { std.sys.Host } {
+    let t = std.test.TempDir.with_prefix("attach")?
+    defer std.test.TempDir.close_quiet(move t)
+    let at = t.path()
+    let s = State { home: "$at/home" }
+    let png = image.png_encode(dots(4, 4))?
+    std.sys.Fs.write("$at/p.png", png)?
+    std.sys.write_text("$at/n.txt", "words")?
+    std.sys.write_text("$at/z.bin", "?")?
+    std.sys.write_text("$at/bad.png", "no")?
+    attach(mut s, ["$at/p.png", "$at/n.txt", "$at/z.bin", "$at/bad.png", "$at/gone.txt"])
+    assert s.attached.len() == 3 && s.pictures() == 1
+    assert std.sys.Fs.read(s.attached[0].path)? == png
+    assert s.attached[1].text == "words" && s.attached[2].kind is .Local
+    assert s.notice.contains("bad.png") && s.notice.contains("gone.txt")
+    }
+}

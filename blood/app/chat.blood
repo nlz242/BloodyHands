@@ -64,7 +64,7 @@ priv fn talk(s: State, k: Look, mut v: ui.View<Msg>) {
     let from = if s.entries.len() > s.shown { s.entries.len() - s.shown } else { 0 }
     if from > 0 { push_button(mut v, "earlier", "Show earlier ($from)", .Quiet, k, .Earlier) }
     for i in from..s.entries.len() {
-        v.col_ix(i, ui.Box {}) { mut v => entry(s, s.entries[i], k, mut v) }
+        v.col_ix(i, ui.Box {}) { mut v => entry(s, s.entries[i], i, k, mut v) }
     }
     if !s.live.is_empty() { v.col("live", ui.Box { gap: 10.0 }) { mut v => markdown(s.live, k, mut v) } }
     if s.is_working() {
@@ -88,7 +88,7 @@ pub fn State.writing(s: State, mut v: ui.View<Msg>) -> Layout {
 
 pub fn State.composer_height(s: State, l: Layout) -> f32 {
     let notice: f32 = if s.notice.is_empty() { 0.0 } else { 30.0 }
-    FRAME_H + visible_rows(l).to_f64().to_f32() * ROW_H + HINT_H + notice
+    FRAME_H + visible_rows(l).to_f64().to_f32() * ROW_H + HINT_H + notice + s.extra_height()
 }
 
 priv fn composer(s: State, k: Look, mut v: ui.View<Msg>) {
@@ -103,6 +103,7 @@ priv fn composer_box(s: State, k: Look, mut v: ui.View<Msg>) {
                 one_line(mut v, "text", s.notice, k.problem)
             }
         }
+        queued(s, k, mut v)
         let fresh = s.current.is_empty()
         let st = v.style(ui.Style { radius: 16.0, bg: .Some(k.p.raised), border_w: 1.0,
             border: .Some(if fresh { k.p.edge } else { k.p.hair }),
@@ -110,11 +111,13 @@ priv fn composer_box(s: State, k: Look, mut v: ui.View<Msg>) {
         v.col("box", ui.Box { style: st }) { mut v =>
             let room = ui.Insets { left: 10.0, top: 7.0, right: 10.0, bottom: 16.0, specified: true }
             let hinting = !s.hints.shown.is_empty() && s.over is .None
+            attachments(s, k, mut v)
             v.row("around", ui.Box { pad: room }) { mut v =>
                 draw_writer(mut v, "draft", "Ask anything, or describe a task", s.draft, s.writing(mut v), hinting, k) {
                     move act, top => .Write { act, top }
                 }
                 v.on_key(.Enter, ui.Mods {}, if hinting { .HintTake } else { .Send })
+                v.on_key(.Enter, ui.Mods { cmd: true }, .SendAfter)
                 if hinting {
                     v.on_key(.Tab, ui.Mods {}, .HintTake)
                     v.on_key(.Up, ui.Mods {}, .HintUp)
@@ -123,14 +126,22 @@ priv fn composer_box(s: State, k: Look, mut v: ui.View<Msg>) {
                 }
             }
             v.row("line", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                icon_button(mut v, "attach", "plus", 28.0, "Attach files", false, k, .ChooseFiles)
                 v.spacer("push", .Fill, .Fixed(1.0))
                 model_button(s, k, mut v)
-                send_button(s, k, mut v)
+                if s.is_working() {
+                    round_button("stop", "Stop", 24.0, !s.stopping.contains(s.current), k, mut v, .Stop)
+                }
+                if !s.is_working() || s.has_message() {
+                    round_button("send", "Send", 16.0, s.has_message(), k, mut v, .Send)
+                }
             }
         }
         let low = v.style(ui.Style { pad: ui.Insets { left: 6.0, top: 9.0, right: 0.0, bottom: 0.0, specified: true } })
         v.row("hint", ui.Box { h: .Fixed(HINT_H), style: low }) { mut v =>
-            let hint = "Enter sends · Shift+Enter new line · Commands run on this computer without asking first"
+            let hint = if s.is_working() {
+                "Enter sends at the model's next step · Ctrl+Enter sends when it is done · Shift+Enter new line"
+            } else { "Enter sends · Shift+Enter new line · Commands run on this computer without asking first" }
             one_line(mut v, "text", hint, k.t12_faint)
         }
     }
@@ -154,26 +165,19 @@ priv fn model_button(s: State, k: Look, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn send_button(s: State, k: Look, mut v: ui.View<Msg>) {
-    let stop = s.is_working()
-    let ready = if stop { !s.stopping.contains(s.current) } else { !s.message().is_empty() }
+priv fn round_button(name: str, label: str, size: f32, ready: bool, k: Look, mut v: ui.View<Msg>, move msg: Msg) {
     let st = v.style(ui.Style { radius: 8.0, bg: .Some(if ready { k.p.ink } else { k.p.edge }) })
     let b = ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center, style: st }
-    v.row(if stop { "stop" } else { "send" }, b) { mut v =>
-        v.on_click(if stop { .Stop } else { .Send })
-        v.describe_label(if stop { "Stop" } else { "Send" })
-        icon(mut v, "icon", if stop { "stop" } else { "send" }, if stop { 24.0 } else { 16.0 }, k.p.bg)
+    v.row(name, b) { mut v =>
+        v.on_click(msg.clone())
+        v.describe_label(label)
+        icon(mut v, "icon", name, size, k.p.bg)
     }
 }
 
-priv fn entry(s: State, e: Entry, k: Look, mut v: ui.View<Msg>) {
+priv fn entry(s: State, e: Entry, i: u64, k: Look, mut v: ui.View<Msg>) {
     match e {
-        .User { text } => v.row("user", ui.Box { justify: .End }) { mut v =>
-            let st = v.style(ui.Style { radius: 16.0, bg: .Some(k.p.strong), pad: ui.Insets.xy(15.0, 9.0) })
-            v.col("bubble", ui.Box { w: .Hug, max_w: 600.0, style: st }) { mut v =>
-                v.text_box("text", text, .Hug, .Hug, k.body)
-            }
-        },
+        .User { text, pictures } => sent(s, text, pictures, i, k, mut v),
         .Reply { text, at } => v.col("reply", ui.Box { gap: 10.0 }) { mut v =>
             markdown(text, k, mut v)
             if !at.is_empty() {

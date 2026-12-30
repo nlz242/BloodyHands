@@ -264,16 +264,13 @@ test "keys reach the message box in the window" {
     assert s.draft.text == "a "
 }
 
-test "nothing is sent without a message or while the conversation works" {
+test "nothing is sent without a message, and one stop is enough" {
     let s = sample()
     let cmds = ui.Cmds.new<Msg>()
     update(mut s, .Send, mut cmds)
     assert s.todo.is_empty()
-    s.draft.set("hello")
     s.current = "a"
     s.working.push("a")
-    update(mut s, .Send, mut cmds)
-    assert s.todo.is_empty()
     update(mut s, .Stop, mut cmds)
     update(mut s, .Stop, mut cmds)
     assert s.todo.len() == 1 && s.todo[0] is .Stop

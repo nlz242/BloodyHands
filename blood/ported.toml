@@ -6,7 +6,7 @@
 # blood = ["agent/loop.blood"]
 # commit = "<full upstream commit>"
 
-# Not ported yet: images from files, compaction, the trace, Persistent, WebSocket steering, keep-alive refreshes,
+# Not ported yet: compaction, the trace, Persistent, WebSocket steering, keep-alive refreshes,
 # sign-ins, model lists, and session locks shared with Python on Windows.
 [[port]]
 upstream = "src/freehand/runtime/agent.py"
@@ -14,7 +14,7 @@ blood = ["agent/loop.blood", "agent/model.blood", "agent/session.blood", "agent/
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 # The Responses, Chat Completions and Messages APIs. Every transcript is kept as Responses items, and other APIs get a
-# translation. Not ported yet: Copilot, Vertex AI, WebSocket steering, images from files and cache keep-alives.
+# translation. Not ported yet: Copilot, Vertex AI, WebSocket steering and cache keep-alives.
 [[port]]
 upstream = "src/freehand/runtime/providers.py"
 blood = ["agent/responses.blood", "agent/chat.blood", "agent/claude.blood"]
@@ -157,4 +157,20 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 [[port]]
 upstream = "src/freehand/web/panels.css"
 blood = ["terminal/drawer.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+[[port]]
+upstream = "src/freehand/runtime/imagefiles.py"
+blood = ["agent/images.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+[[port]]
+upstream = "src/freehand/attachments.py"
+blood = ["app/attach.blood", "app/pictures.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# Only messages that wait for the model. Here they are files in the session's .state/inbox.
+[[port]]
+upstream = "src/freehand/control.py"
+blood = ["agent/inbox.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"

@@ -2,7 +2,8 @@
 namespace bloodyhands
 
 pub enum Entry {
-    User { text: str }
+    /// `pictures` are the paths of the session's copies.
+    User { text: str, pictures: Vec<str> = [] }
     /// `at` is the time of day, for the last reply of a turn.
     Reply { text: str, at: str }
     Command(Command)
@@ -65,7 +66,9 @@ pub fn entries(dir: str, journal: str, working: bool) -> Vec<Entry>
         match kind {
             "user" => {
                 close(mut out, mut open)
-                out.push(.User { text: without_context(agent.field(r, "text")) })
+                let names = [p.as_str() ?? "" for p in agent.elements(agent.child(r, "pictures"))]
+                out.push(.User { text: without_context(agent.field(r, "text")),
+                    pictures: [agent.picture_path(dir, n) for n in names] })
             },
             "assistant" => {
                 close(mut out, mut open)

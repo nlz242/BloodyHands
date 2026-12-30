@@ -1,0 +1,161 @@
+/// Pictures in messages: making one fit for the service, and keeping those in view in the window.
+namespace bloodyhands
+
+/// The largest picture that is sent as it is. A larger one is made smaller.
+pub const PICTURE_BYTES: u64 = 4000000
+const MOST_PIXELS: u64 = 40000000
+const LONGEST: u32 = 4096
+/// The longest side of a picture in the conversation, in its own pixels.
+const SHOWN_SIDE: u32 = 640
+
+/// A picture that the window holds. One that could not be read has no image.
+pub struct Shot { pub path: str, pub image: ui.ImageId, pub wide: f32, pub high: f32 }
+
+pub struct Gallery {
+    pub shots: Vec<Shot> = [],
+    /// Read, and not in the window yet.
+    pub fresh: Option<Fresh> = .None,
+    pub spent: Vec<ui.ImageId> = [],
+}
+
+pub fn Gallery.find(g: Gallery, path: str) -> Option<Shot> {
+    for x in g.shots { if x.path == path { return .Some(x.clone()) } }
+    .None
+}
+
+/// Lets go of the pictures that are not wanted any more, and returns one that is missing.
+pub fn Gallery.missing(mut g: Gallery, wanted: Vec<str>) -> Option<str> {
+    let kept: Vec<Shot> = []
+    for x in g.shots {
+        if wanted.contains(x.path) { kept.push(x.clone()) } else if !x.image.is_none() { g.spent.push(x.image) }
+    }
+    g.shots = kept
+    if g.fresh is .Some(_) { return .None }
+    for path in wanted { if g.find(path).is_none() { return .Some(path.clone()) } }
+    .None
+}
+
+pub fn Gallery.look_at(mut g: Gallery, path: str) needs { std.sys.Fs } {
+    let found: Option<image.Image> = try { small(upright(std.sys.Fs.read(path)?.view_of())?, SHOWN_SIDE)? }
+    match move found {
+        .Some(p) => {
+            let (w, h) = (p.w.to_u64(), p.h.to_u64())
+            g.fresh = .Some(Fresh { path: path.clone(), w, h, pixels: move p.pixels })
+        },
+        .None => g.shots.push(Shot { path: path.clone(), image: ui.ImageId.none(), wide: 0.0, high: 0.0 }),
+    }
+}
+
+/// Hands a new picture to the window and takes old ones back. Returns whether the window must be drawn again.
+pub fn Gallery.hang(mut g: Gallery, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+    for x in g.spent { sh.release_image(x) }
+    g.spent = []
+    let fresh = move g.fresh
+    g.fresh = .None
+    let .Some(p) = move fresh else { return false }
+    let id = sh.upload_image(p.pixels.view_of(), p.w, p.h)
+    g.shots.push(Shot { path: p.path.clone(), image: id, wide: p.w.to_f32(), high: p.h.to_f32() })
+    true
+}
+
+/// How a camera held the picture, from 1 (upright) to 8, as its EXIF data tells it.
+pub fn orientation(data: [u8]) -> u64 {
+    let at: u64 = 2
+    while at + 4 <= data.len() && data[at] == 255 && data[at + 1] != 218 {
+        let size = number_at(data, at + 2, 2, false)
+        // "Exif", two zeros, then a TIFF header.
+        if data[at + 1] == 225 && number_at(data, at + 4, 4, false) == 0x45786966 {
+            let tiff = at + 10
+            if tiff + 8 > data.len() { return 1 }
+            let little = data[tiff] == 'I'
+            let table = tiff + number_at(data, tiff + 4, 4, little)
+            for i in 0..number_at(data, table, 2, little) {
+                let field = table + 2 + 12 * i
+                if number_at(data, field, 2, little) != 0x0112 { continue }
+                let how = number_at(data, field + 8, 2, little)
+                return if how >= 1 && how <= 8 { how } else { 1 }
+            }
+            return 1
+        }
+        at += 2 + size
+    }
+    1
+}
+
+/// A whole number of `size` bytes, or 0 past the end of the file.
+priv fn number_at(data: [u8], at: u64, size: u64, little: bool) -> u64 {
+    if at + size > data.len() { return 0 }
+    let n: u64 = 0
+    for i in 0..size { n = n * 256 + data[if little { at + size - 1 - i } else { at + i }].to_u64() }
+    n
+}
+
+/// The picture turned as `how` asks.
+pub fn turned(p: image.Image, how: u64) -> image.Image {
+    if how <= 1 { return p.clone() }
+    let (w, h) = (p.w.to_u64(), p.h.to_u64())
+    let across = how >= 5
+    let (wide, high) = if across { (h, w) } else { (w, h) }
+    let out: Vec<u8> = []
+    for y in 0..high {
+        for x in 0..wide {
+            let (a, b) = match how {
+                2 => (w - 1 - x, y),
+                3 => (w - 1 - x, h - 1 - y),
+                4 => (x, h - 1 - y),
+                5 => (y, x),
+                6 => (y, h - 1 - x),
+                7 => (w - 1 - y, h - 1 - x),
+                _ => (w - 1 - y, x),
+            }
+            let from = (b * w + a) * 4
+            for i in 0..4 { out.push(p.pixels[from + i]) }
+        }
+    }
+    image.Image { w: wide.to_u32(), h: high.to_u32(), pixels: out }
+}
+
+priv fn upright(data: [u8]) -> image.Image fails { image.Error } {
+    let p = image.decode(data, image.Caps { max_pixels: MOST_PIXELS })?
+    if agent.picture_type(data) == "image/jpeg" { turned(p, orientation(data)) } else { p }
+}
+
+/// The picture with no side longer than `most`.
+priv fn small(p: image.Image, most: u32) -> image.Image fails { image.Error } {
+    let long = if p.w > p.h { p.w } else { p.h }
+    if long <= most { return p.clone() }
+    sized(p, most.to_f64() / long.to_f64())?
+}
+
+priv fn sized(p: image.Image, by: f64) -> image.Image fails { image.Error } {
+    image.resample(p, scaled(p.w, by), scaled(p.h, by), .Lanczos)?
+}
+
+priv fn scaled(n: u32, by: f64) -> u32 {
+    let x = (n.to_f64() * by + 0.5).to_u32()
+    if x == 0 { 1 } else { x }
+}
+
+/// A picture that a message can carry, in at most `limit` bytes. One that fits stays as it is.
+pub fn prepared(data: Vec<u8>, limit: u64) -> Vec<u8> fails { agent.BadPicture } {
+    if data.len() > agent.MOST_PICTURE { fail agent.BadPicture { reason: "too large (limit 20 MB)" } }
+    if !agent.is_whole_picture(data.view_of()) { fail agent.BadPicture { reason: "not a picture that can be read" } }
+    if data.len() <= limit { return data.clone() }
+    let jpeg = agent.picture_type(data.view_of()) == "image/jpeg"
+    let made = try {
+        let p = small(upright(data.view_of())?, LONGEST)?
+        for _ in 0..8 {
+            let out = if jpeg { image.jpeg_encode_420(p, 90)? } else { image.png_encode(p)? }
+            if out.len() <= limit { return out }
+            // Small text must stay readable, so the size follows from the excess and is not simply halved.
+            let by = std.f64.sqrt(limit.to_f64() / out.len().to_f64()) * 0.96
+            p = sized(p, if by < 0.9 { by } else { 0.9 })?
+        }
+    }
+    let reason = match made {
+        .Ok(_) => "too large, even when made smaller",
+        .Err(.PixelLimit { .. }) => "too many pixels (limit 40 million)",
+        .Err(_) => "not a picture that can be read",
+    }
+    fail agent.BadPicture { reason: reason.clone() }
+}

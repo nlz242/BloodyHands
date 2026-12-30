@@ -7,6 +7,8 @@ It checks what the window relies on: the reply appears while it arrives, a turn 
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import subprocess
@@ -24,9 +26,9 @@ from fakes import FakeResponses, call, make_session, say  # noqa: E402
 EXE = str(Path(sys.argv[1]).resolve())
 
 
-def start(session: Path, home: Path, message: str) -> subprocess.Popen:
+def start(session: Path, home: Path, message: str, pictures=()) -> subprocess.Popen:
     (session / ".state").mkdir(exist_ok=True)
-    (session / ".state/message.txt").write_text(message, encoding="utf-8")
+    (session / ".state/message.json").write_text(json.dumps({"text": message, "pictures": pictures}))
     env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")} | {"BLOODYHANDS_HOME": str(home)}
     return subprocess.Popen([EXE, "--turn", str(session)], env=env)
 
@@ -89,6 +91,60 @@ def what_a_folder_adds(tmp: Path):
         if trusted:
             assert sent.index("Mine:") < sent.index("Outer") < sent.index("Inner") < sent.index("- notes")
         api.close()
+
+
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+
+
+def leave(session: Path, name: str, text: str, after=False, pictures=()):
+    """Leaves a message as the window does: whole at once."""
+    box = session / ".state/inbox"
+    box.mkdir(exist_ok=True)
+    (box / f"{name}.new").write_text(json.dumps({"after": after, "text": text, "pictures": pictures}))
+    (box / f"{name}.new").rename(box / f"{name}.json")
+
+
+def users(request: dict) -> list:
+    return [item for item in request["input"] if item.get("role") == "user"]
+
+
+def messages_while_it_works(tmp: Path):
+    """One for the next step is in the next request; one for the end starts an answer of its own."""
+    api = FakeResponses([[call("bash", 1, command="echo begun; sleep 2")], [say("Both.")], [say("Then this.")]])
+    session = session_in(tmp, api.url)
+    name = "freehand-image:" + hashlib.sha256(PNG).hexdigest()
+    (session / "image-blobs").mkdir()
+    (session / "image-blobs" / name.split(":")[1]).write_bytes(PNG)
+    turn = start(session, tmp / "home", "Begin", [name])
+    wait_for("output", lambda: any("\nbegun" in read(p) for p in (session / "log/outputs").glob("*.txt")))
+    leave(session, "1", "At the end", after=True)
+    leave(session, "2", "And é", pictures=[name])
+    assert turn.wait(60) == 0
+    assert done(session) == {"status": "replied", "summary": "Then this."}, done(session)
+    sent = [json.dumps(users(r), ensure_ascii=False) for r in api.requests]
+    picture = "data:image/png;base64," + base64.b64encode(PNG).decode()
+    assert len(sent) == 3 and sent[0].count(picture) == 1, sent
+    assert "And é" in sent[1] and sent[1].count(picture) == 2 and "At the end" not in sent[1], sent[1]
+    assert sent[2].index("And é") < sent[2].index("At the end")
+    assert not list((session / ".state/inbox").iterdir())
+    # The files name the pictures and do not repeat them.
+    assert name in read(session / "transcript.json") and picture not in read(session / "transcript.json")
+    log = [json.loads(line) for line in read(session / "log/journal.jsonl").splitlines()]
+    assert [r.get("pictures") for r in log if r["kind"] == "user"] == [[name], [name], None], log
+    api.close()
+
+
+def messages_after_a_stop(tmp: Path):
+    api = FakeResponses([[call("bash", 1, command="echo begun; sleep 60")], [say("Not asked for.")]])
+    session = session_in(tmp, api.url)
+    turn = start(session, tmp / "home", "Wait")
+    wait_for("output", lambda: any("\nbegun" in read(p) for p in (session / "log/outputs").glob("*.txt")))
+    leave(session, "1", "Later", after=True)
+    (session / ".state/stop").write_text("")
+    assert turn.wait(10) == 0
+    # It is left for the window, which gives it back to the person.
+    assert len(api.requests) == 1 and (session / ".state/inbox/1.json").exists()
+    api.close()
 
 
 def stop_during_a_command(tmp: Path):
@@ -177,8 +233,8 @@ def the_models_of_a_service(tmp: Path):
     assert "Nothing answers" in ask(base)["problem"], ask(base)
 
 
-for test in (the_models_of_a_service, a_turn_and_the_next, what_a_folder_adds, stop_during_a_command,
-             stop_during_a_reply):
+for test in (the_models_of_a_service, a_turn_and_the_next, what_a_folder_adds, messages_while_it_works,
+             messages_after_a_stop, stop_during_a_command, stop_during_a_reply):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         test(Path(folder))
     print("ok", test.__name__)

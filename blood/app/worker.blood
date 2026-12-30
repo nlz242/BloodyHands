@@ -8,6 +8,8 @@ const START_MS: u64 = 15000
 /// How long the typing of an address must pause before the service is asked, and how long it may take to answer.
 const PAUSE_MS: u64 = 600
 const LOOK_MS: u64 = 15000
+/// How long reading a picture from the clipboard may take.
+const PASTE_MS: u64 = 20000
 
 struct Running { id: str, pid: u32, since_ms: u64, stop_ms: u64 = 0 }
 
@@ -19,6 +21,8 @@ pub struct Worker {
     asked_ms: u64 = 0,
     wanted: str = "",
     wanted_ms: u64 = 0,
+    /// When to stop waiting for the clipboard, or 0 for a dialog, which can take as long as the person likes.
+    fetch_ms: u64 = 0,
 }
 
 /// Reads settings and conversations, and finds the turns that an earlier window left working.
@@ -29,6 +33,7 @@ pub fn Worker.open(mut w: Worker, mut s: State, home: str) needs { Files } {
     s.has_key = has_key(home, s.settings.api_base)
     s.now = std.time.wall_ns() / 1000000000
     s.sessions = sessions(home)
+    sweep_attached(home, s.now)
     // Another model may have been loaded since the last time.
     if key_name(s.settings.api_base) != "OPENAI_API_KEY" { s.look_up(s.settings.api_base) }
     for x in s.sessions {
@@ -51,6 +56,11 @@ pub fn Worker.run(mut w: Worker, mut s: State) -> bool needs { Files } {
         }
         if !failed.is_empty() { s.notice = failed }
     }
+    // One at a time, so that the window answers between two large ones.
+    if s.gallery.missing(s.pictures_in_view()) is .Some(path) {
+        s.gallery.look_at(path)
+        changed = true
+    }
     changed
 }
 
@@ -62,6 +72,28 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
         .Load => load(mut s),
         .ChooseFolder => choose_folder(mut s)?,
         .Start { message, folder } => w.start(mut s, message, folder)?,
+        .Leave { message, after } => {
+            // The turn may have ended since the key was pressed.
+            if !s.is_working() { w.start(mut s, message, s.work_folder())? } else { leave(mut s, message, after)? }
+        },
+        .TakeBack(id) => {
+            let dir = session_dir(s.home, s.current)
+            for m in s.waiting {
+                if m.id != id { continue }
+                if !take_back(mut s, dir, m) { s.notice = "The model has read this message already." }
+            }
+            s.waiting = agent.waiting(dir)
+        },
+        .ChooseFiles => {
+            choose_files(s.home)?
+            s.fetching = true
+            w.fetch_ms = 0
+        },
+        .PasteFiles => {
+            paste_files(s.home)?
+            s.fetching = true
+            w.fetch_ms = w.clock.elapsed_ms() + PASTE_MS
+        },
         .Stop => {
             stop_turn(session_dir(s.home, s.current))?
             for r in mut w.running { if r.id == s.current { r.stop_ms = w.clock.elapsed_ms() } }
@@ -79,7 +111,7 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
                 load(mut s)
             }
         },
-        .Begin => if begin(mut s, s.place.clone(), "")? is .Some(_) {
+        .Begin => if begin(mut s, s.place.clone(), "", "")? is .Some(_) {
             s.shell_waits = false
             s.terms.open = true
         },
@@ -126,7 +158,7 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
 
 /// Makes the conversation in view when it is new, or names it when it has no name yet. Returns the message to
 /// send, where a command stands for its text, or nothing when the conversation cannot work.
-priv fn begin(mut s: State, folder: str, message: str) -> Option<str> needs { Files } fails { std.sys.IoError } {
+priv fn begin(mut s: State, folder: str, message: str, title: str) -> Option<str> needs { Files } fails { std.sys.IoError } {
     // Without a folder, the conversation gets one of its own.
     let place = agent.native(folder)
     let is_folder = try { if !place.is_empty() { std.sys.Fs.list(place)? }; true } catch {
@@ -145,7 +177,6 @@ priv fn begin(mut s: State, folder: str, message: str) -> Option<str> needs { Fi
         .Ok(text) => text,
         .Err(why) => { s.notice = why; return .None },
     }
-    let title = if message.is_empty() { "" } else { title_of(message) }
     if s.current.is_empty() {
         let made = create_session(s.home, place, title, s.settings)?
         s.current = made.id.clone()
@@ -168,15 +199,51 @@ priv fn Worker.start(mut w: Worker, mut s: State, message: str, folder: str) nee
         s.notice = "Add your OpenAI API key in Settings first."
         return
     }
-    let .Some(sent) = begin(mut s, folder, message)? else { return }
+    let title = if !message.is_empty() { title_of(message) } else if s.attached.is_empty() { "" } else {
+        s.attached[0].name.clone()
+    }
+    let .Some(words) = begin(mut s, folder, message, title)? else { return }
     let dir = session_dir(s.home, s.current)
-    let pid = start_turn(dir, sent)?
+    let (sent, pictures) = packed(s, dir, words)?
+    let pid = start_turn(dir, sent, pictures)?
     w.running.push(Running { id: s.current.clone(), pid, since_ms: w.clock.elapsed_ms() })
     s.working.push(s.current.clone())
     s.draft.set("")
+    s.attached = []
     if s.panel is .Files { s.list_files() }
     // Shown at once; the journal has it a moment later.
-    s.entries.push(.User { text: sent })
+    s.entries.push(.User { text: sent, pictures: [agent.picture_path(dir, p) for p in pictures] })
+}
+
+/// The message with its files, and its pictures as the session `dir` keeps them.
+priv fn packed(s: State, dir: str, words: str) -> (str, Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let pictures: Vec<str> = []
+    for x in s.attached {
+        if x.kind is .Picture { pictures.push(agent.store_picture(dir, std.sys.Fs.read(x.path)?.view_of())?) }
+    }
+    let text = with_files(words, s.attached)
+    (if text.is_empty() { ONLY_PICTURES.clone() } else { text }, pictures)
+}
+
+/// Puts a waiting message back in the box. False when the model has it.
+priv fn take_back(mut s: State, dir: str, m: agent.Waiting) -> bool needs { std.sys.Fs } {
+    if !agent.take_message(dir, m.id) { return false }
+    s.give_back(m.text, [agent.picture_path(dir, p) for p in m.pictures])
+    true
+}
+
+/// Leaves the message in view for the model that is at work.
+priv fn leave(mut s: State, message: str, after: bool) needs { Files } fails { std.sys.IoError } {
+    let words = match expand(commands(s.home, s.work_folder(), s.is_trusted()), message) {
+        .Ok(text) => text,
+        .Err(why) => { s.notice = why; return },
+    }
+    let dir = session_dir(s.home, s.current)
+    let (text, pictures) = packed(s, dir, words)?
+    agent.leave_message(dir, agent.Waiting { after, text, pictures })?
+    s.draft.set("")
+    s.attached = []
+    s.waiting = agent.waiting(dir)
 }
 
 /// Reads the lists again: ages, usage and the trash.
@@ -189,6 +256,7 @@ priv fn refresh(mut s: State) needs { std.sys.Clock, std.sys.Fs } {
 /// Reads what the working conversations wrote since the last look, and notices the ones that ended.
 priv fn Worker.poll(mut w: Worker, mut s: State) needs { Files } fails { std.sys.IoError } {
     if s.choosing { chosen_folder(mut s)? }
+    if s.fetching { w.fetched(mut s)? }
     if !s.servers.asking.is_empty() { hear_servers(mut s, w.clock.elapsed_ms()) }
     if s.looking || !w.asked.is_empty() { w.look(mut s)? }
     let now = w.clock.elapsed_ms()
@@ -205,11 +273,19 @@ priv fn Worker.poll(mut w: Worker, mut s: State) needs { Files } fails { std.sys
             left.push(Running { id: r.id.clone(), ..r })
             continue
         }
+        // A message can arrive just as the turn's process ends.
+        if done && r.stop_ms == 0 && agent.field(json_at("$dir/.state/done.json"), "status") == "replied"
+            && agent.next_message(dir) is .Some(m) {
+            let pid = start_turn(dir, m.text, m.pictures)?
+            left.push(Running { id: r.id.clone(), pid, since_ms: now })
+            continue
+        }
         s.working = [x.clone() for x in s.working if x != r.id]
         s.stopping = [x.clone() for x in s.stopping if x != r.id]
         if r.id != s.current { continue }
         load(mut s)
-        s.notice = if done { ended(dir) } else { "The agent stopped unexpectedly. Send a message to continue." }
+        let why = if done { ended(dir) } else { "The agent stopped unexpectedly. Send a message to continue." }
+        if !why.is_empty() { s.notice = why }
     }
     if left.len() < w.running.len() {
         refresh(mut s)
@@ -218,6 +294,16 @@ priv fn Worker.poll(mut w: Worker, mut s: State) needs { Files } fails { std.sys
     }
     w.running = left
     if s.is_working() { load(mut s) }
+}
+
+/// Attaches the files that a dialog or the clipboard gave.
+priv fn Worker.fetched(mut w: Worker, mut s: State) needs { Files } fails { std.sys.IoError } {
+    let answer = files_answer(s.home)
+    if agent.read_optional(answer)? is .Some(paths) {
+        s.fetching = false
+        forget(answer)?
+        attach(mut s, [p.trim() for p in paths.split("\n") if !p.trim().is_empty()])
+    } else if w.fetch_ms > 0 && w.clock.elapsed_ms() > w.fetch_ms { s.fetching = false }
 }
 
 /// Asks for a service's models, one service at a time, and takes the answer.
@@ -264,6 +350,16 @@ priv fn load(mut s: State) needs { std.sys.Clock, std.sys.Fs } {
     if s.current.is_empty() { return }
     let dir = session_dir(s.home, s.current)
     let working = s.is_working()
+    s.waiting = agent.waiting(dir)
+    if !working && !s.waiting.is_empty() {
+        for i in 0..s.waiting.len() {
+            // From the last to the first, because each goes before the text that is there.
+            let m = s.waiting[s.waiting.len() - 1 - i].clone()
+            let _ = take_back(mut s, dir, m)
+        }
+        s.waiting = []
+        s.notice = "Messages that were not sent are back in the box."
+    }
     let journal = agent.read_optional("$dir/log/journal.jsonl") catch { std.sys.IoError { .. } => .None }
     let read = entries(dir, journal ?? "", working)
     if read.len() >= s.entries.len() || !working { s.entries = read }

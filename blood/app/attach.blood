@@ -1,0 +1,370 @@
+/// What goes with a message besides its words, and the messages that wait while the model works. Every conversation
+/// keeps the message that is being written in it.
+namespace bloodyhands
+
+pub const MOST_PICTURES: u64 = 8
+/// A longer text file goes as its path, which the model can read from.
+const TEXT_BYTES: u64 = 200000
+
+@derive(Copy, Eq)
+pub enum AttachedKind { Picture, Text, Local }
+
+@derive(Eq)
+pub struct Attached {
+    pub name: str,
+    pub kind: AttachedKind,
+    /// Where the file is. For a picture, the app's copy of it.
+    pub path: str,
+    /// A text file's words.
+    pub text: str = "",
+}
+
+/// A message that is not sent yet, in the conversation `id` ("" for a new one).
+pub struct Draft { pub id: str, pub text: str, pub attached: Vec<Attached> }
+
+/// Puts the message in view away with its conversation, and takes out the one of `id`.
+pub fn State.turn_to(mut s: State, id: str) {
+    let others: Vec<Draft> = []
+    let mine = Draft { id: id.clone(), text: "", attached: [] }
+    s.drafts.push(Draft { id: s.current.clone(), text: s.draft.text.clone(), attached: s.attached.clone() })
+    for d in s.drafts {
+        if d.id == id { mine = d.clone() } else if !d.text.is_empty() || !d.attached.is_empty() {
+            others.push(d.clone())
+        }
+    }
+    s.drafts = [d.clone() for d in others if d.id != id]
+    s.current = id.clone()
+    s.waiting = []
+    s.draft.set(mine.text)
+    s.attached = mine.attached.clone()
+}
+
+pub fn State.pictures(s: State) -> u64 {
+    let n: u64 = 0
+    for x in s.attached { if x.kind is .Picture { n += 1 } }
+    n
+}
+
+pub fn State.has_message(s: State) -> bool { !s.message().is_empty() || !s.attached.is_empty() }
+
+/// The pictures that the window shows now.
+pub fn State.pictures_in_view(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in s.attached { if x.kind is .Picture && !out.contains(x.path) { out.push(x.path.clone()) } }
+    let from = if s.entries.len() > s.shown { s.entries.len() - s.shown } else { 0 }
+    for i in from..s.entries.len() {
+        if s.entries[i] is .User { pictures, .. } {
+            for p in pictures { if !out.contains(p) { out.push(p.clone()) } }
+        }
+    }
+    out
+}
+
+/// Names of text files that have no ending which says so.
+const PLAIN_NAMES: str = "makefile dockerfile license readme gemfile procfile"
+
+priv fn is_plain(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    let endings = agent.joined([
+        "txt md markdown rst log csv tsv json jsonl yaml yml toml ini cfg conf env xml html htm css scss less js mjs ",
+        "cjs jsx ts tsx py rb go rs java kt kts swift c h cc cpp hpp cs m mm php pl lua r sql sh bash zsh fish ps1 ",
+        "bat vue svelte tex bib diff patch proto graphql gradle make mk cmake dockerfile gitignore lock blood",
+    ])
+    PLAIN_NAMES.split(" ").contains(low) || endings.split(" ").contains(extension(low))
+}
+
+/// The folder for the pictures of messages that are not sent yet.
+priv fn kept_folder(home: str) -> str { agent.native("$home/attached") }
+
+/// Reads a file for a message. A picture is copied, so that the message carries what the person saw.
+pub fn read_attached(home: str, path: str, limit: u64) -> Attached
+    needs { std.sys.Fs } fails { std.sys.IoError, agent.BadPicture } {
+    let name = folder_name(path)
+    let info = std.sys.Fs.stat(path)?
+    let local = Attached { name: name.clone(), kind: .Local, path: path.clone() }
+    if !(info.kind is .File) { return local }
+    if "png jpg jpeg gif webp".split(" ").contains(extension(path)) {
+        if info.len > agent.MOST_PICTURE { fail agent.BadPicture { reason: "too large (limit 20 MB)" } }
+        let data = prepared(std.sys.Fs.read(path)?, limit)?
+        let kept = agent.store_picture(kept_folder(home), data.view_of())?
+        return Attached { name, kind: .Picture, path: agent.picture_path(kept_folder(home), kept) }
+    }
+    if !is_plain(name) || info.len > TEXT_BYTES { return local }
+    let raw = std.sys.Fs.read(path)?
+    let text = std.text.from_utf8(raw) catch { std.Malformed { .. } => return local }
+    if text.contains("\0") { return local }
+    Attached { name, kind: .Text, path: path.clone(), text: agent.unix_lines(text) }
+}
+
+/// Removes the pictures of messages that were never sent, a day after they were attached.
+pub fn sweep_attached(home: str, now: i64) needs { std.sys.Fs } {
+    for folder in [kept_folder(home), agent.native("$home/attached/image-blobs")] {
+        let found = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => continue }
+        for e in found {
+            let path = agent.native("$folder/${e.name}")
+            // One that cannot be removed now is removed another time.
+            let _ = try {
+                let x = std.sys.Fs.stat(path)?
+                if x.kind is .File && x.modified.ns / 1000000000 + 86400 < now { std.sys.Fs.remove(path)? }
+            }
+        }
+    }
+}
+
+/// A message's words with its files: a text file's content in a fence under its name, or a path.
+pub fn with_files(text: str, files: Vec<Attached>) -> str {
+    let parts: Vec<str> = []
+    if !text.is_empty() { parts.push(text.clone()) }
+    for f in files {
+        if f.kind is .Picture { continue }
+        if f.kind is .Local {
+            parts.push(if f.path.contains(" ") { agent.text(f.path).encode() } else { f.path.clone() })
+            continue
+        }
+        // The fence is longer than any in the file.
+        let (longest, run) = (2u64, 0u64)
+        for i in 0..f.text.len() {
+            run = if f.text.byte(i) == '`' { run + 1 } else { 0 }
+            if run > longest { longest = run }
+        }
+        let fence = ""
+        for _ in 0..longest + 1 { fence = "$fence`" }
+        let body = if f.text.ends_with("\n") { f.text[0..f.text.len() - 1].clone() } else { f.text.clone() }
+        parts.push("${f.name}:\n$fence${extension(f.name)}\n$body\n$fence")
+    }
+    std.text.join(parts, "\n\n")
+}
+
+/// A message's own words, and the text files that `with_files` put after them.
+pub fn split_files(message: str) -> (str, Vec<Attached>) {
+    let lines = message.split("\n")
+    for i in 0..lines.len() {
+        if !lines[i].ends_with(":") || (i > 0 && !lines[i - 1].is_empty()) { continue }
+        let files = files_from(lines, i)
+        if !files.is_empty() { return (std.text.join(lines.slice(0, i), "\n").trim_end(), files) }
+    }
+    (message.clone(), [])
+}
+
+/// The files that take up every line from `at` on, or none.
+priv fn files_from(lines: Vec<str>, at: u64) -> Vec<Attached> {
+    let out: Vec<Attached> = []
+    let i = at
+    while i < lines.len() {
+        if !lines[i].ends_with(":") || i + 1 >= lines.len() || !lines[i + 1].starts_with("```") { return [] }
+        let ticks: u64 = 0
+        while ticks < lines[i + 1].len() && lines[i + 1].byte(ticks) == '`' { ticks += 1 }
+        let fence = lines[i + 1][0..ticks].clone()
+        let end = i + 2
+        while end < lines.len() && lines[end] != fence { end += 1 }
+        if end == lines.len() || (end + 1 < lines.len() && !lines[end + 1].is_empty()) { return [] }
+        out.push(Attached { name: lines[i][0..lines[i].len() - 1].clone(), kind: .Text, path: "",
+            text: std.text.join(lines.slice(i + 2, end), "\n") })
+        i = end + 2
+    }
+    out
+}
+
+/// Puts a message that was not sent back where it can be edited, before what was written since.
+pub fn State.give_back(mut s: State, text: str, pictures: Vec<str>) {
+    let (words, files) = split_files(text)
+    if words == ONLY_PICTURES && !pictures.is_empty() { words = "" }
+    let both: Vec<str> = [x.clone() for x in [words, s.draft.text.clone()] if !x.is_empty()]
+    s.draft.set(std.text.join(both, "\n\n"))
+    for p in pictures { files.push(Attached { name: "image", kind: .Picture, path: p.clone() }) }
+    for x in s.attached { files.push(x.clone()) }
+    s.attached = files
+}
+
+/// What a message without words says.
+pub const ONLY_PICTURES: str = "(see the image)"
+
+// ---- Windows' own dialog and clipboard, and what Linux has for them ----
+
+/// Runs a script that leaves the paths of files in `answer`, one on each line, in a process of its own.
+priv fn ask_for_files(answer: str, windows: str, linux: str, args: Vec<str>)
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    forget(answer)?
+    let on_windows = std.os.target() is .Windows
+    let c = std.sys.command(if on_windows { "powershell.exe" } else { "sh" })
+    let quoted = answer.replace("'", "''")
+    // The answer appears whole, because the window looks for it all the time.
+    let end = "[IO.File]::WriteAllText('$quoted.new', $$p); [IO.File]::Move('$quoted.new', '$quoted')"
+    let all: Vec<str> = if on_windows { ["-NoProfile", "-STA", "-Command", "$windows; $end"] } else {
+        ["-c", "$linux; mv \"$$1.new\" \"$$1\"", "sh", answer.clone()]
+    }
+    for x in all { std.sys.arg(mut c, x) }
+    if !on_windows { for x in args { std.sys.arg(mut c, x) } }
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .MergeStdout, own_group: true, reset_sigpipe: true,
+    })?
+    let _ = release(move child)?
+}
+
+pub fn files_answer(home: str) -> str { agent.native("$home/files.txt") }
+
+pub fn choose_files(home: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(home)?
+    ask_for_files(files_answer(home), std.text.join([
+        "Add-Type -AssemblyName System.Windows.Forms",
+        "$$d = New-Object System.Windows.Forms.OpenFileDialog",
+        "$$d.Multiselect = $$true",
+        "$$d.Title = 'Attach files'",
+        "$$o = New-Object System.Windows.Forms.Form -Property @{TopMost = $$true}",
+        "$$p = if ($$d.ShowDialog($$o) -eq 'OK') { $$d.FileNames -join [char]10 } else { '' }",
+    ], "; "), "zenity --file-selection --multiple --separator='\n' > \"$$1.new\"", [])?
+}
+
+/// Asks for the files or the picture on the clipboard, which the window's own clipboard does not give.
+pub fn paste_files(home: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(kept_folder(home))?
+    let png = agent.native("${kept_folder(home)}/$PASTED${std.time.wall_ns()}.png")
+    ask_for_files(files_answer(home), std.text.join([
+        "Add-Type -AssemblyName System.Windows.Forms, System.Drawing",
+        "$$c = [System.Windows.Forms.Clipboard]",
+        "$$p = ''",
+        agent.joined([
+            "if ($$c::ContainsFileDropList()) { $$p = @($$c::GetFileDropList()) -join [char]10 } ",
+            "elseif ($$c::ContainsImage()) { $$p = '${png.replace("'", "''")}'; ",
+            "$$c::GetImage().Save($$p, [System.Drawing.Imaging.ImageFormat]::Png) }",
+        ]),
+    ], "; "), agent.joined([
+        ": > \"$$1.new\"; if [ -n \"$$WAYLAND_DISPLAY\" ]; then wl-paste -t image/png > \"$$2\"; ",
+        "else xclip -selection clipboard -t image/png -o > \"$$2\"; fi; ",
+        "if [ -s \"$$2\" ]; then printf %s \"$$2\" > \"$$1.new\"; else rm -f \"$$2\"; fi",
+    ]), [png])?
+}
+
+/// How the app's own files for pasted pictures begin.
+const PASTED: str = "pasted-"
+
+/// Attaches files to the message in view. What cannot be attached is said in the notice.
+pub fn attach(mut s: State, paths: Vec<str>) needs { std.sys.Fs } {
+    let limit = agent.whole(json_at("${s.home}/settings.json"), "image_max_bytes")
+    if limit == 0 || limit > PICTURE_BYTES { limit = PICTURE_BYTES }
+    let problems: Vec<str> = []
+    for path in paths {
+        let pasted = path.starts_with(agent.native("${kept_folder(s.home)}/$PASTED"))
+        let name = if pasted { "image.png" } else { folder_name(path) }
+        let why = ""
+        let read: Option<Attached> = try { Option<Attached>.Some(read_attached(s.home, path, limit)?) } catch {
+            std.sys.IoError { kind, .. } => { why = kind.message(); .None },
+            agent.BadPicture { reason } => { why = reason.clone(); .None },
+        }
+        // The app made this file itself, and has a copy now.
+        if pasted { let _ = try std.sys.Fs.remove(path) }
+        if read is .Some(x) {
+            if x.kind is .Picture && s.pictures() >= MOST_PICTURES {
+                why = "a message takes at most $MOST_PICTURES pictures"
+            } else if !(x.kind is .Local && s.attached.contains(x)) {
+                s.attached.push(Attached { name: name.clone(), ..x.clone() })
+            }
+        }
+        if !why.is_empty() { problems.push("$name: $why") }
+    }
+    s.notice = std.text.join(problems, " · ")
+}
+
+// ---- drawing ----
+
+const CHIP_H: f32 = 52.0
+const QUEUED_H: f32 = 32.0
+/// More waiting messages than this are only counted.
+const QUEUED_SHOWN: u64 = 4
+
+/// The height of the row of attachments, and of the messages that wait.
+pub fn State.extra_height(s: State) -> f32 {
+    let n = if s.waiting.len() > QUEUED_SHOWN { QUEUED_SHOWN + 1 } else { s.waiting.len() }
+    (if s.attached.is_empty() { 0.0 } else { CHIP_H + 8.0 }) + n.to_f32() * QUEUED_H
+}
+
+/// The messages that the model has not read yet, above the box.
+priv fn queued(s: State, k: Look, mut v: ui.View<Msg>) {
+    for i in 0..s.waiting.len() {
+        if i == QUEUED_SHOWN {
+            v.row("others", ui.Box { h: .Fixed(QUEUED_H), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                v.text_box("n", "${s.waiting.len() - i} more", .Hug, .Hug, k.t12_faint)
+            }
+            return
+        }
+        let m = s.waiting[i]
+        let (words, files) = split_files(m.text)
+        let first = words.trim().lines()
+        let line = if first.is_empty() { std.text.join([f.name.clone() for f in files], ", ") } else {
+            first[0].clone()
+        }
+        let b = ui.Box { h: .Fixed(QUEUED_H), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }
+        v.row_at("queued", i, b) { mut v =>
+            v.text_box("how", if m.after { "After this turn" } else { "Next step" }, .Hug, .Hug, k.t12_faint)
+            one_line(mut v, "text", line, k.t13_muted)
+            push_button(mut v, "back", "Take back", .Quiet, k, .TakeBack(m.id.clone()))
+        }
+    }
+}
+
+/// What goes with the message that is being written.
+priv fn attachments(s: State, k: Look, mut v: ui.View<Msg>) {
+    if s.attached.is_empty() { return }
+    v.row("attached", ui.Box { h: .Fixed(CHIP_H + 8.0), gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        for i in 0..s.attached.len() {
+            let x = s.attached[i]
+            let st = v.style(ui.Style { radius: 8.0, bg: .Some(k.p.fill), border_w: 1.0, border: .Some(k.p.hair) })
+            let b = ui.Box { w: .Hug, h: .Fixed(CHIP_H), gap: 6.0, align: .Center, style: st,
+                pad: ui.Insets.xy(6.0, 0.0) }
+            v.row_at("chip", i, b) { mut v =>
+                if x.kind is .Picture { shot(s, x.path, CHIP_H - 12.0, CHIP_H - 12.0, k, mut v) } else {
+                    icon(mut v, "icon", "file", 16.0, k.p.muted)
+                    let short = agent.char_count(x.name) <= 24
+                    v.text_box("name", if short { x.name.clone() } else { "${agent.head(x.name, 23)}…" }, .Hug, .Hug, k.t12)
+                }
+                icon_button(mut v, "off", "close", 20.0, "Remove ${x.name}", false, k, .Detach(i))
+            }
+        }
+    }
+}
+
+/// A picture, as large as fits in the room.
+priv fn shot(s: State, path: str, most_w: f32, most_h: f32, k: Look, mut v: ui.View<Msg>) {
+    let found = s.gallery.find(path)
+    if found is .Some(x) && !x.image.is_none() {
+        let by = if most_w / x.wide < most_h / x.high { most_w / x.wide } else { most_h / x.high }
+        let scale = if by > 1.0 { 1.0 } else { by }
+        v.image("picture", ui.Size.new(x.wide * scale, x.high * scale), x.image)
+        v.describe_image("Picture")
+        return
+    }
+    v.text_box("picture", if found.is_some() { "Picture not readable" } else { "…" }, .Hug, .Hug, k.t12_faint)
+}
+
+/// A message that was sent: its pictures, its words and the names of its files.
+priv fn sent(s: State, text: str, pictures: Vec<str>, at: u64, k: Look, mut v: ui.View<Msg>) {
+    let (words, files) = split_files(text)
+    if words == ONLY_PICTURES && !pictures.is_empty() { words = "" }
+    let id = "message$at"
+    let long = agent.char_count(words) > SENT_SHOWN && !s.opened.contains(id)
+    v.col("sent", ui.Box { gap: 6.0, align: .End }) { mut v =>
+        if !pictures.is_empty() {
+            v.row("pictures", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+                let room = 600.0 / pictures.len().to_f32() - 8.0
+                for i in 0..pictures.len() {
+                    v.col_ix(i, ui.Box { w: .Hug }) { mut v => shot(s, pictures[i], room, 260.0, k, mut v) }
+                }
+            }
+        }
+        if !words.is_empty() {
+            let st = v.style(ui.Style { radius: 16.0, bg: .Some(k.p.strong), pad: ui.Insets.xy(15.0, 9.0) })
+            v.col("bubble", ui.Box { w: .Hug, max_w: 600.0, style: st }) { mut v =>
+                v.text_box("text", if long { "${agent.head(words, SENT_SHOWN)}…" } else { words }, .Hug, .Hug, k.body)
+            }
+        }
+        if long { push_button(mut v, "more", "Show all", .Quiet, k, .Toggle(id)) }
+        for i in 0..files.len() {
+            v.row_at("file", i, ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                icon(mut v, "icon", "file", 14.0, k.p.muted)
+                v.text_box("name", files[i].name, .Hug, .Hug, k.t12_muted)
+            }
+        }
+    }
+}
+
+const SENT_SHOWN: u64 = 6000

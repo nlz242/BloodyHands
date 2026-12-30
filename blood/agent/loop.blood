@@ -225,7 +225,10 @@ pub fn Agent.run_turn(mut a: Agent) -> Outcome needs { agent.Machine } fails { s
         let stop = a.budget_stop()
         if !stop.is_empty() { return outcome("stopped_max_cost", stop) }
         a.load_edited_transcript(false)?
+        // A picture may have been added by its path since the last request.
+        if a.keep_pictures() { a.save_transcript(true)? }
         a.flush_notes()
+        if a.watched { a.take_steps()? }
         add(mut a.meta, "turn", 1)
         a.step_len = .Some(a.saved_len)
         let rejected: Option<ModelError> = .None
@@ -374,18 +377,16 @@ pub fn Agent.interrupted(mut a: Agent) needs { std.sys.Clock, std.sys.Fs } fails
     a.save()?
 }
 
-/// Answers a message from the person. The session must have been started.
-pub fn Agent.submit(mut a: Agent, message: str) -> Outcome
+/// Answers a message from the person, with the pictures that go with it. The session must have been started.
+pub fn Agent.submit(mut a: Agent, message: str, pictures: Vec<str> = []) -> Outcome
     needs { agent.Machine } fails { std.sys.IoError, SessionBusy } {
     let held = a.hold()?
     defer std.sys.Fs.close_quiet(move held)
     a.interactive = true
     a.load_edited_transcript(false)?
     a.flush_notes()
-    let item = user_item(message)
-    if a.edited_pending { a.edit_tail.push(item.clone()) }
-    a.items.push(item)
-    a.journal_text("user", "text", message)?
+    a.add_user(user_with(message, pictures))
+    a.journal_message(Waiting { text: message.clone(), pictures: pictures.clone() }, false)?
     put(mut a.meta, "status", text("running"))
     a.save_transcript(true)?
     if a.edited_pending { a.save_meta()? }

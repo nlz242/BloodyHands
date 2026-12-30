@@ -27,7 +27,7 @@ priv fn window() -> u8 needs { Files, pty.PtySys, std.os.Libc, std.sys.Stdio, ui
         mut s,
         { s, mut sh =>
             sh.window(ui.app.MAIN, "BloodyHands", 1280.0, 860.0)
-            if !s.working.is_empty() || s.choosing || s.looking || !s.servers.asking.is_empty() {
+            if !s.working.is_empty() || s.choosing || s.looking || s.fetching || !s.servers.asking.is_empty() {
                 sh.every("tick", std.time.millis(150), .Tick)
             }
             if !s.greeted { sh.every("greet", std.time.millis(1), .Greet) }
@@ -44,6 +44,7 @@ priv fn window() -> u8 needs { Files, pty.PtySys, std.os.Libc, std.sys.Stdio, ui
         if r.find_slot(ui.app.MAIN) is .Some(ix) && r.take_slot(ix) is .Some(slot) {
             let shown = s.logo.show(mut slot.sh, s.settings.light)
             shown = s.files.hang(mut slot.sh) || shown
+            shown = s.gallery.hang(mut slot.sh) || shown
             r.restore_slot(ix, slot)
             if shown { r.invalidate(ui.app.MAIN) }
         }
@@ -64,6 +65,12 @@ priv fn window() -> u8 needs { Files, pty.PtySys, std.os.Libc, std.sys.Stdio, ui
     0
 }
 
+/// Whether a program gave a picture's bytes where text was asked for, as `xclip` does.
+priv fn is_raw_picture(text: str) -> bool {
+    let start = agent.head(text, 8)
+    start.contains("\u{fffd}") && (start.contains("PNG") || start.starts_with("\u{fffd}\u{fffd}\u{fffd}"))
+}
+
 /// Copies and pastes, which only the window can.
 priv fn use_clipboard(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } {
     for t in s.todo.clone() {
@@ -71,8 +78,11 @@ priv fn use_clipboard(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) need
         let .Some(ix) = r.find_slot(ui.app.MAIN) else { return }
         let .Some(slot) = r.take_slot(ix) else { return }
         if t is .Copy(text) { let _ = slot.sh.clipboard_write(text) }
-        if t is .Paste && slot.sh.clipboard_read() is .Some(text) {
-            if s.over is .Settings { s.skills.text.act(.Insert(text)) } else {
+        if t is .Paste {
+            let text = slot.sh.clipboard_read() ?? ""
+            if s.over is .Settings { s.skills.text.act(.Insert(text)) } else if text.is_empty() || is_raw_picture(text) {
+                s.todo.push(.PasteFiles)
+            } else {
                 s.draft.act(.Insert(text))
                 s.hint()
             }

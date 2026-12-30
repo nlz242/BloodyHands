@@ -34,6 +34,12 @@ pub enum Msg {
     ChooseFolder
     UseFolder
     Send
+    /// Sends the message once the model is done.
+    SendAfter
+    /// Takes back a message that the model has not read.
+    TakeBack(str)
+    ChooseFiles
+    Detach(u64)
     Stop
     Save
     Toggle(str)
@@ -85,6 +91,12 @@ pub enum Task {
     Load
     ChooseFolder
     Start { message: str, folder: str }
+    /// Leaves the message for the model at work: for its next step, or `after` the turn.
+    Leave { message: str, after: bool }
+    TakeBack(str)
+    ChooseFiles
+    /// Takes files or a picture from the clipboard.
+    PasteFiles
     Stop
     Save
     SaveLook
@@ -141,6 +153,14 @@ pub struct State {
     pub working: Vec<str> = [],
     pub stopping: Vec<str> = [],
     pub draft: Writer = Writer {},
+    pub attached: Vec<Attached> = [],
+    /// The messages being written in the other conversations.
+    pub drafts: Vec<Draft> = [],
+    /// Those sent in this conversation that the model has not read yet.
+    pub waiting: Vec<agent.Waiting> = [],
+    pub gallery: Gallery = Gallery {},
+    /// The dialog for files is open, or the clipboard is being read.
+    pub fetching: bool = false,
     pub greeted: bool = false,
     pub hints: Hints = Hints {},
     pub skills: SkillPage = SkillPage {},
@@ -181,7 +201,7 @@ pub struct State {
 }
 
 /// As in package.blood.
-pub const VERSION: str = "0.0.6"
+pub const VERSION: str = "0.0.7"
 
 /// How many entries a conversation shows until earlier ones are asked for.
 pub const PAGE: u64 = 60
@@ -271,7 +291,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .NewIn(folder) => s.start_new(folder, mut cmds),
         .Open(id) => {
             s.over = .None
-            s.current = id
+            s.turn_to(id)
             s.reset_view()
             s.todo.push(.Load)
             cmds.focus(draft_id())
@@ -355,14 +375,19 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .Send => {
             s.shell_waits = false
-            let message = s.message()
-            if message.is_empty() || s.is_working() { return }
-            s.hints.shown = []
-            if s.own_command(message, mut cmds) { return }
-            s.notice = ""
-            s.follow = true
-            let folder = if s.open() is .Some(x) { x.folder.clone() } else { s.place.clone() }
-            s.todo.push(.Start { message, folder })
+            s.send(false, mut cmds)
+        },
+        .SendAfter => s.send(true, mut cmds),
+        .TakeBack(id) => {
+            s.todo.push(.TakeBack(id))
+            cmds.focus(draft_id())
+        },
+        .ChooseFiles => s.todo.push(.ChooseFiles),
+        .Detach(i) => {
+            let left: Vec<Attached> = []
+            for j in 0..s.attached.len() { if j != i { left.push(s.attached[j].clone()) } }
+            s.attached = left
+            cmds.focus(draft_id())
         },
         .Stop => {
             if !s.is_working() || s.stopping.contains(s.current) { return }
@@ -466,6 +491,21 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
 }
 
+priv fn State.send(mut s: State, after: bool, mut cmds: ui.Cmds<Msg>) {
+    let message = s.message()
+    if !s.has_message() { return }
+    s.hints.shown = []
+    if s.attached.is_empty() && s.own_command(message, mut cmds) { return }
+    s.notice = ""
+    s.follow = true
+    if s.is_working() {
+        s.todo.push(.Leave { message, after })
+        return
+    }
+    let folder = if s.open() is .Some(x) { x.folder.clone() } else { s.place.clone() }
+    s.todo.push(.Start { message, folder })
+}
+
 /// Carries out a slash command of the app. Returns false for a message.
 priv fn State.own_command(mut s: State, message: str, mut cmds: ui.Cmds<Msg>) -> bool {
     let .Some((name, _words)) = command_of(message) else { return false }
@@ -492,7 +532,7 @@ priv fn State.own_command(mut s: State, message: str, mut cmds: ui.Cmds<Msg>) ->
 
 priv fn State.start_new(mut s: State, folder: str, mut cmds: ui.Cmds<Msg>) {
     s.over = .None
-    s.current = ""
+    s.turn_to("")
     s.place = folder.clone()
     s.reset_view()
     cmds.focus(draft_id())

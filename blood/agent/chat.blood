@@ -313,11 +313,11 @@ priv fn mark_openrouter_cache(mut messages: Vec<std.json.Value>) {
     }
 }
 
-pub fn Agent.chat_body(a: Agent, stream_options: bool) -> std.json.Value {
+pub fn Agent.chat_body(a: Agent, stream_options: bool) -> std.json.Value needs { std.sys.Fs } {
     let cfg = a.cfg.clone()
     let t = chat_target(cfg)
     let messages: Vec<std.json.Value> = [chat_message("system", text(a.prompt))]
-    for m in chat_messages(a.items, chat_rules(cfg, t, a.items)) { messages.push(m.clone()) }
+    for m in chat_messages(a.outgoing(), chat_rules(cfg, t, a.items)) { messages.push(m.clone()) }
     if t.host.contains("openrouter.ai") && (t.raw.contains("anthropic/") || t.slug.starts_with("claude-")) {
         mark_openrouter_cache(mut messages)
     }

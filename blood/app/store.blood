@@ -227,9 +227,13 @@ pub fn forget(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 /// Starts a turn in a process of its own and returns that process's number.
-pub fn start_turn(dir: str, message: str) -> u32 needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+pub fn start_turn(dir: str, message: str, pictures: Vec<str> = []) -> u32
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     for name in ["stop", "done.json", "live.txt"] { forget("$dir/.state/$name")? }
-    std.sys.write_text("$dir/.state/message.txt", message)?
+    let o = std.json.object()
+    o.push("text", agent.text(message))
+    o.push("pictures", agent.list([agent.text(p) for p in pictures]))
+    std.sys.write_text("$dir/.state/message.json", o.finish().encode())?
     let c = std.sys.command(std.sys.Process.self_path()?)
     std.sys.arg(mut c, "--turn")
     std.sys.arg(mut c, dir)
@@ -308,7 +312,8 @@ pub fn busy(dir: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?; false } catch { std.sys.IoError { .. } => true }
 }
 
-/// The turn's process: answers the message that the window left, and says how it ended.
+/// The turn's process: answers the message that the window left and those that waited for the answer, and says how it
+/// ended.
 pub fn work(dir: str) -> u8 needs { agent.Machine } {
     let (status, summary) = try { turn(dir)? } catch {
         std.sys.IoError { path, kind } => ("error", "${kind.message()}: $path"),
@@ -325,8 +330,10 @@ pub fn work(dir: str) -> u8 needs { agent.Machine } {
 
 priv fn turn(dir: str) -> (str, str)
     needs { agent.Machine } fails { std.sys.IoError, agent.BadTranscript, agent.SessionBusy } {
-    let path = "$dir/.state/message.txt"
-    let message = agent.read_optional(path)? ?? ""
+    let path = "$dir/.state/message.json"
+    let given = json_at(path)
+    let message = agent.field(given, "text")
+    let pictures = [p.as_str() ?? "" for p in agent.elements(agent.child(given, "pictures"))]
     let a = agent.Agent.open(dir)?
     a.watched = true
     a.keys_home = app_home()
@@ -335,7 +342,14 @@ priv fn turn(dir: str) -> (str, str)
         let project = agent.child(a.cfg, "project_instructions").as_bool() ?? false
         message = "${context_block(app_home(), agent.field(a.cfg, "workdir"), project)}$message"
     }
-    let end = a.submit(message)?
+    let end = a.submit(message, pictures)?
     forget(path)?
+    // After a failure or a stop, the messages that wait go back to the person.
+    while end.status == "replied" && !a.stopping() {
+        let .Some(next) = agent.next_message(dir) else { break }
+        // The person may have changed the model meanwhile.
+        a.load_config()?
+        end = a.submit(next.text, next.pictures)?
+    }
     (end.status, end.summary)
 }

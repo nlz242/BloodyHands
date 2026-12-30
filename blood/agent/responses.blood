@@ -215,7 +215,7 @@ pub fn api_of(cfg: std.json.Value) -> Api {
 }
 
 /// The request as it goes out, in the form of the session's service.
-pub fn Agent.request_body(a: Agent) -> std.json.Value {
+pub fn Agent.request_body(a: Agent) -> std.json.Value needs { std.sys.Fs } {
     match api_of(a.cfg) {
         .Chat => a.chat_body(!(child(a.meta, "no_stream_options").as_bool() ?? false)),
         .Claude => a.claude_body(),
@@ -223,10 +223,10 @@ pub fn Agent.request_body(a: Agent) -> std.json.Value {
     }
 }
 
-priv fn Agent.responses_body(a: Agent) -> std.json.Value {
+priv fn Agent.responses_body(a: Agent) -> std.json.Value needs { std.sys.Fs } {
     let cfg = a.cfg.clone()
     let input: Vec<std.json.Value> = []
-    for it in a.items {
+    for it in a.outgoing() {
         let kind = field(it, "type")
         // Nothing is stored at the service, so reasoning verifies only by its encrypted content, and an output
         // item's id refers to nothing: some gateways reject it.
