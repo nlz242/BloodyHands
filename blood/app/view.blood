@@ -27,6 +27,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             .Back => back_dialog(s, k, mut v),
             .GitMenu => git_menu(s, k, mut v),
             .Row => row_menu(s, k, mut v),
+            .Tools | .Scripts => tools_menu(s, k, mut v),
+            .EditScripts => script_dialog(s, k, mut v),
         }
         toast_line(s, k, mut v)
     }

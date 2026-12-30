@@ -25,6 +25,7 @@ struct Waiting { name: str, job: Job, since_ms: u64 }
 pub fn Worker.open(mut w: Worker, mut s: State, home: str) needs { Files } {
     s.home = home.clone()
     s.settings = load_settings(home)
+    s.scripts.saved = saved_scripts(s.home)
     s.terms.height = s.settings.drawer.to_f64().to_f32()
     s.now = std.time.wall_ns() / 1000000000
     s.side = load_side(home)
@@ -127,7 +128,8 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
         },
         .Begin => if begin(mut s, s.place.clone(), "", "")? is .Some(_) {
             s.shell_waits = false
-            s.terms.open = true
+            // A script opens the drawer with a terminal of its own.
+            if s.scripts.waiting.is_empty() { s.terms.open = true }
         },
         .OpenFolder(path) => launch(path)?,
         .Files(f) => do_files(mut s, f)?,
@@ -175,6 +177,7 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
         .Job(j) => w.begin(mut s, j)?,
         .Manage(t) => do_manage(mut s, t)?,
         .Question(t) => w.answer(mut s, t)?,
+        .Tool(t) => do_tool(mut s, t)?,
         .NoSuggestion => {
             let dir = session_dir(s.home, s.current)
             save_suggestion(dir, agent.whole(json_at("$dir/.state/meta.json"), "turn"), "")?
@@ -215,6 +218,7 @@ priv fn begin(mut s: State, folder: str, message: str, title: str) -> Option<str
         for x in s.sessions { all.push(x.clone()) }
         s.sessions = all
         if !title.is_empty() { mark_first_line(s.home, made_id)? }
+        s.start_scripts()
     } else if !title.is_empty() {
         for x in mut s.sessions {
             if x.id != s.current || !x.title.is_empty() { continue }

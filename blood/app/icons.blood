@@ -57,6 +57,17 @@ pub fn icon_path(name: str) -> str {
         ]),
         "file" => "M 7 3 L 14 3 L 18 7 L 18 21 L 7 21 L 7 3 M 14 3 L 14 7 L 18 7",
         "external" => "M 14 4 L 20 4 L 20 10 M 20 4 L 11 13 M 18 14 L 18 20 L 4 20 L 4 6 L 10 6",
+        "code" => "M 8 7 L 3 12 L 8 17 M 16 7 L 21 12 L 16 17 M 13.5 5 L 10.5 19",
+        "tools" => agent.joined([
+            "M 4 4 L 10 4 L 10 10 L 4 10 L 4 4 M 14 4 L 20 4 L 20 10 L 14 10 L 14 4 M 4 14 L 10 14 L 10 20 L 4 20 ",
+            "L 4 14 M 14 14 L 20 14 L 20 20 L 14 20 L 14 14",
+        ]),
+        "phone" => "M 7 3 L 17 3 L 17 21 L 7 21 L 7 3 M 11 18 L 13 18",
+        "columns" => "M 4 5 L 20 5 L 20 19 L 4 19 L 4 5 M 12 5 L 12 19",
+        "wrap" => agent.joined([
+            "M 4 6 L 20 6 M 4 12 L 16.5 12 C 18.16 12 19.5 13.34 19.5 15 C 19.5 16.66 18.16 18 16.5 18 L 13 18 M 15 16 ",
+            "L 13 18 L 15 20 M 4 18 L 9 18",
+        ]),
         "back" => "M 15 6 L 9 12 L 15 18",
         "panel" => "M 4 5 L 20 5 L 20 19 L 4 19 L 4 5 M 14.5 5 L 14.5 19",
         "gear" => agent.joined([

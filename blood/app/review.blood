@@ -30,6 +30,9 @@ pub enum ReviewMsg {
     Undo
     Revert(str)
     PutBack
+    /// Two columns or one, and wrapped lines or cut ones.
+    Split
+    Wrap
 }
 
 pub fn State.review_job(mut s: State, chore: Chore, path: str) {
@@ -101,6 +104,14 @@ pub fn State.on_review(mut s: State, move m: ReviewMsg) {
                 then: .Revert(path) })
         },
         .PutBack => s.review_job(.PutBack, ""),
+        .Split => {
+            s.settings.split = !s.settings.split
+            s.todo.push(.SaveLook)
+        },
+        .Wrap => {
+            s.settings.cut = !s.settings.cut
+            s.todo.push(.SaveLook)
+        },
     }
 }
 
@@ -186,6 +197,8 @@ pub fn review_page(s: State, k: Look, mut v: ui.View<Msg>) {
         v.text_box("files", "${files_word(files.len())} ·", .Hug, .Hug, k.t12)
         counts_of(mut v, added, removed, k)
         one_line(mut v, "since", since, k.t12_muted)
+        icon_button(mut v, "split", "columns", 28.0, "Side by side", s.settings.split, k, .Review(.Split))
+        icon_button(mut v, "wrap", "wrap", 28.0, "Wrap long lines", !s.settings.cut, k, .Review(.Wrap))
         if one { push_button(mut v, "all", "Latest changes", .Quiet, k, .Review(.Turn { commit: "", to: "" })) }
         else if !s.folder_busy() { push_button(mut v, "undo", "Undo these", .Quiet, k, .Review(.Undo)) }
     }
@@ -213,11 +226,17 @@ priv fn file_changes(s: State, f: gitflow.FileChange, one: bool, k: Look, mut v:
         for p in s.review.parts {
             if p.path != f.path { continue }
             let most = if s.review.long.contains(p.path) { p.lines.len() } else { DIFF_LINES }
-            diff_lines(p, most, k, mut v, .Review(.Long(p.path.clone())))
+            diff_lines(p, most, s.settings, k, mut v, .Review(.Long(p.path.clone())))
         }
         v.row("tools", ui.Box { gap: 6.0 }) { mut v =>
             let at = agent.native("${s.work_folder()}/${f.path}")
-            if f.status != "D" { quiet_link(mut v, "look", "Preview", k, .LookAt(at)) }
+            if f.status != "D" {
+                quiet_link(mut v, "look", "Preview", k, .LookAt(at.clone()))
+                let first = 0u64
+                for p in s.review.parts { if p.path == f.path { first = first_change(p) } }
+                quiet_link(mut v, "edit", "Open in ${editor_name(s.settings.editor)}", k,
+                    .Tool(.Open { path: at.clone(), line: first }))
+            }
             if !one && !s.folder_busy() {
                 quiet_link(mut v, "revert", "Revert this file…", k, .Review(.Revert(f.path.clone())))
             }

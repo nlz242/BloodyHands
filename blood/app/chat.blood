@@ -38,6 +38,9 @@ priv fn header(s: State, k: Look, mut v: ui.View<Msg>) {
             one_line(mut v, "title", s.title(), k.t14_strong)
         }
         change_chip(s, k, mut v)
+        if !s.work_folder().is_empty() {
+            icon_button(mut v, "tools", "tools", 32.0, "Workspace", s.over is .Tools | .Scripts, k, .Tool(.Menu))
+        }
         if !s.current.is_empty() {
             icon_button(mut v, "more", "more", 32.0, "More", s.over is .Menu, k, .Menu)
         }

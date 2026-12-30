@@ -1,0 +1,302 @@
+/// What a conversation's folder can be used with besides the model: the person's code editor, and the project's own
+/// scripts, which run in a terminal. Also the header's menu that leads to them and to the side panel.
+namespace bloodyhands
+
+/// The editors that can be opened, each by the name of its command. Nothing else is ever started as one.
+pub const EDITORS: [(str, str); 4] = [("code", "VS Code"), ("cursor", "Cursor"), ("windsurf", "Windsurf"),
+    ("zed", "Zed")]
+
+/// A command that the person runs often in a project. A `setup` one also runs in each new worktree.
+pub struct Script { pub name: str, pub command: str, pub setup: bool = false }
+
+/// A script while it is edited.
+pub struct ScriptRow {
+    pub name: ui.TextField = ui.TextField {},
+    pub command: ui.TextField = ui.TextField {},
+    pub setup: bool = false,
+}
+
+pub struct Scripts {
+    /// Every project's scripts by its folder, as settings.json has them. A repository cannot bring its own, so opening
+    /// a folder runs nothing from it.
+    pub saved: std.json.Value = .Null,
+    pub rows: Vec<ScriptRow> = [],
+    /// Those that wait for their conversation to be made.
+    pub waiting: Vec<Script> = [],
+    /// A new worktree, whose first conversation runs `setup`.
+    pub tree: str = "",
+    pub setup: Vec<Script> = [],
+    pub problem: str = "",
+}
+
+pub enum ToolMsg {
+    /// Opens the header's menu, or closes it, and its second page.
+    Menu
+    List
+    Run(u64)
+    Edit
+    Add
+    Remove(u64)
+    Name { i: u64, change: ui.FieldChange }
+    Command { i: u64, change: ui.FieldChange }
+    Setup(u64)
+    Save
+    /// Which editor opens files, as an index of EDITORS.
+    Editor(u64)
+    /// Opens a folder, or a file at a line, in the editor. Line 0 is none.
+    Open { path: str, line: u64 }
+}
+
+pub enum ToolTask { Save { project: str, all: Vec<Script> }, Open { path: str, line: u64 } }
+
+pub const MOST_SCRIPTS: u64 = 30
+
+pub fn editor_name(id: str) -> str {
+    for i in 0..EDITORS.len() { if EDITORS[i].0 == id { return EDITORS[i].1.clone() } }
+    EDITORS[0].1.clone()
+}
+
+/// The project that the conversation in view belongs to, or "" for one without.
+pub fn State.project(s: State) -> str {
+    if s.open() is .Some(x) { if x.own { "" } else { x.folder.clone() } } else { s.place.clone() }
+}
+
+pub fn Scripts.of(t: Scripts, project: str) -> Vec<Script> {
+    let out: Vec<Script> = []
+    if project.is_empty() { return out }
+    for x in agent.elements(agent.child(t.saved, project)) {
+        let (name, command) = (agent.field(x, "name"), agent.field(x, "command"))
+        if name.is_empty() || command.is_empty() { continue }
+        out.push(Script { name, command, setup: agent.child(x, "setup").as_bool() ?? false })
+    }
+    out
+}
+
+/// What was typed as scripts, or why it cannot be saved. Rows that were left empty do not count.
+pub fn checked_scripts(rows: Vec<ScriptRow>) -> Result<Vec<Script>, str> {
+    let out: Vec<Script> = []
+    for r in rows {
+        let (name, command) = (r.name.value.trim(), r.command.value.trim())
+        if name.is_empty() && command.is_empty() { continue }
+        if name.is_empty() || command.is_empty() || agent.char_count(name) > 60 || agent.char_count(command) > 4000
+            || command.contains("\n") {
+            return .Err("Each script needs a name (up to 60 characters) and one command line.")
+        }
+        out.push(Script { name, command, setup: r.setup })
+    }
+    if out.len() > MOST_SCRIPTS { return .Err("Save up to $MOST_SCRIPTS scripts.") }
+    .Ok(out)
+}
+
+pub fn State.on_tool(mut s: State, move m: ToolMsg) {
+    match move m {
+        .Menu => s.over = if s.over is .Tools { .None } else { .Tools },
+        .List => s.over = .Scripts,
+        .Run(i) => {
+            s.over = .None
+            let all = s.scripts.of(s.project())
+            if i < all.len() { s.run_script(all[i]) }
+        },
+        .Edit => {
+            s.scripts.problem = ""
+            s.scripts.rows = []
+            for x in s.scripts.of(s.project()) {
+                let row = ScriptRow { setup: x.setup }
+                row.name.set(x.name)
+                row.command.set(x.command)
+                s.scripts.rows.push(row)
+            }
+            if s.scripts.rows.is_empty() { s.scripts.rows.push(ScriptRow {}) }
+            s.over = .EditScripts
+        },
+        .Add => if s.scripts.rows.len() < MOST_SCRIPTS { s.scripts.rows.push(ScriptRow {}) },
+        .Remove(i) => if i < s.scripts.rows.len() { let _ = s.scripts.rows.try_remove(i) },
+        .Name { i, change } => if i < s.scripts.rows.len() { let _ = s.scripts.rows[i].name.apply_change(change) },
+        .Command { i, change } => {
+            if i < s.scripts.rows.len() { let _ = s.scripts.rows[i].command.apply_change(change) }
+        },
+        .Setup(i) => if i < s.scripts.rows.len() { s.scripts.rows[i].setup = !s.scripts.rows[i].setup },
+        .Save => match checked_scripts(s.scripts.rows) {
+            .Ok(all) => {
+                s.over = .None
+                s.todo.push(.Tool(.Save { project: s.project(), all }))
+            },
+            .Err(why) => s.scripts.problem = why,
+        },
+        .Editor(i) => if i < EDITORS.len() {
+            s.settings.editor = EDITORS[i].0.clone()
+            s.todo.push(.SaveLook)
+        },
+        .Open { path, line } => {
+            s.over = .None
+            s.todo.push(.Tool(.Open { path, line }))
+        },
+    }
+}
+
+/// Runs a script in a terminal of the conversation, which is made first when there is none. The model hears nothing.
+pub fn State.run_script(mut s: State, x: Script) {
+    if s.current.is_empty() {
+        s.scripts.waiting = [x.clone()]
+        s.shell_waits = true
+        s.todo.push(.Begin)
+        return
+    }
+    s.terms.belong(s.current, s.work_folder())
+    s.terms.start(x.command, x.name)
+}
+
+/// Starts the scripts that waited for the conversation in view, and those that prepare a new worktree.
+pub fn State.start_scripts(mut s: State) {
+    let all = s.scripts.waiting.clone()
+    s.scripts.waiting = []
+    if !s.scripts.tree.is_empty() && agent.native(s.work_folder()) == s.scripts.tree {
+        for x in s.scripts.setup { all.push(x.clone()) }
+        s.scripts.tree = ""
+        s.scripts.setup = []
+    }
+    for x in all { s.run_script(x) }
+}
+
+/// Remembers a worktree that was just made from the project in view, for its first conversation.
+pub fn State.new_tree(mut s: State, project: str, tree: str) {
+    s.scripts.setup = [x.clone() for x in s.scripts.of(project) if x.setup]
+    s.scripts.tree = if s.scripts.setup.is_empty() { "" } else { agent.native(tree) }
+}
+
+pub fn saved_scripts(home: str) -> std.json.Value needs { std.sys.Fs } {
+    agent.child(json_at("$home/settings.json"), "project_scripts")
+}
+
+pub fn do_tool(mut s: State, t: ToolTask) needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError } {
+    match t {
+        .Save { project, all } => {
+            let saved = saved_scripts(s.home)
+            if !saved.is_object() { saved = std.json.object().finish() }
+            if all.is_empty() { saved = agent.without(saved, project) } else {
+                let list: Vec<std.json.Value> = []
+                for x in all {
+                    let o = std.json.object()
+                    o.push("name", agent.text(x.name))
+                    o.push("command", agent.text(x.command))
+                    o.push("setup", agent.flag(x.setup))
+                    list.push(o.finish())
+                }
+                agent.put(mut saved, project, agent.list(list))
+            }
+            save_field(s.home, "project_scripts", saved)?
+            s.scripts.saved = saved
+            s.say("Scripts saved")
+        },
+        .Open { path, line } => {
+            let id = s.settings.editor.clone()
+            let .Some(program) = std.sys.which(id, .AllowScripts) else {
+                s.say("The $id command was not found. Install it from ${editor_name(id)}, then restart BloodyHands.")
+                return
+            }
+            match editor_command(program, id, agent.native(path), line, std.sys.Env.var("COMSPEC") ?? "cmd.exe") {
+                .Some(c) => spawn_away(c)?,
+                .None => s.say("This name cannot be passed to the editor on Windows."),
+            }
+        },
+    }
+}
+
+/// How to start an editor. On Windows its command is a .cmd file, which cmd.exe runs: `&`, `|` and the like are plain
+/// characters only between quotes, and `%` stands for a variable even there, so a path with one is refused.
+pub fn editor_command(program: str, id: str, path: str, line: u64, comspec: str) -> Option<std.sys.Command> {
+    let goto = line > 0 && id != "zed"
+    let target = if goto { "$path:$line" } else { path.clone() }
+    let low = std.text.ascii_lower_str(program)
+    if low.ends_with(".cmd") || low.ends_with(".bat") {
+        if path.contains("%") || path.contains("\"") || program.contains("%") { return .None }
+        return .Some(std.sys.Command.win_shell(comspec, "\"$program\"${if goto { " --goto" } else { "" }} \"$target\""))
+    }
+    let c = std.sys.command(program)
+    if goto { std.sys.arg(mut c, "--goto") }
+    std.sys.arg(mut c, target)
+    .Some(c)
+}
+
+// ---- drawing ----
+
+/// The header's menu for the folder that the conversation works in.
+pub fn tools_menu(s: State, k: Look, mut v: ui.View<Msg>) {
+    let project = s.project()
+    let list = s.over is .Scripts
+    let b = ui.Box { w: .Fixed(264.0), pad: ui.Insets.all(6.0) }
+    let x = v.width() - s.panel_room(v.width()) - 264.0 - 52.0
+    over(mut v, "tools", x, 54.0, false, b, k, .None) { mut v =>
+        if list {
+            let all = s.scripts.of(project)
+            for i in 0..all.len() {
+                choice_row(mut v, 20 + i, "terminal", all[i].name, "", false, k, .Tool(.Run(i)))
+            }
+            if !all.is_empty() { line(mut v, "line", k) }
+            choice_row(mut v, 10, "pencil", if all.is_empty() { "Add script…" } else { "Edit scripts…" }, "", false, k,
+                .Tool(.Edit))
+            return
+        }
+        choice_row(mut v, 0, "file", "Files", "", false, k, .Panel(.Files))
+        if !s.current.is_empty() {
+            choice_row(mut v, 1, "pencil", "Changes", "", false, k, .Review(.Turn { commit: "", to: "" }))
+        }
+        choice_row(mut v, 2, "terminal", if s.terms.open { "Hide terminal" } else { "Terminal" },
+            combo_of(k.keys, "terminal"), false, k, .Terminal(.Toggle))
+        let folder = s.work_folder()
+        if !folder.is_empty() {
+            line(mut v, "l1", k)
+            choice_row(mut v, 3, "code", "Open in ${editor_name(s.settings.editor)}", "", false, k,
+                .Tool(.Open { path: folder.clone(), line: 0 }))
+            choice_row(mut v, 4, "folder", "Open folder", "", false, k, .OpenFolder(folder.clone()))
+            choice_row(mut v, 5, "branch", "Git", "", false, k, .Panel(.Git))
+        }
+        if !project.is_empty() {
+            line(mut v, "l2", k)
+            choice_row(mut v, 6, "terminal", "Project scripts…", "", false, k, .Tool(.List))
+        }
+    }
+}
+
+pub fn script_dialog(s: State, k: Look, mut v: ui.View<Msg>) {
+    let wide: f32 = if v.width() < 768.0 { v.width() - 48.0 } else { 720.0 }
+    let b = ui.Box { w: .Fixed(wide), gap: 12.0, pad: ui.Insets.all(24.0) }
+    over(mut v, "scripts", (v.width() - wide) / 2.0, 120.0, false, b, k, .Some(k.p.scrim)) { mut v =>
+        v.text("title", "Project scripts", k.t16_strong)
+        v.text("text", agent.joined([
+            "Commands you run often in this project. Each runs in a terminal of the conversation's folder; nothing is ",
+            "sent to the model. They are kept in your BloodyHands settings, not in the repository.",
+        ]), k.t13_muted)
+        let rows = s.scripts.rows
+        let high: f32 = std.num.min(rows.len(), 7).to_f64().to_f32() * 44.0
+        v.scroll("rows", ui.Box { h: .Fixed(high) }) { mut v =>
+            for i in 0..rows.len() {
+                v.row_ix(i, ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center }) { mut v =>
+                    let r = rows[i]
+                    let named = field_style(mut v, r.name.value.is_empty(), k)
+                    v.text_field("name", "Name (Dev server)", r.name, ui.FieldSpec { w: .Fixed(170.0), h: .Fixed(36.0),
+                        style: named }) { move c => .Tool(.Name { i, change: move c }) }
+                    v.on_key(.Escape, ui.Mods {}, .Close)
+                    v.on_key(.Enter, ui.Mods {}, .Tool(.Save))
+                    let ran = field_style(mut v, r.command.value.is_empty(), k)
+                    v.text_field("command", "npm run dev", r.command, ui.FieldSpec { w: .Fill, h: .Fixed(36.0),
+                        style: ran }) { move c => .Tool(.Command { i, change: move c }) }
+                    v.on_key(.Escape, ui.Mods {}, .Close)
+                    v.on_key(.Enter, ui.Mods {}, .Tool(.Save))
+                    v.row("setup-box", ui.Box { w: .Fixed(170.0) }) { mut v =>
+                        tick(mut v, "setup", "Run in new worktrees", r.setup, k, .Tool(.Setup(i)))
+                    }
+                    icon_button(mut v, "remove", "close", 28.0, "Remove", false, k, .Tool(.Remove(i)))
+                }
+            }
+        }
+        if !s.scripts.problem.is_empty() { v.text("problem", s.scripts.problem, k.problem) }
+        v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            push_button(mut v, "add", "Add a script", .Quiet, k, .Tool(.Add))
+            v.spacer("push", .Fill, .Fixed(1.0))
+            push_button(mut v, "no", "Cancel", .Quiet, k, .Close)
+            push_button(mut v, "yes", "Save", .Primary, k, .Tool(.Save))
+        }
+    }
+}

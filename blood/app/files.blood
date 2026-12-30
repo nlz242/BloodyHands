@@ -462,6 +462,10 @@ pub fn file_page(s: State, wide: f32, k: Look, mut v: ui.View<Msg>) {
         icon_button(mut v, "again", "refresh", 28.0, "Read it again", false, k, .Files(.Again))
         icon_button(mut v, "copy", if s.copied == p.path { "check" } else { "copy" }, 28.0, "Copy the path", false, k,
             .Copy(p.path.clone()))
+        if !(p.form is .Picture) {
+            icon_button(mut v, "edit", "code", 28.0, "Open in ${editor_name(s.settings.editor)}", false, k,
+                .Tool(.Open { path: p.path.clone(), line: 0 }))
+        }
         icon_button(mut v, "reveal", "folder", 28.0, "Show in folder", false, k, .Files(.Reveal(p.path.clone())))
         if can_open(p.path) {
             icon_button(mut v, "launch", "external", 28.0, "Open with its usual program", false, k,

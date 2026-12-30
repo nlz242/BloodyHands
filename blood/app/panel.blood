@@ -14,8 +14,30 @@ pub fn State.has_panel(s: State) -> bool { !(s.panel is .None) }
 pub fn State.panel_room(s: State, window: f32) -> f32 {
     if !s.has_panel() { return 0.0 }
     let narrow = window < 1200.0
-    let reading = s.panel is .Files && s.files.at.is_some()
-    1.0 + (if reading { window * (if narrow { 0.42 } else { 0.45 }) } else if narrow { 340.0 } else { 440.0 })
+    if s.settings.panel > 0 {
+        // The conversation keeps room to be read.
+        let most = window - (if s.sidebar { SIDE_W } else { 0.0 }) - 340.0
+        let wide = s.settings.panel.to_f64().to_f32()
+        return EDGE + (if wide > most && most > 280.0 { most } else { wide })
+    }
+    let reading = s.panel is .Files && s.files.at.is_some() || s.panel is .Changes && s.settings.split
+    EDGE + (if reading { window * (if narrow { 0.42 } else { 0.45 }) } else if narrow { 340.0 } else { 440.0 })
+}
+
+@derive(Copy)
+pub enum EdgeMsg { Grab(f32), Drag(f32), Drop }
+
+pub const EDGE: f32 = 5.0
+
+pub fn State.on_edge(mut s: State, m: EdgeMsg) {
+    match m {
+        .Grab(wide) => s.held = wide,
+        .Drag(dx) => {
+            let wide = s.held - dx
+            s.settings.panel = if wide < 280.0 { 280 } else { wide.to_f64().to_u64() }
+        },
+        .Drop => s.todo.push(.SaveLook),
+    }
 }
 
 /// Shows a page of the panel, and reads what it needs.
@@ -34,9 +56,19 @@ pub fn State.show_panel(mut s: State, page: Panel) {
 }
 
 pub fn side_panel(s: State, k: Look, mut v: ui.View<Msg>) {
+    let wide = s.panel_room(v.width()) - EDGE
     let edge = v.style(ui.Style { bg: .Some(k.p.hair) })
-    v.rect("panel-edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: edge })
-    let wide = s.panel_room(v.width()) - 1.0
+    let grip = v.style(ui.Style { hover_bg: .Some(k.p.edge) })
+    v.row("panel-edge", ui.Box { w: .Fixed(EDGE), h: .Fill, style: grip }) { mut v =>
+        v.rect("hair", ui.Box { w: .Fixed(1.0), h: .Fill, style: edge })
+    }
+    v.on_drag { e =>
+        match e.kind {
+            .Start => .Some(.Edge(.Grab(wide))),
+            .Move => .Some(.Edge(.Drag(e.x - e.start_x))),
+            .End | .Cancel => .Some(.Edge(.Drop)),
+        }
+    }
     let clip = v.style(ui.Style { clip_children: true })
     v.col("panel", ui.Box { w: .Fixed(wide), h: .Fill, style: clip }) { mut v =>
         // A document takes the whole panel, with its own tabs.

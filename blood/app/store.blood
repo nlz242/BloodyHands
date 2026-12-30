@@ -22,6 +22,13 @@ pub struct Settings {
     pub size: u64 = 14,
     /// The height of the terminal's drawer.
     pub drawer: u64 = 260,
+    /// How wide the side panel is, or 0 for what suits its page.
+    pub panel: u64 = 0,
+    /// Changes in two columns, and lines cut at the edge and not wrapped.
+    pub split: bool = false,
+    pub cut: bool = false,
+    /// The command of the editor that files open in, one of EDITORS.
+    pub editor: str = "code",
     /// Says so when a reply is ready while the person is elsewhere.
     pub notify: bool = true,
     /// How conversations talk: updates while the model works, its questions, titles by the model, and suggestions for
@@ -65,6 +72,12 @@ pub fn load_settings(home: str) -> Settings needs { std.sys.Fs } {
     s.suggests = agent.child(v, "next_question").as_bool() ?? false
     let size = agent.whole(v, "font_size")
     for n in SIZES { if n == size { s.size = size } }
+    s.split = agent.child(v, "diff_split").as_bool() ?? false
+    s.cut = agent.child(v, "diff_cut").as_bool() ?? false
+    let editor = agent.field(v, "editor")
+    for i in 0..EDITORS.len() { if EDITORS[i].0 == editor { s.editor = editor.clone() } }
+    let panel = agent.whole(v, "panel_width")
+    if panel >= 280 && panel <= 10000 { s.panel = panel }
     let drawer = agent.whole(v, "terminal_height")
     if drawer >= 120 && drawer <= 4000 { s.drawer = drawer }
     s
@@ -84,6 +97,10 @@ pub fn save_settings(home: str, s: Settings) needs { std.sys.Fs } fails { std.sy
     agent.put(mut v, "session_titles", agent.text(if s.titles { "auto" } else { "off" }))
     agent.put(mut v, "next_question", agent.flag(s.suggests))
     agent.put(mut v, "font_size", agent.count(s.size))
+    agent.put(mut v, "diff_split", agent.flag(s.split))
+    agent.put(mut v, "diff_cut", agent.flag(s.cut))
+    agent.put(mut v, "editor", agent.text(s.editor))
+    agent.put(mut v, "panel_width", agent.count(s.panel))
     agent.put(mut v, "terminal_height", agent.count(s.drawer))
     let _ = agent.write_json("$home/settings.json", v)?
 }

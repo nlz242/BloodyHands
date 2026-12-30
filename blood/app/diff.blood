@@ -94,8 +94,39 @@ pub fn read_patch(patch: str) -> Vec<FileDiff> {
     out
 }
 
-/// The lines of one file, wrapped, with their numbers. `more` asks for the rest of a long one.
-pub fn diff_lines(f: FileDiff, most: u64, k: Look, mut v: ui.View<Msg>, move more: Msg) {
+/// The line to open an editor at: the first that changed, or 0 when no line did.
+pub fn first_change(f: FileDiff) -> u64 {
+    let last = 1u64
+    for l in f.lines {
+        match l.mark { .Added => return l.new, .Removed => return last, .Same => last = l.new, .Gap => () }
+    }
+    0
+}
+
+/// The lines as two columns, by their places in `lines`: what was removed is beside what was added in its stead.
+pub fn paired(lines: Vec<DiffLine>) -> Vec<(Option<u64>, Option<u64>)> {
+    let out: Vec<(Option<u64>, Option<u64>)> = []
+    let i = 0u64
+    while i < lines.len() {
+        if lines[i].mark is .Same | .Gap { out.push((.Some(i), .Some(i))); i += 1; continue }
+        let gone = i
+        while i < lines.len() && lines[i].mark is .Removed { i += 1 }
+        let came = i
+        while i < lines.len() && lines[i].mark is .Added { i += 1 }
+        for j in 0..std.num.max(came - gone, i - came) {
+            out.push((if gone + j < came { .Some(gone + j) } else { .None },
+                if came + j < i { .Some(came + j) } else { .None }))
+        }
+    }
+    out
+}
+
+/// The styles of a diff's lines.
+priv struct DiffLook { gutter: f32, right: ui.StyleId, same: ui.StyleId, added: ui.StyleId, removed: ui.StyleId,
+    none: ui.StyleId, cut: bool }
+
+/// The lines of one file with their numbers, in one column or two. `more` asks for the rest of a long one.
+pub fn diff_lines(f: FileDiff, most: u64, how: Settings, k: Look, mut v: ui.View<Msg>, move more: Msg) {
     if f.lines.is_empty() {
         v.text("none", if f.note.is_empty() { "No textual difference." } else { f.note }, k.t12_muted)
         return
@@ -103,33 +134,62 @@ pub fn diff_lines(f: FileDiff, most: u64, k: Look, mut v: ui.View<Msg>, move mor
     let last = f.lines[f.lines.len() - 1]
     let widest = std.num.max(last.old, last.new)
     let digits = "$widest".len()
-    let gutter: f32 = 10.0 + digits.to_f64().to_f32() * 7.5
-    let right = v.style(ui.Style { color: .Some(k.p.faint), text_align: .Some(.Right),
-        font: ui.Font.aligned(11.0, ui.FACE_MONO, .Right) })
     let (green, red) = (ui.Color.over_srgb(k.p.codebg, k.p.ok, 0.13), ui.Color.over_srgb(k.p.codebg, k.p.red, 0.13))
-    let same = v.style(ui.Style { pad: ui.Insets.xy(6.0, 0.0) })
-    let added = v.style(ui.Style { pad: ui.Insets.xy(6.0, 0.0), bg: .Some(green) })
-    let removed = v.style(ui.Style { pad: ui.Insets.xy(6.0, 0.0), bg: .Some(red) })
+    let pad = ui.Insets.xy(6.0, 0.0)
+    let d = DiffLook {
+        gutter: 10.0 + digits.to_f64().to_f32() * 7.5,
+        right: v.style(ui.Style { color: .Some(k.p.faint), text_align: .Some(.Right),
+            font: ui.Font.aligned(11.0, ui.FACE_MONO, .Right) }),
+        same: v.style(ui.Style { pad, clip_children: true }),
+        added: v.style(ui.Style { pad, clip_children: true, bg: .Some(green) }),
+        removed: v.style(ui.Style { pad, clip_children: true, bg: .Some(red) }),
+        none: v.style(ui.Style { bg: .Some(ui.Color.over_srgb(k.p.codebg, k.p.ink, 0.04)) }),
+        cut: how.cut,
+    }
     let end = std.num.min(f.lines.len(), most)
     let frame = v.style(ui.Style { radius: 8.0, bg: .Some(k.p.codebg), border_w: 1.0, border: .Some(k.p.hair),
         clip_children: true })
     v.col("lines", ui.Box { style: frame }) { mut v =>
-        for i in 0..end {
-            let l = f.lines[i]
-            let st = match l.mark { .Added => added, .Removed => removed, .Same | .Gap => same }
-            v.row_ix(i, ui.Box { gap: 8.0, style: st }) { mut v =>
-                if l.mark is .Gap { v.text_box("gap", "⋯", .Hug, .Fixed(18.0), k.t12_faint); return }
-                let number = if l.mark is .Removed { l.old } else { l.new }
-                v.text_box("number", "$number", .Fixed(gutter), .Fixed(18.0), right)
-                let sign = match l.mark { .Added => "+", .Removed => "−", .Same | .Gap => " " }
-                v.text_box("sign", sign, .Fixed(8.0), .Fixed(18.0), k.t11_mono)
-                v.text("text", if l.text.is_empty() { " " } else { l.text }, k.code)
+        if how.split {
+            let pairs = paired(f.lines.slice(0, end))
+            let middle = v.style(ui.Style { bg: .Some(k.p.hair) })
+            for i in 0..pairs.len() {
+                v.row_ix(i, ui.Box {}) { mut v =>
+                    diff_side(f.lines, pairs[i].0, "old", d, k, mut v)
+                    v.rect("middle", ui.Box { w: .Fixed(1.0), h: .Fill, style: middle })
+                    diff_side(f.lines, pairs[i].1, "new", d, k, mut v)
+                }
+            }
+        } else {
+            for i in 0..end {
+                let l = f.lines[i]
+                diff_row(mut v, "line-$i", l, if l.mark is .Removed { l.old } else { l.new }, d, k)
             }
         }
     }
     if end < f.lines.len() {
         let left = agent.grouped(f.lines.len() - end)
         push_button(mut v, "more", "Show more ($left lines left)", .Quiet, k, move more)
+    }
+}
+
+/// One half of a line in two columns, which is empty where the other version has nothing there.
+priv fn diff_side(lines: Vec<DiffLine>, at: Option<u64>, key: str, d: DiffLook, k: Look, mut v: ui.View<Msg>) {
+    let .Some(i) = at else { v.row(key, ui.Box { h: .Fill, style: d.none }) { _v => () }; return }
+    diff_row(mut v, key, lines[i], if key == "old" { lines[i].old } else { lines[i].new }, d, k)
+}
+
+priv fn diff_row(mut v: ui.View<Msg>, key: str, l: DiffLine, number: u64, d: DiffLook, k: Look) {
+    let st = match l.mark { .Added => d.added, .Removed => d.removed, .Same | .Gap => d.same }
+    // In two columns the shorter half fills the height of the other.
+    let h: ui.Sizing = if key.starts_with("line-") { .Hug } else { .Fill }
+    v.row(key, ui.Box { h, gap: 8.0, style: st }) { mut v =>
+        if l.mark is .Gap { v.text_box("gap", "⋯", .Hug, .Fixed(18.0), k.t12_faint); return }
+        v.text_box("number", "$number", .Fixed(d.gutter), .Fixed(18.0), d.right)
+        let sign = match l.mark { .Added => "+", .Removed => "−", .Same | .Gap => " " }
+        v.text_box("sign", sign, .Fixed(8.0), .Fixed(18.0), k.t11_mono)
+        let text = if l.text.is_empty() { " " } else { l.text }
+        if d.cut { v.text_box("text", text, .Fill, .Fixed(18.0), k.code) } else { v.text("text", text, k.code) }
     }
 }
 

@@ -145,6 +145,18 @@ priv fn general(s: State, k: Look, mut v: ui.View<Msg>) {
             }
         }
     }
+    heading(mut v, "h2", "Files", k)
+    card(mut v, "files", k) { mut v =>
+        setting(mut v, "editor", "Open files in", "The editor that opens a folder, or a file at a line", k) { mut v =>
+            let names: Vec<str> = []
+            let at = 0u64
+            for i in 0..EDITORS.len() {
+                names.push(EDITORS[i].1.clone())
+                if EDITORS[i].0 == s.settings.editor { at = i }
+            }
+            segments(mut v, "pick", names, at, false, k) { i => .Tool(.Editor(i)) }
+        }
+    }
     heading(mut v, "h0", "Notifications", k)
     card(mut v, "notices", k) { mut v =>
         let note = "A notification, while you are in another window or conversation"

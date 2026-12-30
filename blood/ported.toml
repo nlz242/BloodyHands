@@ -271,3 +271,9 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 upstream = "src/freehand/web/md.js"
 blood = ["app/markdown.blood", "app/formulas.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# The header's menu, scripts of projects and their editor.
+[[port]]
+upstream = "src/freehand/web/panels.js"
+blood = ["app/tools.blood", "app/panel.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"

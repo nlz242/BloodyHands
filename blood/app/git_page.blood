@@ -291,6 +291,7 @@ priv fn State.acted(mut s: State, j: Job, a: Answer) {
         }
         if r.action == "create-pr" && !d.url.is_empty() { s.todo.push(.OpenSite(d.url.clone())) }
         if r.action == "worktree-add" && !d.path.is_empty() {
+            s.new_tree(s.project(), d.path)
             s.current = ""
             s.place = d.path.clone()
             s.reset_view()
@@ -345,8 +346,8 @@ pub fn git_page(s: State, k: Look, mut v: ui.View<Msg>) {
     let pad = ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 0.0, specified: true }
     v.scroll("view-${g.tab}", ui.Box { h: .Fill, gap: 4.0, pad }) { mut v =>
         match g.tab {
-            0 => changed_files(g, st, k, mut v),
-            1 => history(g, st, k, mut v),
+            0 => changed_files(g, s.settings, st, k, mut v),
+            1 => history(g, s.settings, st, k, mut v),
             2 => branch_list(st, k, mut v),
             3 => remote_list(st, k, mut v),
             _ => worktree_list(st, k, mut v),
@@ -380,7 +381,7 @@ pub fn state_code(f: gitflow.Row) -> str {
     if code.is_empty() { "M" } else if code.starts_with("?") { "U" } else { code }
 }
 
-priv fn changed_files(g: GitPage, st: gitflow.Status, k: Look, mut v: ui.View<Msg>) {
+priv fn changed_files(g: GitPage, how: Settings, st: gitflow.Status, k: Look, mut v: ui.View<Msg>) {
     if st.files.is_empty() { empty_page(mut v, "check", "Nothing to commit", "Working tree clean", k); return }
     for i in 0..st.files.len() {
         let f = st.files[i]
@@ -413,9 +414,12 @@ priv fn changed_files(g: GitPage, st: gitflow.Status, k: Look, mut v: ui.View<Ms
     v.row("patch-of", ui.Box { h: .Fixed(34.0), gap: 8.0, align: .Center }) { mut v =>
         one_line(mut v, "path", g.open, k.t12)
         v.text_box("which", if g.staged { "Staged" } else { "Working tree" }, .Hug, .Hug, k.t12_muted)
-        quiet_link(mut v, "look", "Preview", k, .LookAt(agent.native("${st.root}/${g.open}")))
+        let at = agent.native("${st.root}/${g.open}")
+        quiet_link(mut v, "look", "Preview", k, .LookAt(at.clone()))
+        let line = if g.parts.is_empty() { 0 } else { first_change(g.parts[0]) }
+        quiet_link(mut v, "edit", "Open in ${editor_name(how.editor)}", k, .Tool(.Open { path: at.clone(), line }))
     }
-    patch_view(g, k, mut v)
+    patch_view(g, how, k, mut v)
 }
 
 priv fn is_conflict(f: gitflow.Row) -> bool {
@@ -423,7 +427,7 @@ priv fn is_conflict(f: gitflow.Row) -> bool {
     code.contains("U") || code == "AA" || code == "DD"
 }
 
-priv fn patch_view(g: GitPage, k: Look, mut v: ui.View<Msg>) {
+priv fn patch_view(g: GitPage, how: Settings, k: Look, mut v: ui.View<Msg>) {
     if g.parts.is_empty() {
         v.text("none", if g.reading { "Reading…" } else { "No textual difference." }, k.t12_muted)
         return
@@ -433,13 +437,13 @@ priv fn patch_view(g: GitPage, k: Look, mut v: ui.View<Msg>) {
         v.col_ix(i, ui.Box { gap: 6.0 }) { mut v =>
             if g.tab == 1 { v.text("path", p.path, k.t12) }
             let most = if g.long.contains(p.path) { p.lines.len() } else { DIFF_LINES }
-            diff_lines(p, most, k, mut v, .Git(.Long(p.path.clone())))
+            diff_lines(p, most, how, k, mut v, .Git(.Long(p.path.clone())))
         }
     }
     if g.cut { v.text("cut", "The diff is long; only its beginning is shown.", k.t12_faint) }
 }
 
-priv fn history(g: GitPage, st: gitflow.Status, k: Look, mut v: ui.View<Msg>) {
+priv fn history(g: GitPage, how: Settings, st: gitflow.Status, k: Look, mut v: ui.View<Msg>) {
     if st.log.is_empty() { v.text("none", "No commits yet.", k.t12_muted) }
     for c in st.log {
         v.col("commit-${c.id}", ui.Box { gap: 6.0 }) { mut v =>
@@ -451,7 +455,7 @@ priv fn history(g: GitPage, st: gitflow.Status, k: Look, mut v: ui.View<Msg>) {
                 one_line(mut v, "subject", c.subject, k.t13)
                 one_line(mut v, "about", "${agent.head(c.id, 8)} · ${c.author} · ${c.age}", k.t12_muted)
             }
-            if on { v.col("patch", ui.Box { gap: 8.0 }) { mut v => patch_view(g, k, mut v) } }
+            if on { v.col("patch", ui.Box { gap: 8.0 }) { mut v => patch_view(g, how, k, mut v) } }
         }
     }
     v.spacer("gap", .Fixed(1.0), .Fixed(10.0))

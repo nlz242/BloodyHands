@@ -1,0 +1,83 @@
+namespace bloodyhands
+
+priv fn diff_of(text: str) -> FileDiff {
+    read_patch("diff --git a/a b/a\n--- a/a\n+++ b/a\n$text")[0].clone()
+}
+
+test "two columns put what was added beside what it replaced" {
+    let f = diff_of("@@ -4,4 +4,5 @@\n same\n-one\n-two\n+uno\n+dos\n+tres\n end\n")
+    let p = paired(f.lines)
+    assert p.len() == 5 && p[0].0 == p[0].1
+    assert f.lines[p[1].0 ?? 9].text == "one" && f.lines[p[1].1 ?? 9].text == "uno"
+    assert p[3].0.is_none() && f.lines[p[3].1 ?? 9].text == "tres"
+    assert first_change(f) == 4 + 0 && first_change(FileDiff { path: "x" }) == 0
+    let s = State { panel: .Changes, current: "a" }
+    let file = gitflow.FileChange { path: "a", status: "M", added: 3, deleted: 2 }
+    s.review.now = .Some(gitflow.Diff { commit: "c", to: "d", files: [file] })
+    s.review.parts = [f]
+    let _ = scene(s)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Review(.Split), mut cmds)
+    update(mut s, .Review(.Wrap), mut cmds)
+    assert s.settings.split && s.settings.cut && s.todo.len() == 2
+    let _ = scene(s)
+}
+
+test "an editor gets a path that its shell cannot read as something else" {
+    let c = editor_command("/usr/bin/code", "code", "/w/a & b.py", 7, "cmd.exe")
+    assert c is .Some(x) && x.args[x.args.len() - 1] == "/w/a & b.py:7"
+    let zed = editor_command("/usr/bin/zed", "zed", "/w/a.py", 7, "cmd.exe")
+    assert zed is .Some(x) && x.args[x.args.len() - 1] == "/w/a.py"
+    assert editor_command("C:\\bin\\code.cmd", "code", "C:\\w\\%PATH%.py", 0, "cmd.exe").is_none()
+    assert editor_command("C:\\bin\\code.cmd", "code", "C:\\w\\a & b.py", 3, "cmd.exe").is_some()
+}
+
+test "a project's scripts are kept by its folder and run in a terminal" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("scripts")?
+        defer std.test.TempDir.close_quiet(move t)
+        let home = t.path().clone()
+        let s = State { home: home.clone(), place: "/w/shop" }
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .Tool(.Menu), mut cmds)
+        let _ = scene(s)
+        update(mut s, .Tool(.Edit), mut cmds)
+        s.scripts.rows[0].name.set("Dev server")
+        update(mut s, .Tool(.Save), mut cmds)
+        assert s.todo.is_empty() && !s.scripts.problem.is_empty()
+        let _ = scene(s)
+        s.scripts.rows[0].command.set("npm run dev")
+        update(mut s, .Tool(.Setup(0)), mut cmds)
+        update(mut s, .Tool(.Add), mut cmds)
+        update(mut s, .Tool(.Save), mut cmds)
+        assert s.over is .None && s.todo[0] is .Tool(t) && t is .Save { all, .. } && all.len() == 1
+        let dev = Script { name: "Dev", command: "npm run dev", setup: true }
+        do_tool(mut s, .Save { project: "/w/shop", all: [dev] })?
+        assert saved_scripts(home) == s.scripts.saved && s.scripts.of("/w/other").is_empty()
+        s.over = .Scripts
+        let _ = scene(s)
+        // Without a conversation, one is made first.
+        s.todo = []
+        update(mut s, .Tool(.Run(0)), mut cmds)
+        assert s.todo[0] is .Begin && s.scripts.waiting.len() == 1
+        s.sessions = [Session { id: "a", title: "A", folder: "/w/tree" }]
+        s.new_tree("/w/shop", "/w/tree")
+        s.current = "a"
+        s.scripts.waiting = []
+        s.start_scripts()
+        assert s.terms.tabs.len() == 1 && s.terms.tabs[0].name == "Dev" && s.scripts.tree.is_empty()
+        do_tool(mut s, .Save { project: "/w/shop", all: [] })?
+        assert s.scripts.of("/w/shop").is_empty()
+    }
+}
+
+test "the side panel's edge can be moved, and leaves the conversation room" {
+    let s = State { panel: .Files }
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Edge(.Grab(440.0)), mut cmds)
+    update(mut s, .Edge(.Drag(-160.0)), mut cmds)
+    assert s.panel_room(1600.0) == 600.0 + EDGE && s.panel_room(1100.0) < 505.0
+    update(mut s, .Edge(.Drag(400.0)), mut cmds)
+    update(mut s, .Edge(.Drop), mut cmds)
+    assert s.settings.panel == 280 && s.todo.len() == 1
+}
