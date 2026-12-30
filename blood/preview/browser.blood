@@ -418,9 +418,14 @@ fn Browser.hear(mut b: Browser, mut s: Site, m: std.json.Value) -> bool {
                 return true
             }
             s.url = url
+            s.whole = false
             // The words about a link that led out stay while its page returns.
             if b.bounced { b.bounced = false } else { s.problem = "" }
             true
+        },
+        "Page.loadEventFired" => {
+            s.whole = true
+            false
         },
         // A page that asks would wait for ever.
         "Page.javascriptDialogOpening" => {

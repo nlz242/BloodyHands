@@ -18,8 +18,9 @@ pub fn look(url: str, home: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.s
     while t.elapsed_ms() < until && s.problem.is_empty() {
         let _ = b.run(mut s, std.sys.Clock.now())
         let sent = !size.is_empty()
-        // The last picture counts: the first can come before the page has its size.
-        if s.fresh is .Some(p) && !s.url.is_empty() && !s.loading { size = "${p.w} ${p.h} ${p.wide}" }
+        // The last picture counts: the first can come before the page has its size. Those from before the page has loaded
+        // can still be empty, and the browser drops what is clicked then.
+        if s.fresh is .Some(p) && !s.url.is_empty() && !s.loading && s.whole { size = "${p.w} ${p.h} ${p.wide}" }
         if !sent && !size.is_empty() {
             until = t.elapsed_ms() + 2000
             for kind in ["mousePressed", "mouseReleased"] {

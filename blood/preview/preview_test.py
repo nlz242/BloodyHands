@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -25,7 +26,11 @@ class Site(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html")
         self.send_header("Content-Length", str(len(PAGE)))
         self.end_headers()
-        self.wfile.write(PAGE)
+        # The page is there before anything is on it, as on a busy computer: what is clicked by then is lost.
+        self.wfile.write(PAGE[:15])
+        self.wfile.flush()
+        time.sleep(0.5)
+        self.wfile.write(PAGE[15:])
 
     def log_message(self, *args):
         pass
