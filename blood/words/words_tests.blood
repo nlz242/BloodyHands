@@ -1,0 +1,27 @@
+namespace words
+
+test "texts are found whole and with places in them" {
+    let fr = place_of("fr")
+    assert translated(fr, "New conversation") == "Nouvelle conversation"
+    assert translated(fr, " New conversation ") == " Nouvelle conversation "
+    assert translated(fr, "3 files changed") == "Fichiers modifiés : 3"
+    // What is not in the lists, such as a title, stays; so does everything in English.
+    assert translated(fr, "Teach the parser") == "Teach the parser"
+    assert translated(place_of("en"), "New conversation") == "New conversation"
+    assert matched("Merge $1 into $2?", "Merge a into b?") == ["a", "b"] && matched("Merge $1 into $2?", "Merge a").is_empty()
+}
+
+test "the lists are in order and keep the places" {
+    for i in 1..KEYS.len() { assert KEYS[i - 1] < KEYS[i] }
+    for at in 0..LANGUAGES.len() - 1 {
+        for i in 0..KEYS.len() {
+            let said = said_at(at, i)
+            for n in 1..10 { assert !said.contains("$$$n") || KEYS[i].contains("$$$n") }
+        }
+    }
+}
+
+test "the system's language is known by its tag" {
+    assert language_for("fr-CA") == "fr" && language_for("pt_PT.UTF-8") == "pt-BR" && language_for("C") == "en"
+    assert language_for("zh-Hant-HK") == "zh-TW" && language_for("zh-CN") == "zh" && language_for("") == "en"
+}

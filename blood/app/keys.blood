@@ -150,8 +150,8 @@ pub fn shortcut_page(s: State, k: Look, mut v: ui.View<Msg>) {
                     pad: ui.Insets.xy(12.0, 7.0) })
                 v.row("cap", ui.Box { w: .Hug, style: st }) { mut v =>
                     v.on_click(if on { .Keys(.Cancel) } else { .Keys(.Record(b.id.clone())) })
-                    v.describe_label("${b.title}: ${b.combo}")
-                    v.text_box("text", if on { "Press keys…" } else { b.combo }, .Hug, .Hug, k.t13_strong)
+                    v.describe_label(k.say("${b.title}: ${b.combo}"))
+                    v.text_box("text", if on { k.say("Press keys…") } else { b.combo }, .Hug, .Hug, k.t13_strong)
                 }
                 if on {
                     v.on_input { move e =>
@@ -162,7 +162,7 @@ pub fn shortcut_page(s: State, k: Look, mut v: ui.View<Msg>) {
         }
     }
     v.row("foot", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-        one_line(mut v, "how", "Choose one, then press the new keys. Esc keeps the old ones.", k.t13_muted)
+        one_line(mut v, "how", k.say("Choose one, then press the new keys. Esc keeps the old ones."), k.t13_muted)
         push_button(mut v, "defaults", "Restore defaults", .Quiet, k, .Keys(.Defaults))
     }
     heading(mut v, "h1", "In the message box", k)

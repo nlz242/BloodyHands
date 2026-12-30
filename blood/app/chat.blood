@@ -34,9 +34,9 @@ priv fn header(s: State, k: Look, mut v: ui.View<Msg>) {
         v.col("titles", ui.Box { gap: 4.0 }) { mut v =>
             if s.open() is .Some(x) {
                 let place = s.place_of(x)
-                one_line(mut v, "crumb", if s.cost.is_empty() { place } else { "$place · ${s.cost}" }, k.t12_muted)
+                one_line(mut v, "crumb", if s.cost.is_empty() { place } else { "$place · ${k.say(s.cost)}" }, k.t12_muted)
             }
-            one_line(mut v, "title", s.title(), k.t14_strong)
+            one_line(mut v, "title", k.named(s.title()), k.t14_strong)
         }
         change_chip(s, k, mut v)
         if !s.work_folder().is_empty() {
@@ -59,7 +59,7 @@ priv fn start(s: State, k: Look, mut v: ui.View<Msg>) {
             v.on_click(.Places)
             icon(mut v, "icon", "folder", 16.0, k.p.muted)
             let name = if s.place.is_empty() { "Conversation" } else { s.project_name(s.place) }
-            v.text_box("name", name, .Hug, .Hug, k.t14_strong)
+            v.text_box("name", k.say(name), .Hug, .Hug, k.t14_strong)
             icon(mut v, "open", "down", 14.0, k.p.muted)
         }
         v.spacer("s2", .Fixed(1.0), .Fixed(16.0))
@@ -80,7 +80,7 @@ priv fn talk(s: State, k: Look, mut v: ui.View<Msg>) {
             let what = if s.stopping.contains(s.current) { "Stopping" } else if s.form.is_waiting() {
                 "Waiting for your answer"
             } else { "Working" }
-            v.text_box("what", what, .Hug, .Hug, k.t13_muted)
+            v.text_box("what", k.say(what), .Hug, .Hug, k.t13_muted)
         }
     }
 }
@@ -109,7 +109,7 @@ priv fn composer_box(s: State, k: Look, mut v: ui.View<Msg>) {
     v.col("composer", ui.Box { max_w: COLUMN_W }) { mut v =>
         if !s.notice.is_empty() {
             v.row("notice", ui.Box { h: .Fixed(30.0), align: .Center }) { mut v =>
-                one_line(mut v, "text", s.notice, k.problem)
+                one_line(mut v, "text", k.say(s.notice), k.problem)
             }
         }
         question_card(s, k, mut v)
@@ -158,7 +158,7 @@ priv fn composer_box(s: State, k: Look, mut v: ui.View<Msg>) {
             let hint = if s.is_working() {
                 "Enter sends at the model's next step · Ctrl+Enter sends when it is done · Shift+Enter new line"
             } else { "Enter sends · Shift+Enter new line · Commands run on this computer without asking first" }
-            one_line(mut v, "text", hint, k.t12_faint)
+            one_line(mut v, "text", k.say(hint), k.t12_faint)
         }
     }
 }
@@ -178,7 +178,7 @@ priv fn model_button(s: State, k: Look, mut v: ui.View<Msg>) {
         let levels = agent.efforts_for(on.api_base, on.model)
         // A model whose thinking cannot be set has no effort to show.
         let effort = if levels.is_empty() { "" } else {
-            " · ${effort_name(agent.fit_effort(on.effort, levels), levels)}"
+            " · ${k.say(effort_name(agent.fit_effort(on.effort, levels), levels))}"
         }
         v.text_box("note", "· ${s.link_name()}$effort", .Hug, .Hug, k.t12_muted)
         icon(mut v, "open", "down", 13.0, k.p.muted)
@@ -190,7 +190,7 @@ priv fn round_button(name: str, label: str, size: f32, ready: bool, k: Look, mut
     let b = ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center, style: st }
     v.row(name, b) { mut v =>
         v.on_click(msg.clone())
-        v.describe_label(label)
+        v.describe_label(k.say(label))
         icon(mut v, "icon", name, size, k.p.bg)
     }
 }
@@ -215,7 +215,7 @@ priv fn entry(s: State, e: Entry, i: u64, inside: Option<u64>, k: Look, mut v: u
                     if s.message_at(i) is .Some(n) && !s.is_working() {
                         icon_button(mut v, "branch", "branch", 26.0, "Branch from here", false, k, .Manage(.Branch(n)))
                     }
-                    v.text_box("at", at, .Hug, .Hug, k.t12_faint)
+                    v.text_box("at", k.say(at), .Hug, .Hug, k.t12_faint)
                 }
             }
         },
@@ -226,8 +226,8 @@ priv fn entry(s: State, e: Entry, i: u64, inside: Option<u64>, k: Look, mut v: u
         .Asked { word, titles } => asked_line(word, titles, k, mut v),
         .Answered { pairs } => answered_bubble(pairs, k, mut v),
         .Edited { what, note } => edited_line(what, note, k, mut v),
-        .Note { text } => v.text("note", text, k.t13_muted),
-        .Problem { text } => v.text("problem", text, k.problem),
+        .Note { text } => v.text("note", k.say(text), k.t13_muted),
+        .Problem { text } => v.text("problem", k.say(text), k.problem),
         .Worked { id, inside: all, took } => work_fold(s, id, all, took, i, k, mut v),
         .Command(c) => {
             let find = if inside.is_some() || s.finder.work { s.sought(i, inside) } else { Sought {} }
@@ -251,7 +251,7 @@ priv fn step(opened: bool, c: Command, find: Sought, k: Look, mut v: ui.View<Msg
             one_line(mut v, "text", if lines.len() > 1 { "$first …" } else { first }, k.code)
             let took = if running { "" } else { " · ${agent.fixed(c.seconds, 1)}s" }
             let red = v.style(ui.Style { color: .Some(k.p.red), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-            v.text_box("state", "${c.state}$took", .Hug, .Hug, if c.failed { red } else { k.t12_faint })
+            v.text_box("state", k.say("${c.state}$took"), .Hug, .Hug, if c.failed { red } else { k.t12_faint })
             icon(mut v, "open", if opened { "down" } else { "chev" }, 13.0, k.p.faint)
         }
         // What is happening now needs no click.

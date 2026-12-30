@@ -80,7 +80,7 @@ pub fn side_panel(s: State, k: Look, mut v: ui.View<Msg>) {
         v.row("head", ui.Box { h: .Fixed(48.0), align: .Center, gap: 4.0, style: head }) { mut v =>
             if s.panel is .Activity | .Context {
                 let name = if s.panel is .Activity { "Activity" } else { "The model's context" }
-                one_line(mut v, "title", name, k.t13_strong)
+                one_line(mut v, "title", k.say(name), k.t13_strong)
             } else {
                 let at = 0u64
                 for i in 0..PAGES.len() { if PAGES[i].1 == s.panel { at = i } }
@@ -111,9 +111,9 @@ pub fn empty_page(mut v: ui.View<Msg>, sign: str, title: str, note: str, k: Look
         v.row("tile", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0), align: .Center, justify: .Center, style: tile }) {
             mut v => icon(mut v, "icon", sign, 18.0, k.p.muted)
         }
-        v.text_box("title", title, .Hug, .Hug, k.t13_strong)
+        v.text_box("title", k.say(title), .Hug, .Hug, k.t13_strong)
         v.row("note-row", ui.Box { justify: .Center }) { mut v =>
-            v.col("note-box", ui.Box { w: .Hug, max_w: 320.0 }) { mut v => v.text("note", note, k.t12_muted) }
+            v.col("note-box", ui.Box { w: .Hug, max_w: 320.0 }) { mut v => v.text("note", k.say(note), k.t12_muted) }
         }
     }
 }

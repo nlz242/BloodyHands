@@ -314,7 +314,7 @@ pub fn git_page(s: State, k: Look, mut v: ui.View<Msg>) {
         return
     }
     let .Some(st) = g.status else {
-        v.row("wait", ui.Box { pad: ui.Insets.all(20.0) }) { mut v => v.text("text", "Reading…", k.t13_muted) }
+        v.row("wait", ui.Box { pad: ui.Insets.all(20.0) }) { mut v => v.text("text", k.say("Reading…"), k.t13_muted) }
         return
     }
     if !st.repo {
@@ -324,10 +324,10 @@ pub fn git_page(s: State, k: Look, mut v: ui.View<Msg>) {
     }
     v.row("where", ui.Box { h: .Fixed(46.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
         icon(mut v, "icon", "branch", 15.0, k.p.muted)
-        one_line(mut v, "branch", if st.branch.is_empty() { "Detached HEAD" } else { st.branch }, k.t13_strong)
+        one_line(mut v, "branch", if st.branch.is_empty() { k.say("Detached HEAD") } else { st.branch }, k.t13_strong)
         let sync = if st.ahead > 0 || st.behind > 0 { "↑${st.ahead} ↓${st.behind}" }
             else if st.upstream.is_empty() { "No upstream" } else { "Up to date" }
-        v.text_box("sync", sync, .Hug, .Hug, k.t12_muted)
+        v.text_box("sync", k.say(sync), .Hug, .Hug, k.t12_muted)
         if !g.busy.is_empty() { ui.kit.spinner(mut v, "busy", 13.0, k.p.muted) }
         else if g.sum is .Some(x) && !x.quick.action.is_empty() {
             push_button(mut v, "quick", x.quick.label, .Quiet, k, act(quick_name(x.quick.action), ""))
@@ -337,7 +337,7 @@ pub fn git_page(s: State, k: Look, mut v: ui.View<Msg>) {
     if !g.said.is_empty() {
         let ink = if g.failed { k.problem } else { k.t12_muted }
         v.row("said", ui.Box { pad: ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: 10.0, specified: true } }) {
-            mut v => v.text("text", g.said, ink)
+            mut v => v.text("text", k.say(g.said), ink)
         }
     }
     v.row("tabs", ui.Box { pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
@@ -358,7 +358,7 @@ pub fn git_page(s: State, k: Look, mut v: ui.View<Msg>) {
         line(mut v, "above-commit", k)
         v.row("commit", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
             let look_of = field_style(mut v, g.message.value.is_empty(), k)
-            v.text_field("message", "Commit message", g.message, ui.FieldSpec { h: .Fixed(34.0), style: look_of }) {
+            v.text_field("message", k.say("Commit message"), g.message, ui.FieldSpec { h: .Fixed(34.0), style: look_of }) {
                 move c => Msg.Git(.Type(move c))
             }
             v.on_key(.Escape, ui.Mods {}, .Close)
@@ -394,7 +394,7 @@ priv fn changed_files(g: GitPage, how: Settings, st: gitflow.Status, k: Look, mu
             let code = state_code(f)
             letter(mut v, agent.head(code, 1), k)
             one_line(mut v, "path", f.path, k.t12)
-            if f.unchecked { v.text_box("unchecked", "not checked", .Hug, .Hug, k.t12_faint) }
+            if f.unchecked { v.text_box("unchecked", k.say("not checked"), .Hug, .Hug, k.t12_faint) }
             if is_staged(f) {
                 quiet_link(mut v, "staged", "Staged", k, .Git(.Look { path: f.path.clone(), staged: true }))
             }
@@ -408,12 +408,12 @@ priv fn changed_files(g: GitPage, how: Settings, st: gitflow.Status, k: Look, mu
         }
     }
     if st.files.any({ f => is_conflict(f) }) {
-        v.text("conflict", "Resolve conflicting files in your editor, then stage.", k.t12_muted)
+        v.text("conflict", k.say("Resolve conflicting files in your editor, then stage."), k.t12_muted)
     }
     if g.open.is_empty() { return }
     v.row("patch-of", ui.Box { h: .Fixed(34.0), gap: 8.0, align: .Center }) { mut v =>
         one_line(mut v, "path", g.open, k.t12)
-        v.text_box("which", if g.staged { "Staged" } else { "Working tree" }, .Hug, .Hug, k.t12_muted)
+        v.text_box("which", k.say(if g.staged { "Staged" } else { "Working tree" }), .Hug, .Hug, k.t12_muted)
         let at = agent.native("${st.root}/${g.open}")
         quiet_link(mut v, "comment", "Comment", k, .Review(.Comment { path: g.open.clone(), line: 0, quote: "" }))
         quiet_link(mut v, "look", "Preview", k, .LookAt(at.clone()))
@@ -430,7 +430,7 @@ priv fn is_conflict(f: gitflow.Row) -> bool {
 
 priv fn patch_view(g: GitPage, how: Settings, k: Look, mut v: ui.View<Msg>) {
     if g.parts.is_empty() {
-        v.text("none", if g.reading { "Reading…" } else { "No textual difference." }, k.t12_muted)
+        v.text("none", k.say(if g.reading { "Reading…" } else { "No textual difference." }), k.t12_muted)
         return
     }
     for i in 0..g.parts.len() {
@@ -441,11 +441,11 @@ priv fn patch_view(g: GitPage, how: Settings, k: Look, mut v: ui.View<Msg>) {
             diff_lines(p, most, how, k, mut v, .Git(.Long(p.path.clone())))
         }
     }
-    if g.cut { v.text("cut", "The diff is long; only its beginning is shown.", k.t12_faint) }
+    if g.cut { v.text("cut", k.say("The diff is long; only its beginning is shown."), k.t12_faint) }
 }
 
 priv fn history(g: GitPage, how: Settings, st: gitflow.Status, k: Look, mut v: ui.View<Msg>) {
-    if st.log.is_empty() { v.text("none", "No commits yet.", k.t12_muted) }
+    if st.log.is_empty() { v.text("none", k.say("No commits yet."), k.t12_muted) }
     for c in st.log {
         v.col("commit-${c.id}", ui.Box { gap: 6.0 }) { mut v =>
             let on = g.commit == c.id
@@ -460,8 +460,8 @@ priv fn history(g: GitPage, how: Settings, st: gitflow.Status, k: Look, mut v: u
         }
     }
     v.spacer("gap", .Fixed(1.0), .Fixed(10.0))
-    v.text("stashes", "Stashes", k.t13_strong)
-    if st.stashes.is_empty() { v.text("no-stash", "No stashes", k.t12_muted) }
+    v.text("stashes", k.say("Stashes"), k.t13_strong)
+    if st.stashes.is_empty() { v.text("no-stash", k.say("No stashes"), k.t12_muted) }
     for i in 0..st.stashes.len() {
         v.row_at("stash", i, ui.Box { h: .Fixed(24.0) }) { mut v =>
             one_line(mut v, "text", st.stashes[i], k.t12_muted)
@@ -476,7 +476,7 @@ priv fn branch_list(st: gitflow.Status, k: Look, mut v: ui.View<Msg>) {
         v.row("branch-$b", ui.Box { h: .Fixed(32.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
             let here = b == st.branch
             one_line(mut v, "name", b, if here { k.t13_strong } else { k.t13 })
-            if here { v.text_box("here", "Checked out", .Hug, .Hug, k.t12_muted); return }
+            if here { v.text_box("here", k.say("Checked out"), .Hug, .Hug, k.t12_muted); return }
             quiet_link(mut v, "switch", "Switch", k, act("switch", b))
             quiet_link(mut v, "merge", "Merge…", k, act("merge", b))
             quiet_link(mut v, "delete", "Delete…", k, act("branch-delete", b))
@@ -487,7 +487,7 @@ priv fn branch_list(st: gitflow.Status, k: Look, mut v: ui.View<Msg>) {
 }
 
 priv fn remote_list(st: gitflow.Status, k: Look, mut v: ui.View<Msg>) {
-    v.text("about", "Git uses its own credentials. Do not put passwords in remote URLs.", k.t12_muted)
+    v.text("about", k.say("Git uses its own credentials. Do not put passwords in remote URLs."), k.t12_muted)
     for r in st.remotes {
         v.row("remote-$r", ui.Box { h: .Fixed(32.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
             one_line(mut v, "name", r, k.t13)
@@ -499,14 +499,14 @@ priv fn remote_list(st: gitflow.Status, k: Look, mut v: ui.View<Msg>) {
 }
 
 priv fn worktree_list(st: gitflow.Status, k: Look, mut v: ui.View<Msg>) {
-    v.text("about", agent.joined([
+    v.text("about", k.say(agent.joined([
         "Conversations that work at the same time in one folder can overlap. A worktree gives each its own files, ",
         "with one shared history.",
-    ]), k.t12_muted)
+    ])), k.t12_muted)
     for i in 0..st.worktrees.len() {
         let w = st.worktrees[i]
         v.col("worktree-${w.path}", ui.Box { gap: 2.0, pad: ui.Insets.xy(6.0, 6.0) }) { mut v =>
-            one_line(mut v, "name", if w.branch.is_empty() { "Detached HEAD" } else { w.branch }, k.t13)
+            one_line(mut v, "name", if w.branch.is_empty() { k.say("Detached HEAD") } else { w.branch }, k.t13)
             one_line(mut v, "path", w.path, k.t12_muted)
             v.row("does", ui.Box { gap: 4.0 }) { mut v =>
                 quiet_link(mut v, "open", "New conversation here", k, .NewIn(agent.native(w.path)))

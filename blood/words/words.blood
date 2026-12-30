@@ -1,0 +1,109 @@
+/// The interface in other languages. A text is looked up as it is drawn, by its English words, so the rest of the app
+/// knows only English. What no list has stays English: names of files and conversations are not in any.
+namespace words
+
+/// The languages, by their tags, as each calls itself.
+pub const LANGUAGES: [(str, str); 16] = [
+    ("en", "English"), ("zh", "简体中文"), ("zh-TW", "繁體中文"), ("ja", "日本語"), ("ko", "한국어"), ("es", "Español"),
+    ("fr", "Français"), ("de", "Deutsch"), ("pt-BR", "Português (Brasil)"), ("ru", "Русский"), ("it", "Italiano"),
+    ("tr", "Türkçe"), ("vi", "Tiếng Việt"), ("id", "Bahasa Indonesia"), ("pl", "Polski"), ("uk", "Українська"),
+]
+
+/// The language to use for a tag of the system such as "fr-CA" or "pt_BR.UTF-8", or "en".
+pub fn language_for(tag: str) -> str {
+    let plain = std.text.ascii_lower_str(tag.replace("_", "-").split(".")[0])
+    let parts = plain.split("-")
+    if parts[0] == "zh" {
+        let old = parts.any({ p => p == "hant" || p == "tw" || p == "hk" || p == "mo" }) && !parts.contains("hans")
+        return if old { "zh-TW" } else { "zh" }
+    }
+    if parts[0] == "pt" { return "pt-BR" }
+    for (id, _) in LANGUAGES { if id == parts[0] { return id.clone() } }
+    "en"
+}
+
+pub fn is_language(tag: str) -> bool { LANGUAGES.any({ l => l.0 == tag }) }
+
+/// The place of a language among the lists, which leave English out.
+pub fn place_of(language: str) -> Option<u64> {
+    for i in 1..LANGUAGES.len() { if LANGUAGES[i].0 == language { return .Some(i - 1) } }
+    .None
+}
+
+/// A text in the language at `place`.
+pub fn translated(place: Option<u64>, text: str) -> str {
+    let .Some(at) = place else { return text.clone() }
+    let key = text.trim()
+    if key.is_empty() { return text.clone() }
+    let said = whole(at, key) ?? filled(at, key) ?? apart(at, key) ?? return text.clone()
+    // Spaces around it are for what it stands next to.
+    if key.len() == text.len() { return said }
+    let from = text.find(key) ?? 0
+    "${text[0..from]}$said${text[from + key.len()..]}"
+}
+
+priv fn whole(at: u64, key: str) -> Option<str> {
+    let (from, to) = (0u64, KEYS.len())
+    while from < to {
+        let i = (from + to) / 2
+        match KEYS[i].cmp(key) {
+            .Less => from = i + 1,
+            .Greater => to = i,
+            .Equal => { let said = said_at(at, i); return if said.is_empty() { .None } else { .Some(said) } },
+        }
+    }
+    .None
+}
+
+/// A text that was made from one with places in it, such as "$1 files". The lists have those with most words first.
+priv fn filled(at: u64, key: str) -> Option<str> {
+    for n in FILLED {
+        let args = matched(KEYS[n], key)
+        if args.is_empty() { continue }
+        let said = said_at(at, n)
+        if said.is_empty() { continue }
+        let out = std.text.Builder.new()
+        let i = 0u64
+        while i < said.len() {
+            // In one pass, because a title can have a "$2" of its own.
+            if said.byte(i) == '$' && i + 1 < said.len() && said.byte(i + 1) >= '1' && said.byte(i + 1) <= '9' {
+                let arg = (said.byte(i + 1) - '1').to_u64()
+                if arg < args.len() { out.push_str(whole(at, args[arg]) ?? args[arg].clone()) }
+                i += 2
+            } else {
+                let next = std.text.next_grapheme(said, i)
+                out.push_str(said[i..next])
+                i = next
+            }
+        }
+        return .Some(out.to_str())
+    }
+    .None
+}
+
+/// Several texts in a row, such as "3 files · 2 minutes ago".
+priv fn apart(at: u64, key: str) -> Option<str> {
+    if !key.contains(" · ") { return .None }
+    let out: Vec<str> = [whole(at, p) ?? filled(at, p) ?? p.clone() for p in key.split(" · ")]
+    .Some(std.text.join(out, " · "))
+}
+
+/// What stands at the places of a pattern, or nothing when the text is not made from it. Places come in order.
+pub fn matched(pattern: str, text: str) -> Vec<str> {
+    let parts = pattern.split("$")
+    let out: Vec<str> = []
+    if !text.starts_with(parts[0]) { return out }
+    let at = parts[0].len()
+    for i in 1..parts.len() {
+        let after = parts[i][1..].clone()
+        let last = i + 1 == parts.len()
+        let end = if last {
+            if text.len() < at + after.len() || !text.ends_with(after) { return [] }
+            text.len() - after.len()
+        } else { at + (text[at..].find(after) ?? return []) }
+        if end == at { return [] }
+        out.push(text[at..end].clone())
+        at = end + after.len()
+    }
+    out
+}

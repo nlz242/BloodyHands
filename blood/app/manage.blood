@@ -330,14 +330,14 @@ pub fn toast_line(s: State, k: Look, mut v: ui.View<Msg>) {
             pad: ui.Insets.xy(16.0, 0.0) })
         v.row("box", ui.Box { w: .Hug, h: .Fixed(42.0), gap: 14.0, align: .Center, style: st }) { mut v =>
             let text = if agent.char_count(t.text) > 90 { "${agent.head(t.text, 89)}…" } else { t.text.clone() }
-            v.text_box("text", text, .Hug, .Hug, k.t13)
+            v.text_box("text", k.say(text), .Hug, .Hug, k.t13)
             v.describe_live_polite()
             if t.msg is .Some(m) {
                 let act = v.style(ui.Style { radius: 6.0, hover_bg: .Some(k.p.hover), pad: ui.Insets.xy(8.0, 0.0) })
                 v.row("act", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, style: act }) { mut v =>
                     v.on_click(.ToastAct)
                     let _ = m
-                    v.text_box("label", t.act, .Hug, .Hug, k.t13_strong)
+                    v.text_box("label", k.say(t.act), .Hug, .Hug, k.t13_strong)
                 }
             }
         }

@@ -95,7 +95,7 @@ pub fn State.diagnostics(s: State) -> str {
 priv fn system() -> str { if std.os.target() is .Windows { "Windows" } else { "Linux" } }
 
 priv fn fact(mut v: ui.View<Msg>, key: str, title: str, note: str, value: str, k: Look) {
-    setting(mut v, key, title, note, k) { mut v => v.text_box("value", value, .Hug, .Hug, k.t13_soft) }
+    setting(mut v, key, title, note, k) { mut v => v.text_box("value", k.say(value), .Hug, .Hug, k.t13_soft) }
 }
 
 pub fn about_page(s: State, k: Look, mut v: ui.View<Msg>) {
@@ -103,7 +103,7 @@ pub fn about_page(s: State, k: Look, mut v: ui.View<Msg>) {
         if !s.logo.tile.is_none() { v.image("tile", ui.Size.new(56.0, 56.0), s.logo.tile) }
         v.col("words", ui.Box { gap: 5.0 }) { mut v =>
             v.text("name", "BloodyHands $VERSION", k.t16_strong)
-            v.text("what", "One loop, one bash tool, and a transcript the model edits itself.", k.t13_muted)
+            v.text("what", k.say("One loop, one bash tool, and a transcript the model edits itself."), k.t13_muted)
         }
     }
     let h = s.about.known.clone() ?? Health {}
@@ -129,13 +129,13 @@ pub fn about_page(s: State, k: Look, mut v: ui.View<Msg>) {
         line(mut v, "l3", k)
         setting(mut v, "settings", "Settings", h.settings, k) { mut v =>
             let word = if !wait.is_empty() { wait } else if h.settings.is_empty() { "Valid" } else { "Damaged" }
-            v.text_box("value", word, .Hug, .Hug, k.t13_soft)
+            v.text_box("value", k.say(word), .Hug, .Hug, k.t13_soft)
             if !h.settings.is_empty() && !s.about.asking {
                 push_button(mut v, "reset", "Back up and reset…", .Danger, k, .Reset)
             }
         }
     }
-    if !s.about.said.is_empty() { v.text("said", s.about.said, k.t13_soft) }
+    if !s.about.said.is_empty() { v.text("said", k.say(s.about.said), k.t13_soft) }
     heading(mut v, "h1", "Where things are", k)
     card(mut v, "paths", k) { mut v =>
         let all = [("Settings", "settings.json"), ("Conversations", "sessions")]

@@ -85,7 +85,7 @@ priv fn sidebar(s: State, k: Look, mut v: ui.View<Msg>) {
         v.row("settings", ui.Box { h: .Fixed(36.0), gap: 10.0, align: .Center, style: foot }) { mut v =>
             v.on_click(.Settings(.General))
             icon(mut v, "icon", "gear", 16.0, k.p.muted)
-            v.text_box("label", "Settings", .Hug, .Hug, k.t13)
+            v.text_box("label", k.say("Settings"), .Hug, .Hug, k.t13)
             service_mark(s, k, mut v)
         }
     }
@@ -99,7 +99,7 @@ priv fn nav(mut v: ui.View<Msg>, key: str, picture: str, label: str, keys: str, 
     v.row(key, ui.Box { h: .Fixed(38.0), gap: 10.0, align: .Center, style: st }) { mut v =>
         v.on_click(msg.clone())
         icon(mut v, "icon", picture, 16.0, k.p.muted)
-        one_line(mut v, "label", label, if on { k.t13_strong } else { k.t13 })
+        one_line(mut v, "label", k.say(label), if on { k.t13_strong } else { k.t13 })
         if !keys.is_empty() { v.text_box("keys", keys, .Hug, .Hug, k.t11_mono) }
     }
 }
@@ -111,7 +111,7 @@ priv fn section_head(s: State, mut v: ui.View<Msg>, key: str, label: str, k: Loo
     let over = v.hover_within(v.scope_id().child(key))
     v.row(key, ui.Box { h: .Fixed(30.0), gap: 4.0, align: .Center, style: st }) { mut v =>
         v.on_click(.Manage(.Fold(key.clone())))
-        v.text_box("label", label, .Hug, .Hug, k.t12_muted)
+        v.text_box("label", k.say(label), .Hug, .Hug, k.t12_muted)
         let shut = s.side.folded.contains(key)
         if shut || over { icon(mut v, "fold", if shut { "chev" } else { "down" }, 12.0, k.p.faint) }
         v.spacer("push", .Fill, .Fixed(1.0))
@@ -134,14 +134,14 @@ priv fn rows(s: State, all: Vec<Session>, key: str, left: f32, k: Look, mut v: u
         pad: ui.Insets { left, top: 0.0, right: 8.0, bottom: 0.0, specified: true } })
     v.row("all-$key", ui.Box { h: .Fixed(28.0), align: .Center, style: st }) { mut v =>
         v.on_click(.Manage(.All(key.clone())))
-        one_line(mut v, "label", if whole { "Show fewer" } else { "Show all ${sorted.len()}" }, k.t12_faint)
+        one_line(mut v, "label", k.say(if whole { "Show fewer" } else { "Show all ${sorted.len()}" }), k.t12_faint)
     }
 }
 
 priv fn empty_row(mut v: ui.View<Msg>, key: str, label: str, k: Look) {
     let st = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0) })
     v.row(key, ui.Box { h: .Fixed(28.0), align: .Center, style: st }) { mut v =>
-        one_line(mut v, "label", label, k.t12_faint)
+        one_line(mut v, "label", k.say(label), k.t12_faint)
     }
 }
 
@@ -188,14 +188,14 @@ priv fn session_row(s: State, x: Session, part: str, left: f32, k: Look, mut v: 
         else if unread { dot(mut v, k.p.accent) }
         else if s.has_draft(x.id) { icon(mut v, "draft", "pencil", 12.0, k.p.muted) }
         else if x.pinned && part != "pinned" { icon(mut v, "pin", "pin", 12.0, k.p.faint) }
-        one_line(mut v, "title", x.label(), if on || unread { k.t13_strong } else { k.t13_soft })
+        one_line(mut v, "title", k.named(x.label()), if on || unread { k.t13_strong } else { k.t13_soft })
         if over {
             icon_button(mut v, "more", "more", 18.0, "Menu of ${x.label()}", false, k, .Manage(.Row(x.id.clone())))
         } else if s.form.count_of(x.id) > 0 && !on {
             let n = s.form.count_of(x.id)
             let ink = v.style(ui.Style { color: .Some(k.p.amber), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
-            v.text_box("asks", if n > 1 { "$n to answer" } else { "To answer" }, .Hug, .Hug, ink)
-        } else { v.text_box("age", age(s.now, x.changed), .Hug, .Hug, k.t12_faint) }
+            v.text_box("asks", k.say(if n > 1 { "$n to answer" } else { "To answer" }), .Hug, .Hug, ink)
+        } else { v.text_box("age", k.say(age(s.now, x.changed)), .Hug, .Hug, k.t12_faint) }
     }
 }
 
@@ -224,7 +224,7 @@ priv fn activity_row(s: State, x: Session, k: Look, mut v: ui.View<Msg>) {
         v.on_click(.Open(x.id.clone()))
         v.row("top", ui.Box { gap: 6.0, align: .Center }) { mut v =>
             if s.is_unread(x.id) { dot(mut v, k.p.accent) }
-            one_line(mut v, "title", x.label(), k.t13_strong)
+            one_line(mut v, "title", k.named(x.label()), k.t13_strong)
             if s.working.contains(x.id) && !s.stopping.contains(x.id) {
                 icon_button(mut v, "stop", "stop", 22.0, "Stop", false, k, .Manage(.Stop(x.id.clone())))
             }
@@ -235,7 +235,7 @@ priv fn activity_row(s: State, x: Session, k: Look, mut v: ui.View<Msg>) {
         let state = if s.form.count_of(x.id) > 0 { "Waiting for your answer" }
             else if s.working.contains(x.id) { "Working" } else if x.failed { "Failed" } else { "Done" }
         let place = s.place_of(x)
-        one_line(mut v, "note", "$state · $place · ${age(s.now, x.changed)}", k.t12_muted)
+        one_line(mut v, "note", "${k.say(state)} · $place · ${k.say(age(s.now, x.changed))}", k.t12_muted)
     }
 }
 

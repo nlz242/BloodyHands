@@ -52,13 +52,18 @@ priv fn over(mut v: ui.View<Msg>, key: str, x: f32, y: f32, up: bool, b: ui.Box,
 
 /// A line of a menu. `sign` is an icon, or "" for none.
 priv fn choice_row(mut v: ui.View<Msg>, i: u64, sign: str, title: str, note: str, on: bool, k: Look, move msg: Msg) {
+    own_row(mut v, i, sign, k.say(title), note, on, k, move msg)
+}
+
+/// A line of a menu whose title is a name, which is the same in every language.
+priv fn own_row(mut v: ui.View<Msg>, i: u64, sign: str, title: str, note: str, on: bool, k: Look, move msg: Msg) {
     let st = v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(10.0, 0.0), hover_bg: .Some(k.p.hover),
         bg: if on { .Some(k.p.fill) } else { .None } })
     v.row_at("choice", i, ui.Box { h: .Fixed(34.0), gap: 9.0, align: .Center, style: st }) { mut v =>
         v.on_click(msg.clone())
         if !sign.is_empty() { icon(mut v, "icon", sign, 15.0, k.p.muted) }
         one_line(mut v, "title", title, k.t13)
-        if !note.is_empty() { v.text_box("note", note, .Hug, .Hug, k.t12_muted) }
+        if !note.is_empty() { v.text_box("note", k.say(note), .Hug, .Hug, k.t12_muted) }
     }
 }
 
@@ -97,12 +102,12 @@ priv fn place_menu(s: State, k: Look, mut v: ui.View<Msg>) {
             if i >= 6 { break }
             let on = all[i] == s.place
             let sign = if on { "check" } else { "folder" }
-            choice_row(mut v, i + 1, sign, folder_name(all[i]), path_end(all[i]), on, k, .NewIn(all[i].clone()))
+            own_row(mut v, i + 1, sign, folder_name(all[i]), path_end(all[i]), on, k, .NewIn(all[i].clone()))
         }
         line(mut v, "line", k)
         v.row("typed", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets.all(6.0) }) { mut v =>
             let field = field_style(mut v, s.folder.value.is_empty(), k)
-            v.text_field("path", "Path of a project's folder", s.folder, ui.FieldSpec { style: field }) { move c =>
+            v.text_field("path", k.say("Path of a project's folder"), s.folder, ui.FieldSpec { style: field }) { move c =>
                 Msg.Folder(move c)
             }
             v.on_key(.Enter, ui.Mods {}, .UseFolder)
@@ -135,14 +140,14 @@ priv fn search_box(s: State, k: Look, mut v: ui.View<Msg>) {
         mut v =>
         let pad = ui.Insets { left: 14.0, top: 14.0, right: 14.0, bottom: 0.0, specified: true }
         v.col("top", ui.Box { gap: 10.0, pad }) { mut v =>
-            v.text_box("name", "Go anywhere", .Fill, .Hug, k.t12_muted)
+            v.text_box("name", k.say("Go anywhere"), .Fill, .Hug, k.t12_muted)
         }
         let field = v.style(ui.Style { radius: 10.0, bg: .Some(k.p.bg), border_w: 1.0, border: .Some(k.p.edge),
             hover_bg: .Some(k.p.bg), color: .Some(if s.query.value.is_empty() { k.p.faint } else { k.p.ink }),
             caret_ink: .Some(k.p.ink), pad: ui.Insets.xy(14.0, 8.0), font: ui.Font.sized(16.0, ui.FACE_REGULAR) })
         v.row("query-row", ui.Box { pad: ui.Insets.all(12.0) }) { mut v =>
             let hint = "Search conversations, projects and actions"
-            v.text_field("query", hint, s.query, ui.FieldSpec { h: .Fixed(42.0), style: field }) { move c =>
+            v.text_field("query", k.say(hint), s.query, ui.FieldSpec { h: .Fixed(42.0), style: field }) { move c =>
                 Msg.Query(move c)
             }
             v.on_key(.Enter, ui.Mods {}, .Enter)
@@ -151,22 +156,24 @@ priv fn search_box(s: State, k: Look, mut v: ui.View<Msg>) {
             v.on_key(.Down, ui.Mods {}, .Down)
         }
         v.scroll("list", ui.Box { h: .Fixed(430.0), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-            if all.is_empty() { v.text("none", "Nothing found", k.t13_muted) }
+            if all.is_empty() { v.text("none", k.say("Nothing found"), k.t13_muted) }
             let group = ""
             for i in 0..all.len() {
                 if all[i].group != group {
                     group = all[i].group.clone()
                     v.row(group, ui.Box { h: .Fixed(30.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-                        one_line(mut v, "text", group, k.t12_muted)
+                        one_line(mut v, "text", k.say(group), k.t12_muted)
                     }
                 }
                 if !all[i].line.is_empty() { said_row(mut v, i, all[i], i == s.picked, k); continue }
-                choice_row(mut v, i, "", all[i].title, path_end(all[i].note), i == s.picked, k, all[i].msg.clone())
+                let ours = all[i].group != "Sessions" && all[i].group != "Projects"
+                let title = if ours { k.say(all[i].title) } else { all[i].title.clone() }
+                own_row(mut v, i, "", title, path_end(all[i].note), i == s.picked, k, all[i].msg.clone())
             }
         }
         line(mut v, "line", k)
         v.row("foot", ui.Box { h: .Fixed(38.0), align: .Center, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
-            one_line(mut v, "text", "↑↓ to choose · Enter to open · Esc to close", k.t12_faint)
+            one_line(mut v, "text", k.say("↑↓ to choose · Enter to open · Esc to close"), k.t12_faint)
         }
     }
 }
@@ -196,7 +203,7 @@ priv fn hint_list(s: State, k: Look, mut v: ui.View<Msg>) {
                     v.row_at("hint", i, ui.Box { h: .Fixed(32.0), gap: 12.0, align: .Center, style: row }) { mut v =>
                         v.on_click(.HintPick(i))
                         v.text_box("label", all[i].label, .Hug, .Hug, k.t13)
-                        one_line(mut v, "note", all[i].note, k.t12_muted)
+                        one_line(mut v, "note", k.say(all[i].note), k.t12_muted)
                     }
                 }
             }
@@ -210,15 +217,15 @@ priv fn trust_dialog(s: State, k: Look, mut v: ui.View<Msg>) {
     let wide: f32 = if v.width() < 548.0 { v.width() - 48.0 } else { 500.0 }
     let b = ui.Box { w: .Fixed(wide), gap: 12.0, pad: ui.Insets.all(24.0) }
     over(mut v, "trust", (v.width() - wide) / 2.0, 180.0, false, b, k, .Some(k.p.scrim)) { mut v =>
-        v.text("title", "Do you trust the files in this folder?", k.t16_strong)
+        v.text("title", k.say("Do you trust the files in this folder?"), k.t16_strong)
         v.row("folder", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             icon(mut v, "icon", "folder", 15.0, k.p.muted)
             one_line(mut v, "path", path_end(s.place), k.t13)
         }
-        v.text("what", agent.joined([
+        v.text("what", k.say(agent.joined([
             "If you trust it, its AGENTS.md, skills and commands are used. Either way, commands run with your ",
             "permissions: there is no sandbox. Use a container for code you do not trust.",
-        ]), k.t13_muted)
+        ])), k.t13_muted)
         v.row("answers", ui.Box { gap: 8.0, justify: .End }) { mut v =>
             push_button(mut v, "no", "No, leave them out", .Quiet, k, .Trust(false))
             push_button(mut v, "yes", "Yes, I trust this folder", .Primary, k, .Trust(true))

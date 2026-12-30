@@ -607,6 +607,7 @@ priv fn take_settings(mut s: State) needs { Files } fails { std.sys.IoError, pro
     read_links(mut s)?
     let on = s.links.active.clone()
     let new = load_settings(s.home)
+    new.system = s.settings.system.clone()
     let offered = if s.links.answer(on) is .Some(x) { x.models.clone() } else { [] }
     new.found = if offered.contains(new.model) { new.model.clone() } else { "" }
     s.settings = new
@@ -829,14 +830,14 @@ priv fn status_line(s: State, c: providers.Connection, words: str, k: Look, mut 
     v.row("state", ui.Box { gap: 7.0, align: .Center }) { mut v =>
         let dot = v.style(ui.Style { radius: 3.5, bg: .Some(ink) })
         v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot })
-        one_line(mut v, "text", if words.is_empty() { said } else { "$words · $said" }, k.t12_muted)
+        one_line(mut v, "text", k.say(if words.is_empty() { said } else { "$words · $said" }), k.t12_muted)
     }
 }
 
 pub fn models_page(s: State, k: Look, mut v: ui.View<Msg>) {
     card(mut v, "now", k) { mut v =>
         v.col("words", ui.Box { gap: 7.0, pad: ui.Insets.xy(24.0, 22.0) }) { mut v =>
-            v.text("label", "New conversations use", k.t13_muted)
+            v.text("label", k.say("New conversations use"), k.t13_muted)
             let big = v.style(ui.Style { color: .Some(k.p.ink), font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
             v.text_box("name", model_label(s.settings.model), .Fill, .Fixed(26.0), big)
             if s.links.find_link(s.links.active) is .Some(c) { status_line(s, c, c.name, k, mut v) }
@@ -846,7 +847,7 @@ pub fn models_page(s: State, k: Look, mut v: ui.View<Msg>) {
     if !s.links.adding.is_empty() { add_page(s, k, mut v); return }
     v.row("mine", ui.Box { align: .Center, pad: ui.Insets { left: 0.0, top: 18.0, right: 0.0, bottom: 0.0,
         specified: true } }) { mut v =>
-        v.text_box("text", "Your connections", .Fill, .Fixed(24.0), k.t16_strong)
+        v.text_box("text", k.say("Your connections"), .Fill, .Fixed(24.0), k.t16_strong)
         push_button(mut v, "add", "Add connection", .Quiet, k, .Link(.Add("pick")))
     }
     for i in 0..s.links.all.len() {
@@ -870,7 +871,7 @@ priv fn link_row(s: State, c: providers.Connection, k: Look, mut v: ui.View<Msg>
             one_line(mut v, "name", c.name, k.t14_strong)
             status_line(s, c, model_label(c.model()), k, mut v)
         }
-        if c.id == s.links.active { v.text_box("default", "Default", .Hug, .Hug, k.t12_muted) } else {
+        if c.id == s.links.active { v.text_box("default", k.say("Default"), .Hug, .Hug, k.t12_muted) } else {
             push_button(mut v, "use", "Make default", .Quiet, k, .Link(.Default(c.id.clone())))
         }
         icon(mut v, "open", if open { "up" } else { "down" }, 15.0, k.p.muted)
@@ -880,29 +881,29 @@ priv fn link_row(s: State, c: providers.Connection, k: Look, mut v: ui.View<Msg>
 /// A box to type in, with its name above and what it is for below.
 priv fn labelled(mut v: ui.View<Msg>, key: str, title: str, about: str, hint: str, field: ui.TextField, enter: Msg,
     k: Look, wrap: (move ui.FieldChange) -> LinkMsg) {
-    v.text("$key-name", title, k.t14_strong)
+    v.text("$key-name", k.say(title), k.t14_strong)
     let st = field_style(mut v, field.value.is_empty(), k)
-    v.text_field(key, hint, field, ui.FieldSpec { style: st }) { move c => Msg.Link(wrap(move c)) }
+    v.text_field(key, k.say(hint), field, ui.FieldSpec { style: st }) { move c => Msg.Link(wrap(move c)) }
     v.on_key(.Enter, ui.Mods {}, enter.clone())
     v.on_key(.Escape, ui.Mods {}, .Close)
-    if !about.is_empty() { v.text("$key-note", about, k.t13_muted) }
+    if !about.is_empty() { v.text("$key-note", k.say(about), k.t13_muted) }
     v.spacer("$key-gap", .Fixed(1.0), .Fixed(8.0))
 }
 
 priv fn key_field(s: State, mut v: ui.View<Msg>, about: str, enter: Msg, k: Look) {
-    v.text("key-name", "API key", k.t14_strong)
+    v.text("key-name", k.say("API key"), k.t14_strong)
     // The key is not readable on screen, only its length.
     let hidden = v.style(ui.Style { radius: 8.0, bg: .Some(k.p.bg), hover_bg: .Some(k.p.bg), border_w: 1.0,
         border: .Some(k.p.edge), pad: ui.Insets.xy(12.0, 6.0),
         color: .Some(if s.links.key.value.is_empty() { k.p.faint } else { k.p.bg }),
         caret_ink: .Some(k.p.ink), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-    v.text_field("key", "Paste your API key", s.links.key, ui.FieldSpec { style: hidden }) { move c =>
+    v.text_field("key", k.say("Paste your API key"), s.links.key, ui.FieldSpec { style: hidden }) { move c =>
         Msg.Link(.Key(move c))
     }
     v.on_key(.Enter, ui.Mods {}, enter.clone())
     v.on_key(.Escape, ui.Mods {}, .Close)
     let typed = agent.char_count(s.links.key.value.trim())
-    v.text("key-note", if typed > 0 { "$typed characters" } else { about }, k.t13_muted)
+    v.text("key-note", k.say(if typed > 0 { "$typed characters" } else { about }), k.t13_muted)
     v.spacer("key-gap", .Fixed(1.0), .Fixed(8.0))
 }
 
@@ -912,7 +913,7 @@ priv fn sign_buttons(s: State, k: Look, mut v: ui.View<Msg>) {
             push_button(mut v, "in", "Sign in with ChatGPT", .Primary, k, .Link(.SignIn { fresh: false }))
             push_button(mut v, "other", "Use another account", .Quiet, k, .Link(.SignIn { fresh: true }))
         } else {
-            v.text_box("who", "Signed in as ${s.links.account}", .Hug, .Hug, k.t13_soft)
+            v.text_box("who", k.say("Signed in as ${s.links.account}"), .Hug, .Hug, k.t13_soft)
             push_button(mut v, "out", "Sign out", .Quiet, k, .Link(.SignOut))
         }
     }
@@ -920,23 +921,26 @@ priv fn sign_buttons(s: State, k: Look, mut v: ui.View<Msg>) {
 }
 
 /// What the person agrees to by signing in with GitHub.
-priv fn github_note(s: State) -> str {
+priv fn github_note(s: State, k: Look) -> str {
     let place = agent.native(agent.copilot_state(s.home))
-    agent.joined([
-        "BloodyHands reaches Copilot through GitHub's own program",
-        if s.links.no_program { ", which it downloads once from npm (about ${providers.COPILOT_MB} MB). " } else { ". " },
+    let get = if s.links.no_program {
+        " The program is downloaded once from npm (about ${providers.COPILOT_MB} MB)."
+    } else { "" }
+    let words = agent.joined([
+        "BloodyHands reaches Copilot through GitHub's own program. ",
         "The program runs with its system keychain turned off, so your GitHub sign-in is kept in a file under $place ",
         "instead of the keychain.",
     ])
+    "${k.say(words)}${k.say(get)}"
 }
 
 priv fn github_buttons(s: State, k: Look, mut v: ui.View<Msg>) {
-    if s.links.github.is_empty() { v.text("github-note", github_note(s), k.t13_muted) }
+    if s.links.github.is_empty() { v.text("github-note", github_note(s, k), k.t13_muted) }
     v.row("github", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         if s.links.github.is_empty() {
             push_button(mut v, "in", "Agree and sign in with GitHub", .Primary, k, .Link(.GitHub { leave: false }))
         } else {
-            v.text_box("who", "Signed in as ${s.links.github}", .Hug, .Hug, k.t13_soft)
+            v.text_box("who", k.say("Signed in as ${s.links.github}"), .Hug, .Hug, k.t13_soft)
             push_button(mut v, "out", "Sign out", .Quiet, k, .Link(.GitHub { leave: true }))
         }
     }
@@ -968,7 +972,7 @@ priv fn link_form(s: State, c: providers.Connection, k: Look, mut v: ui.View<Msg
     offered(s, c, k, mut v)
     let levels = agent.efforts_for(c.address(), s.links.model.value.trim())
     if !levels.is_empty() {
-        v.text("effort-name", "Reasoning effort", k.t14_strong)
+        v.text("effort-name", k.say("Reasoning effort"), k.t14_strong)
         let on = effort_index(agent.fit_effort(s.links.effort, levels), levels)
         segments(mut v, "effort", effort_names(levels), on, true, k) { i => .Link(.Effort(levels[i].clone())) }
         v.spacer("effort-gap", .Fixed(1.0), .Fixed(8.0))
@@ -983,7 +987,7 @@ priv fn link_form(s: State, c: providers.Connection, k: Look, mut v: ui.View<Msg
         push_button(mut v, "save", "Save", .Primary, k, save)
     }
     if s.links.sure == c.id {
-        v.text("sure", "Conversations that use it and saved keys are kept.", k.t13_muted)
+        v.text("sure", k.say("Conversations that use it and saved keys are kept."), k.t13_muted)
     }
 }
 
@@ -1007,16 +1011,16 @@ priv fn advanced_form(s: State, c: providers.Connection, k: Look, mut v: ui.View
     if !model.is_empty() && model != l.about { about.push(model.clone()) }
     let names: Vec<str> = [if x.is_empty() { "All models" } else { "Only $x" } for x in about]
     let on: u64 = if l.about.is_empty() { 0 } else { 1 }
-    v.text("about-name", "These settings are for", k.t14_strong)
+    v.text("about-name", k.say("These settings are for"), k.t14_strong)
     segments(mut v, "about", names, on, false, k) { i => .Link(.About(about[i].clone())) }
-    v.text("about-note", if on == 0 { "They count for conversations that start from now on." } else {
+    v.text("about-note", k.say(if on == 0 { "They count for conversations that start from now on." } else {
         "What is left empty follows the settings for all models."
-    }, k.t13_muted)
+    }), k.t13_muted)
     v.spacer("about-gap", .Fixed(1.0), .Fixed(8.0))
     if on == 1 {
         let levels = agent.efforts_for(c.address(), l.about)
         if !levels.is_empty() {
-            v.text("own-name", "Reasoning effort", k.t14_strong)
+            v.text("own-name", k.say("Reasoning effort"), k.t14_strong)
             let picked: u64 = if l.own_effort.is_empty() { 0 } else {
                 effort_index(agent.fit_effort(l.own_effort, levels), levels) + 1
             }
@@ -1058,7 +1062,7 @@ priv fn offered(s: State, c: providers.Connection, k: Look, mut v: ui.View<Msg>)
     } else if n > 1 { "The service offers $n models. Choose one, or type a name." } else { problem }
     if is_ready(c) {
         v.row("said", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-            v.text("text", said, k.t13_muted)
+            v.text("text", k.say(said), k.t13_muted)
             if !asking { push_button(mut v, "check", "Check again", .Quiet, k, .Link(.Check(c.id.clone()))) }
         }
     }
@@ -1070,7 +1074,7 @@ priv fn offered(s: State, c: providers.Connection, k: Look, mut v: ui.View<Msg>)
         v.scroll("models", ui.Box { h: .Fixed(height) }) { mut v =>
             for i in 0..shown.len() {
                 let on = shown[i] == s.links.model.value.trim()
-                choice_row(mut v, i, if on { "check" } else { "" }, shown[i], "", on, k,
+                own_row(mut v, i, if on { "check" } else { "" }, shown[i], "", on, k,
                     .Link(.Offered(shown[i].clone())))
             }
         }
@@ -1091,7 +1095,7 @@ priv fn signing(s: State, k: Look, mut v: ui.View<Msg>) {
                 .Leaving => "Signing out…",
                 _ => "Starting sign-in…",
             }
-            v.text_box("text", said, .Fill, .Hug, k.t13_soft)
+            v.text_box("text", k.say(said), .Fill, .Hug, k.t13_soft)
             if s.links.signing is .Waiting {
                 push_button(mut v, "page", "Open sign-in page", .Quiet, k, .Link(.Page))
                 let (what, name) = if s.links.with_github { (s.links.sign_code.clone(), "Copy code") } else {
@@ -1114,7 +1118,7 @@ priv fn add_page(s: State, k: Look, mut v: ui.View<Msg>) {
             .None => "Add a connection",
             .Some(x) => if x.id == "custom" { "Connect a compatible service" } else { "Connect ${plain_name(x)}" },
         }
-        v.text_box("text", title, .Fill, .Fixed(24.0), k.t16_strong)
+        v.text_box("text", k.say(title), .Fill, .Fixed(24.0), k.t16_strong)
         if one.is_some() { push_button(mut v, "back", "Other services", .Quiet, k, .Link(.Add("pick"))) }
         push_button(mut v, "cancel", "Cancel", .Quiet, k, .Link(.Add("")))
     }
@@ -1124,7 +1128,7 @@ priv fn add_page(s: State, k: Look, mut v: ui.View<Msg>) {
         }
         return
     }
-    v.text("lede", "Choose the service you have an account with.", k.t13_muted)
+    v.text("lede", k.say("Choose the service you have an account with."), k.t13_muted)
     let i: u64 = 0
     while i < all.len() {
         v.row("pair-$i", ui.Box { gap: 10.0 }) { mut v =>
@@ -1150,8 +1154,8 @@ priv fn service_tile(mut v: ui.View<Msg>, x: providers.Service, k: Look) {
         pad: ui.Insets.xy(16.0, 11.0) })
     v.col(x.id, ui.Box { gap: 3.0, style: st }) { mut v =>
         v.on_click(.Link(.Add(x.id.clone())))
-        one_line(mut v, "name", plain_name(x), k.t13_strong)
-        one_line(mut v, "about", about, k.t12_muted)
+        one_line(mut v, "name", k.say(plain_name(x)), k.t13_strong)
+        one_line(mut v, "about", k.say(about), k.t12_muted)
     }
 }
 
@@ -1172,7 +1176,7 @@ priv fn add_form(s: State, x: providers.Service, k: Look, mut v: ui.View<Msg>) {
         }
     }
     if custom {
-        v.text("speaks-name", "Speaks", k.t14_strong)
+        v.text("speaks-name", k.say("Speaks"), k.t14_strong)
         segments(mut v, "speaks", ["OpenAI compatible", "Anthropic"], if s.links.claude { 1 } else { 0 }, false, k) {
             i => .Link(.Claude(i == 1))
         }
@@ -1197,14 +1201,14 @@ priv fn add_form(s: State, x: providers.Service, k: Look, mut v: ui.View<Msg>) {
         } else { "From your ${plain_name(x)} account. It is kept in ${agent.native("${s.home}/auth.json")}." }
         key_field(s, mut v, about, create, k)
     }
-    v.text("use-name", "Use for new conversations", k.t14_strong)
+    v.text("use-name", k.say("Use for new conversations"), k.t14_strong)
     segments(mut v, "use", ["Yes", "No"], if s.links.use_it { 0 } else { 1 }, false, k) { i => .Link(.UseIt(i == 0)) }
     v.spacer("use-gap", .Fixed(1.0), .Fixed(8.0))
     let github = x.id == "copilot"
     let sign = if github { s.links.github.is_empty() } else { x.auth == "chatgpt" && s.links.account.is_empty() }
     if sign {
-        let note = if github { github_note(s) } else { "Opens ChatGPT in your browser to sign in." }
-        v.text("sign-note", note, k.t13_muted)
+        let note = if github { github_note(s, k) } else { "Opens ChatGPT in your browser to sign in." }
+        v.text("sign-note", k.say(note), k.t13_muted)
     }
     v.row("end", ui.Box { justify: .End }) { mut v =>
         if sign && github {
@@ -1214,10 +1218,8 @@ priv fn add_form(s: State, x: providers.Service, k: Look, mut v: ui.View<Msg>) {
         }
     }
     if x.auth == "none" || github { return }
-    v.text("care", agent.joined([
-        if x.auth == "chatgpt" { "" } else { "Use a key with a low spending limit. " },
-        "Blood's encryption is new and has not been audited.",
-    ]), k.t13_muted)
+    let limit = if x.auth == "chatgpt" { "" } else { k.say("Use a key with a low spending limit. ") }
+    v.text("care", "$limit${k.say("Blood's encryption is new and has not been audited.")}", k.t13_muted)
 }
 
 const LINE_H: f32 = 34.0
@@ -1255,13 +1257,13 @@ pub fn model_menu(s: State, k: Look, mut v: ui.View<Msg>) {
         v.row("service", ui.Box { h: .Fixed(36.0), gap: 9.0, align: .Center, style: st }) { mut v =>
             v.on_click(.Link(.Switch))
             icon(mut v, "icon", "globe", 15.0, k.p.muted)
-            one_line(mut v, "name", if global { "All connections" } else { name }, k.t13_strong)
+            one_line(mut v, "name", if global { k.say("All connections") } else { name }, k.t13_strong)
             icon(mut v, "open", "down", 13.0, k.p.muted)
         }
         if s.links.switching { link_list(s, k, mut v); return }
         let field = field_style(mut v, s.links.find.value.is_empty(), k)
         v.row("find-row", ui.Box { pad: ui.Insets.xy(4.0, 2.0) }) { mut v =>
-            v.text_field("find", "Search models or connections", s.links.find, ui.FieldSpec { style: field }) { move c =>
+            v.text_field("find", k.say("Search models or connections"), s.links.find, ui.FieldSpec { style: field }) { move c =>
                 Msg.Link(.Find(move c))
             }
             v.on_key(.Enter, ui.Mods {}, .Link(.Enter))
@@ -1276,7 +1278,7 @@ pub fn model_menu(s: State, k: Look, mut v: ui.View<Msg>) {
         if levels.is_empty() { return }
         line(mut v, "line", k)
         v.row("effort-name", ui.Box { h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-            one_line(mut v, "text", "Reasoning effort", k.t12_muted)
+            one_line(mut v, "text", k.say("Reasoning effort"), k.t12_muted)
         }
         let pad = ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 4.0, specified: true }
         v.row("effort-row", ui.Box { pad }) { mut v =>
@@ -1299,7 +1301,7 @@ priv fn model_list(s: State, k: Look, mut v: ui.View<Msg>) {
             let x = all[i]
             if !x.heading.is_empty() {
                 v.row("head-$i", ui.Box { h: .Fixed(HEAD_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-                    one_line(mut v, "text", x.heading, k.t12_muted)
+                    one_line(mut v, "text", k.say(x.heading), k.t12_muted)
                 }
             }
             let used = x.model == on.model && x.link == s.link()
@@ -1320,7 +1322,7 @@ priv fn model_list(s: State, k: Look, mut v: ui.View<Msg>) {
                 v.row("star", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), align: .Center, justify: .Center,
                     style: round }) { mut v =>
                     v.on_click(mark.clone())
-                    v.describe_label(label)
+                    v.describe_label(k.say(label))
                     icon(mut v, "icon", "star", 14.0, ink)
                 }
             }
@@ -1332,7 +1334,7 @@ priv fn model_list(s: State, k: Look, mut v: ui.View<Msg>) {
         match s.links.answer(s.links.browsing) { .Some(x) => x.problem.clone(), .None => "" }
     }
     if !said.is_empty() {
-        v.row("said", ui.Box { pad: ui.Insets.xy(10.0, 4.0) }) { mut v => v.text("text", said, k.t12_faint) }
+        v.row("said", ui.Box { pad: ui.Insets.xy(10.0, 4.0) }) { mut v => v.text("text", k.say(said), k.t12_faint) }
     }
 }
 
@@ -1349,7 +1351,7 @@ priv fn link_list(s: State, k: Look, mut v: ui.View<Msg>) {
                 ""
             } else { missing(c) }
             let go = if ready { Msg.Link(.Browse(c.id.clone())) } else { Msg.Settings(.Models) }
-            choice_row(mut v, i, if here { "check" } else { "" }, c.name, note, here, k, go)
+            own_row(mut v, i, if here { "check" } else { "" }, c.name, note, here, k, go)
         }
     }
     line(mut v, "line", k)

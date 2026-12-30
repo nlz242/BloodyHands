@@ -25,6 +25,7 @@ struct Waiting { name: str, job: Job, since_ms: u64 }
 pub fn Worker.open(mut w: Worker, mut s: State, home: str) needs { Files } {
     s.home = home.clone()
     s.settings = load_settings(home)
+    s.settings.system = words.language_for(system_language())
     s.scripts.saved = saved_scripts(s.home)
     s.terms.height = s.settings.drawer.to_f64().to_f32()
     s.now = std.time.wall_ns() / 1000000000

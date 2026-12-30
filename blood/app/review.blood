@@ -180,7 +180,7 @@ pub fn chip(mut v: ui.View<Msg>, key: str, label: str, files: Vec<gitflow.FileCh
     v.row(key, ui.Box { w: .Hug, h: .Fixed(28.0), gap: 6.0, align: .Center, style: st }) { mut v =>
         v.on_click(msg.clone())
         icon(mut v, "icon", "pencil", 13.0, k.p.muted)
-        v.text_box("label", label, .Hug, .Hug, k.t12)
+        v.text_box("label", k.say(label), .Hug, .Hug, k.t12)
         counts_of(mut v, added, removed, k)
     }
 }
@@ -190,7 +190,7 @@ pub fn review_page(s: State, k: Look, mut v: ui.View<Msg>) {
     let one = !r.commit.is_empty()
     if !r.said.is_empty() {
         v.row("said", ui.Box { min_h: 40.0, gap: 10.0, align: .Center, pad: ui.Insets.xy(20.0, 6.0) }) { mut v =>
-            v.text("text", r.said, k.t12_muted)
+            v.text("text", k.say(r.said), k.t12_muted)
             if r.recovery.is_some() { push_button(mut v, "back", "Put them back", .Quiet, k, .Review(.PutBack)) }
         }
         line(mut v, "said-line", k)
@@ -200,7 +200,7 @@ pub fn review_page(s: State, k: Look, mut v: ui.View<Msg>) {
     let shown = if one { r.turn } else { r.now }
     let files = if shown is .Some(d) { d.files.clone() } else { [] }
     if files.is_empty() {
-        if one && r.turn.is_none() { v.text("wait", "Reading…", k.t13_muted); return }
+        if one && r.turn.is_none() { v.text("wait", k.say("Reading…"), k.t13_muted); return }
         let what = if one { "No file has changed in that turn." } else {
             "What the model edits shows up here, to review before you keep it."
         }
@@ -211,9 +211,9 @@ pub fn review_page(s: State, k: Look, mut v: ui.View<Msg>) {
     for f in files { added += f.added; removed += f.deleted }
     let since = if one { "in that turn" } else { "since “${r.label}”" }
     v.row("sum", ui.Box { h: .Fixed(48.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
-        v.text_box("files", "${files_word(files.len())} ·", .Hug, .Hug, k.t12)
+        v.text_box("files", k.say("${files_word(files.len())} ·"), .Hug, .Hug, k.t12)
         counts_of(mut v, added, removed, k)
-        one_line(mut v, "since", since, k.t12_muted)
+        one_line(mut v, "since", k.say(since), k.t12_muted)
         icon_button(mut v, "split", "columns", 28.0, "Side by side", s.settings.split, k, .Review(.Split))
         icon_button(mut v, "wrap", "wrap", 28.0, "Wrap long lines", !s.settings.cut, k, .Review(.Wrap))
         if one { push_button(mut v, "all", "Latest changes", .Quiet, k, .Review(.Turn { commit: "", to: "" })) }
@@ -222,7 +222,7 @@ pub fn review_page(s: State, k: Look, mut v: ui.View<Msg>) {
     v.scroll("diffs", ui.Box { h: .Fill, gap: 6.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
         for f in files { file_changes(s, f, one, k, mut v) }
         let cut = if shown is .Some(d) { d.cut } else { false }
-        if cut { v.text("cut", "The diff is long; only its beginning is shown.", k.t12_faint) }
+        if cut { v.text("cut", k.say("The diff is long; only its beginning is shown."), k.t12_faint) }
         v.spacer("end", .Fixed(1.0), .Fixed(14.0))
     }
 }
@@ -236,7 +236,7 @@ priv fn file_changes(s: State, f: gitflow.FileChange, one: bool, k: Look, mut v:
             icon(mut v, "open", if shut { "chev" } else { "down" }, 13.0, k.p.faint)
             letter(mut v, f.status, k)
             one_line(mut v, "path", f.path, k.t12)
-            if f.binary { v.text_box("binary", "binary", .Hug, .Hug, k.t12_faint) }
+            if f.binary { v.text_box("binary", k.say("binary"), .Hug, .Hug, k.t12_faint) }
             else { counts_of(mut v, f.added, f.deleted, k) }
         }
         if shut { return }
@@ -268,7 +268,7 @@ pub fn quiet_link(mut v: ui.View<Msg>, key: str, label: str, k: Look, move msg: 
     let st = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 0.0), hover_bg: .Some(k.p.hover) })
     v.row(key, ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, style: st }) { mut v =>
         v.on_click(msg.clone())
-        v.text_box("label", label, .Hug, .Hug, k.t12_muted)
+        v.text_box("label", k.say(label), .Hug, .Hug, k.t12_muted)
     }
 }
 

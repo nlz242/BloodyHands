@@ -80,7 +80,7 @@ priv fn skill_text_width(window: f32) -> f32 {
 
 pub fn skills_page(s: State, k: Look, mut v: ui.View<Msg>) {
     v.row("top", ui.Box { align: .Center }) { mut v =>
-        v.text_box("mine", "Your skills", .Fill, .Fixed(24.0), k.t16_strong)
+        v.text_box("mine", k.say("Your skills"), .Fill, .Fixed(24.0), k.t16_strong)
         push_button(mut v, "new", "New skill", .Quiet, k, .Skill(.Edit("")))
     }
     v.spacer("s0", .Fixed(1.0), .Fixed(4.0))
@@ -98,15 +98,15 @@ pub fn skills_page(s: State, k: Look, mut v: ui.View<Msg>) {
             }
         }
     }
-    v.text("where", agent.joined([
+    v.text("where", k.say(agent.joined([
         "They are kept in ${agent.native("${s.home}/skills")}. A trusted project adds its own from .agents/skills and ",
         ".freehand/skills. New conversations are told about them, and /name uses one.",
-    ]), k.t13_muted)
+    ])), k.t13_muted)
     if !s.skills.open { return }
     v.spacer("s1", .Fixed(1.0), .Fixed(12.0))
-    v.text("write", if s.skills.old.is_empty() { "Write a skill" } else { "Change ${s.skills.old}" }, k.t16_strong)
+    v.text("write", k.say(if s.skills.old.is_empty() { "Write a skill" } else { "Change ${s.skills.old}" }), k.t16_strong)
     let st = field_style(mut v, s.skills.name.value.is_empty(), k)
-    v.text_field("name", "release-notes", s.skills.name, ui.FieldSpec { style: st }) { move c =>
+    v.text_field("name", k.say("release-notes"), s.skills.name, ui.FieldSpec { style: st }) { move c =>
         Msg.Skill(.Name(move c))
     }
     v.on_key(.Escape, ui.Mods {}, .Close)
@@ -120,7 +120,7 @@ pub fn skills_page(s: State, k: Look, mut v: ui.View<Msg>) {
         }
         v.on_key(.Escape, ui.Mods {}, .Close)
     }
-    v.text("review", "Review a skill before you save it: conversations follow it.", k.t13_muted)
+    v.text("review", k.say("Review a skill before you save it: conversations follow it."), k.t13_muted)
     v.row("buttons", ui.Box { gap: 8.0, justify: .End }) { mut v =>
         push_button(mut v, "cancel", "Cancel", .Quiet, k, .Skill(.Cancel))
         push_button(mut v, "save", "Save skill", .Primary, k, .Skill(.Save))

@@ -1,0 +1,4 @@
+/// The interface's texts in other languages.
+Package {
+    name: "words"
+}

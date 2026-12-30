@@ -1,0 +1,42 @@
+/// Which language the interface speaks. The words themselves are in the package `words`.
+namespace bloodyhands
+
+pub fn Settings.language_now(s: Settings) -> str {
+    if s.language.is_empty() { s.system.clone() } else { s.language.clone() }
+}
+
+/// A text in that language, for what is shown outside the window.
+pub fn Settings.said(s: Settings, text: str) -> str { words.translated(words.place_of(s.language_now()), text) }
+
+/// The tag of the system's language, such as "fr-CA", or "".
+pub fn system_language() -> str needs { std.sys.Env, std.sys.Process } {
+    if std.os.target() is .Windows {
+        // The language of Windows itself, which only stands here once more than one is installed, then that of its dates.
+        let at = "HKCU\\Control Panel"
+        for (key, name) in [("$at\\Desktop", "PreferredUILanguages"), ("$at\\International", "LocaleName")] {
+            let c = std.sys.command("reg.exe")
+            for x in ["query", key.clone(), "/v", name.clone()] { std.sys.arg(mut c, x) }
+            std.sys.timeout(mut c, 3_000_000_000)
+            let out = std.sys.Process.run_status(c) catch { std.sys.IoError { .. } => continue }
+            let tag = tag_in(out.stdout)
+            if !tag.is_empty() { return tag }
+        }
+        return ""
+    }
+    for name in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        let tag = std.sys.Env.var(name) ?? ""
+        if !tag.is_empty() { return tag }
+    }
+    ""
+}
+
+/// The value in what `reg query` prints: a name, a type and the value on one line. The first, when it has several.
+pub fn tag_in(said: str) -> str {
+    for l in said.lines() {
+        let fields = [f.trim().clone() for f in l.split("REG_")]
+        if fields.len() < 2 { continue }
+        let rest = fields[1].split(" ")
+        return rest[rest.len() - 1].split("\\0")[0].trim().clone()
+    }
+    ""
+}

@@ -265,7 +265,7 @@ priv fn files_text(w: Workspace) -> str {
 pub fn storage_page(s: State, k: Look, mut v: ui.View<Msg>) {
     let .Some(x) = s.storage.known else {
         empty_card(mut v, if s.storage.asking { "Counting…" } else { "Nothing was counted yet." }, k)
-        if !s.storage.said.is_empty() { v.text("said", s.storage.said, k.t13_soft) }
+        if !s.storage.said.is_empty() { v.text("said", k.say(s.storage.said), k.t13_soft) }
         return
     }
     let made: u64 = 0
@@ -291,7 +291,7 @@ pub fn storage_page(s: State, k: Look, mut v: ui.View<Msg>) {
             if n > 0 && !s.storage.asking { push_button(mut v, "clean", "Clean up…", .Quiet, k, .Storage(.Leftovers)) }
         }
     }
-    if !s.storage.said.is_empty() { v.text("said", s.storage.said, k.t13_soft) }
+    if !s.storage.said.is_empty() { v.text("said", k.say(s.storage.said), k.t13_soft) }
     heading(mut v, "h1", "Workspaces", k)
     if x.folders.is_empty() { empty_card(mut v, "No workspaces yet.", k) } else {
         card(mut v, "folders", k) { mut v =>
@@ -311,8 +311,8 @@ pub fn storage_page(s: State, k: Look, mut v: ui.View<Msg>) {
             }
         }
     }
-    v.text("note", agent.joined([
+    v.text("note", k.say(agent.joined([
         "A project folder is yours and is never cleaned up here. The workspace of a conversation in the Trash stays ",
         "until that conversation is deleted for good.",
-    ]), k.t13_muted)
+    ])), k.t13_muted)
 }

@@ -354,7 +354,7 @@ pub fn draw_writer(mut v: ui.View<Msg>, key: str, hint: str, w: Writer, l: Layou
                         v.rect("bg", ui.Box { w: .Fixed(wide), h: .Fill, style: picked })
                     }
                 }
-                if text.is_empty() { v.text_box("text", hint, .Fill, .Fixed(ROW_H), faint) }
+                if text.is_empty() { v.text_box("text", k.say(hint), .Fill, .Fixed(ROW_H), faint) }
                 if r.from < r.to { v.text_box("text", text[r.from..r.to].clone(), .Fill, .Fixed(ROW_H), ink) }
                 if w.focused && i == caret.row {
                     v.row("caret", ui.Box { h: .Fill, align: .Center }) { mut v =>

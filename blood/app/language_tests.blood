@@ -1,0 +1,14 @@
+namespace bloodyhands
+
+test "the language of Windows is read from its registry" {
+    let one = "\r\nHKEY_CURRENT_USER\\Control Panel\\International\r\n    LocaleName    REG_SZ    fr-CA\r\n\r\n"
+    assert tag_in(one) == "fr-CA"
+    assert tag_in("    PreferredUILanguages    REG_MULTI_SZ    fr-CA\\0en-US\r\n") == "fr-CA" && tag_in("ERROR: no") == ""
+}
+
+test "a chosen language counts before the system's, and a name is not translated" {
+    let s = Settings { system: "de", language: "fr" }
+    assert s.said("Settings") == "Paramètres"
+    s.language = ""
+    assert s.language_now() == "de" && s.said("Settings") == "Einstellungen"
+}

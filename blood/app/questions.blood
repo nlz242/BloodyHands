@@ -190,12 +190,12 @@ pub fn question_card(s: State, k: Look, mut v: ui.View<Msg>) {
     v.col("question", ui.Box { gap: 6.0, style: st }) { mut v =>
         v.row("head", ui.Box { h: .Fixed(26.0), gap: 6.0, align: .Center }) { mut v =>
             if f.folded { one_line(mut v, "brief", q.title, k.t13_strong) } else {
-                v.text_box("kicker", "Question", .Hug, .Hug, k.t12_muted)
-                if pages.len() > 1 { v.text_box("place", "· ${i + 1} / ${pages.len()}", .Hug, .Hug, k.t12_faint) }
+                v.text_box("kicker", k.say("Question"), .Hug, .Hug, k.t12_muted)
+                if pages.len() > 1 { v.text_box("place", k.say("· ${i + 1} / ${pages.len()}"), .Hug, .Hug, k.t12_faint) }
                 let note = if r.wait { "Waiting for your answer." } else if s.is_working() {
                     "Still working. Answer when you can."
                 } else { "Answer to continue from here." }
-                one_line(mut v, "note", "· $note", k.t12_faint)
+                one_line(mut v, "note", k.say("· $note"), k.t12_faint)
                 if pages.len() > 1 {
                     icon_button(mut v, "back", "back", 26.0, "Previous question", false, k, .Question(.Turn(false)))
                     icon_button(mut v, "next", "chev", 26.0, "Go to next question", false, k, .Question(.Turn(true)))
@@ -227,7 +227,7 @@ pub fn question_card(s: State, k: Look, mut v: ui.View<Msg>) {
         let hint = if q.options.is_empty() { "Type your answer…" } else { "Something else…" }
         let box = field_style(mut v, x.field.value.is_empty(), k)
         // Named by its question, so that the next one does not take over its caret.
-        v.text_field("own-${f.id}-${f.n}", hint, x.field, ui.FieldSpec { style: box }) { move c =>
+        v.text_field("own-${f.id}-${f.n}", k.say(hint), x.field, ui.FieldSpec { style: box }) { move c =>
             Msg.Question(.Type(move c))
         }
         v.on_key(.Enter, ui.Mods {}, .Question(.Next))
@@ -235,7 +235,7 @@ pub fn question_card(s: State, k: Look, mut v: ui.View<Msg>) {
         v.row("foot", ui.Box { gap: 8.0, align: .Center, justify: .End }) { mut v =>
             let many = r.questions.len() > 1
             let last = f.n + 1 == r.questions.len()
-            if sending { v.text_box("sending", "Sending…", .Hug, .Hug, k.t13_muted) }
+            if sending { v.text_box("sending", k.say("Sending…"), .Hug, .Hug, k.t13_muted) }
             push_button(mut v, "skip", if many { "Skip all" } else { "Skip" }, .Quiet, k, .Question(.Skip))
             let label = if !last { "Next" } else if many { "Send answers" } else { "Send answer" }
             let kind: Kind = if reply.is_empty() { .Quiet } else { .Primary }
@@ -248,7 +248,7 @@ pub fn question_card(s: State, k: Look, mut v: ui.View<Msg>) {
 /// What the model asked, as a step of the conversation.
 priv fn asked_line(word: str, titles: Vec<str>, k: Look, mut v: ui.View<Msg>) {
     v.col("asked", ui.Box { gap: 4.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
-        v.text("word", word, k.t13_muted)
+        v.text("word", k.say(word), k.t13_muted)
         for i in 0..titles.len() { v.row_ix(i, ui.Box {}) { mut v => v.text("title", titles[i], k.t13_soft) } }
     }
 }
@@ -264,7 +264,7 @@ priv fn answered_bubble(pairs: Vec<(str, str)>, k: Look, mut v: ui.View<Msg>) {
                     if !pairs[i].1.is_empty() { v.text_box("answer", pairs[i].1, .Hug, .Hug, k.body) }
                 }
             }
-            if !pairs.any({ p => !p.1.is_empty() }) { v.text_box("skipped", "Skipped", .Hug, .Hug, k.body) }
+            if !pairs.any({ p => !p.1.is_empty() }) { v.text_box("skipped", k.say("Skipped"), .Hug, .Hug, k.body) }
         }
     }
 }

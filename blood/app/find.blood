@@ -303,7 +303,7 @@ pub fn find_bar(s: State, k: Look, mut v: ui.View<Msg>) {
         let field = v.style(ui.Style { radius: 8.0, bg: .Some(k.p.raised), hover_bg: .Some(k.p.raised), border_w: 1.0,
             border: .Some(k.p.edge), color: .Some(if f.field.value.is_empty() { k.p.faint } else { k.p.ink }),
             caret_ink: .Some(k.p.ink), pad: ui.Insets.xy(10.0, 5.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-        v.text_field("field", "Find in this conversation", f.field, ui.FieldSpec { h: .Fixed(32.0), style: field }) {
+        v.text_field("field", k.say("Find in this conversation"), f.field, ui.FieldSpec { h: .Fixed(32.0), style: field }) {
             move c => Msg.Find(.Type(move c))
         }
         v.on_key(.Enter, ui.Mods {}, .Find(.Next))
@@ -313,7 +313,7 @@ pub fn find_bar(s: State, k: Look, mut v: ui.View<Msg>) {
         let count = if f.field.value.is_empty() { "" } else if f.hits.is_empty() { "No matches" } else {
             "${f.at + 1} of ${f.hits.len()}"
         }
-        v.text_box("count", count, .Hug, .Hug, k.t12_muted)
+        v.text_box("count", k.say(count), .Hug, .Hug, k.t12_muted)
         let scope = if f.work { "Search only the conversation" } else { "Include agent work" }
         icon_button(mut v, "scope", "filter", 28.0, scope, f.work, k, .Find(.Scope(!f.work)))
         icon_button(mut v, "back", "up", 28.0, "Previous match", false, k, .Find(.Back))

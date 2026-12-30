@@ -186,15 +186,15 @@ pub fn usage_view(s: State, k: Look, mut v: ui.View<Msg>) {
                     let plan = is_plan(service)
                     let when = match p { .Week => "in the last 7 days", .Month => "this month", .Year => "this year" }
                     let said = if plan { "Covered by your plan $when, at API prices" } else { "Spent $when" }
-                    one_line(mut v, "caption", said, k.t13_muted)
-                    v.text("figure", money(cost), k.t28_strong)
+                    one_line(mut v, "caption", k.say(said), k.t13_muted)
+                    v.text("figure", k.say(money(cost)), k.t28_strong)
                     if change is .Some(c) {
                         let was = match p {
                             .Week => "the 7 days before", .Month => "the same days last month",
                             .Year => "the same days last year",
                         }
                         let size = if c < 0 { 0 - c } else { c }
-                        one_line(mut v, "change", "${if c < 0 { "↓" } else { "↑" }} $size% on $was", k.t12_muted)
+                        one_line(mut v, "change", k.say("${if c < 0 { "↓" } else { "↑" }} $size% on $was"), k.t12_muted)
                     }
                 }
                 segments(mut v, "period", ["7 days", "This month", "This year"], match p {
@@ -206,7 +206,7 @@ pub fn usage_view(s: State, k: Look, mut v: ui.View<Msg>) {
                     let none = if is_plan(service) { "Nothing used on this plan in this period." } else {
                         "Nothing spent in this period."
                     }
-                    v.text_box("text", none, .Hug, .Hug, k.t13_muted)
+                    v.text_box("text", k.say(none), .Hug, .Hug, k.t13_muted)
                 }
             }
             v.row("tiles", ui.Box { gap: 16.0 }) { mut v =>
@@ -219,10 +219,10 @@ pub fn usage_view(s: State, k: Look, mut v: ui.View<Msg>) {
         }
     }
     by_model(found, cost, k, mut v)
-    v.text("note", agent.joined([
+    v.text("note", k.say(agent.joined([
         "Local estimates from list prices, not an invoice. A conversation counts in the period it was last used in, ",
         "whole.",
-    ]), k.t13_muted)
+    ])), k.t13_muted)
 }
 
 const CHART_H: f32 = 130.0
@@ -237,14 +237,14 @@ priv fn chart(s: State, bars: Vec<Bar>, k: Look, mut v: ui.View<Msg>) {
         let said = if on is .Some(i) && i < bars.len() {
             "${bars[i].label}: ${money(bars[i].cost)} · ${money(bars[i].total)} to date"
         } else { "" }
-        one_line(mut v, "reading", said, k.t12_muted)
+        one_line(mut v, "reading", k.say(said), k.t12_muted)
         v.row("bars", ui.Box { h: .Fixed(CHART_H), gap: if bars.len() > 12 { 2.0 } else { 8.0 } }) { mut v =>
             for i in 0..bars.len() {
                 let lit = on == .Some(i)
                 let slot = v.style(ui.Style { radius: 6.0, bg: if lit { .Some(k.p.hover) } else { .None } })
                 v.col_at("bar", i, ui.Box { h: .Fill, justify: .End, align: .Center, style: slot }) { mut v =>
                     v.on_click(.Usage(.Pick(i)))
-                    v.describe_label("${bars[i].label}: ${money(bars[i].cost)}")
+                    v.describe_label(k.say("${bars[i].label}: ${money(bars[i].cost)}"))
                     let share = (bars[i].cost / top).to_f32()
                     // A day with nothing keeps a line, so that the row of days can be read.
                     let high = if bars[i].cost > 0.0 { 4.0 + share * (CHART_H - 14.0) } else { 2.0 }
@@ -256,13 +256,13 @@ priv fn chart(s: State, bars: Vec<Bar>, k: Look, mut v: ui.View<Msg>) {
         }
         let n = bars.len()
         v.row("axis", ui.Box {}) { mut v =>
-            v.text_box("first", bars[0].label, .Hug, .Hug, k.t12_faint)
+            v.text_box("first", k.say(bars[0].label), .Hug, .Hug, k.t12_faint)
             v.spacer("s1", .Fill, .Fixed(1.0))
             if n > 2 {
-                v.text_box("middle", bars[(n - 1) / 2].label, .Hug, .Hug, k.t12_faint)
+                v.text_box("middle", k.say(bars[(n - 1) / 2].label), .Hug, .Hug, k.t12_faint)
                 v.spacer("s2", .Fill, .Fixed(1.0))
             }
-            if n > 1 { v.text_box("last", bars[n - 1].label, .Hug, .Hug, k.t12_faint) }
+            if n > 1 { v.text_box("last", k.say(bars[n - 1].label), .Hug, .Hug, k.t12_faint) }
         }
     }
 }
@@ -305,9 +305,9 @@ priv fn by_model(found: Vec<Session>, cost: f64, k: Look, mut v: ui.View<Msg>) {
             v.stack("ring", ui.Box { w: .Fixed(170.0), h: .Fixed(170.0) }) { mut v =>
                 v.canvas_static("paint", ui.Size.new(170.0, 170.0)) { mut c => ring(places, mut c) }
                 v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 2.0 }) { mut v =>
-                    v.text_box("cost", money(cost), .Hug, .Hug, k.t16_strong)
+                    v.text_box("cost", k.say(money(cost)), .Hug, .Hug, k.t16_strong)
                     let count = if all.len() == 1 { "1 model" } else { "${all.len()} models" }
-                    v.text_box("count", count, .Hug, .Hug, k.t12_muted)
+                    v.text_box("count", k.say(count), .Hug, .Hug, k.t12_muted)
                 }
             }
         }
@@ -321,21 +321,21 @@ priv fn by_model(found: Vec<Session>, cost: f64, k: Look, mut v: ui.View<Msg>) {
                     v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: st })
                     v.col("what", ui.Box { gap: 2.0 }) { mut v =>
                         let name = model_label(x.name)
-                        one_line(mut v, "name", if name.is_empty() { "Unknown model" } else { name }, k.t13_strong)
+                        one_line(mut v, "name", if name.is_empty() { k.say("Unknown model") } else { name }, k.t13_strong)
                         let count = "${x.count} ${if x.count == 1 { "conversation" } else { "conversations" }}"
-                        one_line(mut v, "count", "$count · ${tokens(x.tokens)} tokens", k.t12_muted)
+                        one_line(mut v, "count", k.say("$count · ${tokens(x.tokens)} tokens"), k.t12_muted)
                     }
                     if b > a {
                         let share = std.num.max(((b - a) * 100.0 + 0.5).floor().to_u64(), 1)
-                        v.text_box("share", "$share%", .Hug, .Hug, k.t12_muted)
+                        v.text_box("share", k.say("$share%"), .Hug, .Hug, k.t12_muted)
                     }
-                    v.text_box("cost", if x.priced { money(x.cost) } else { "No price" }, .Hug, .Hug, k.t13)
+                    v.text_box("cost", k.say(if x.priced { money(x.cost) } else { "No price" }), .Hug, .Hug, k.t13)
                 }
             }
         }
     }
     if found.any({ x => !x.priced }) {
-        v.text("unpriced", "Some models have no known price, so the totals leave them out.", k.t13_muted)
+        v.text("unpriced", k.say("Some models have no known price, so the totals leave them out."), k.t13_muted)
     }
 }
 

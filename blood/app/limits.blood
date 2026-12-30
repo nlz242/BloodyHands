@@ -123,11 +123,11 @@ pub fn limits_card(s: State, k: Look, mut v: ui.View<Msg>) {
                     }
                 }
                 v.spacer("push", .Fill, .Fixed(1.0))
-                if s.limits.asking && l.checked > 0.0 { v.text_box("asking", "Checking…", .Hug, .Hug, k.t12_faint) }
+                if s.limits.asking && l.checked > 0.0 { v.text_box("asking", k.say("Checking…"), .Hug, .Hug, k.t12_faint) }
             }
             if l.checked == 0.0 {
                 let said = if s.limits.asking { "Asking the $SOURCE…" } else { "Nothing was read yet." }
-                v.text("wait", said, k.t13_muted)
+                v.text("wait", k.say(said), k.t13_muted)
             } else if l.state is .Ok {
                 for i in 0..l.windows.len() {
                     let w = l.windows[i]
@@ -139,22 +139,22 @@ pub fn limits_card(s: State, k: Look, mut v: ui.View<Msg>) {
                     }
                     v.row_at("window", i, ui.Box { gap: 12.0, align: .Center }) { mut v =>
                         v.col("what", ui.Box { gap: 2.0 }) { mut v =>
-                            one_line(mut v, "name", limit_name(w.minutes), k.t13_strong)
+                            one_line(mut v, "name", k.say(limit_name(w.minutes)), k.t13_strong)
                             if w.resets_at > 0.0 {
-                                one_line(mut v, "when", resets_in(w.resets_at, s.now), k.t12_muted)
+                                one_line(mut v, "when", k.say(resets_in(w.resets_at, s.now)), k.t12_muted)
                             }
                         }
-                        v.text_box("left", "${percent_left(w)}% left", .Hug, .Hug, k.t13_strong)
+                        v.text_box("left", k.say("${percent_left(w)}% left"), .Hug, .Hug, k.t13_strong)
                         quota_ring(mut v, percent_left(w), 22.0, 4.0, k)
                     }
                 }
             } else { no_limits(s, l, k, mut v) }
-            if !s.limits.said.is_empty() { v.text("said", s.limits.said, k.t13_muted) }
+            if !s.limits.said.is_empty() { v.text("said", k.say(s.limits.said), k.t13_muted) }
             let foot = if l.state is .Ok && l.checked > 0.0 {
                 "Reported by the $SOURCE for the account it is signed in to."
             } else { "" }
             v.row("foot", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                one_line(mut v, "text", foot, k.t12_muted)
+                one_line(mut v, "text", k.say(foot), k.t12_muted)
                 push_button(mut v, "manage", "Manage plan", .Quiet, k, .Limits(.Manage))
             }
         }
@@ -177,7 +177,7 @@ priv fn no_limits(s: State, l: providers.PlanLimits, k: Look, mut v: ui.View<Msg
         let more = if l.reason.is_empty() { "" } else { " ${l.reason}" }
         "The $SOURCE could not report your limits.$more"
     }
-    v.text("why", why, k.t13_muted)
+    v.text("why", k.say(why), k.t13_muted)
     let commands: Vec<str> = if missing { [providers.CODEX_INSTALL, providers.CODEX_LOGIN] } else {
         [providers.CODEX_LOGIN]
     }
@@ -187,13 +187,13 @@ priv fn no_limits(s: State, l: providers.PlanLimits, k: Look, mut v: ui.View<Msg
         for i in 0..commands.len() {
             v.row_at("command", i, ui.Box { w: .Hug, style: st }) { mut v =>
                 v.on_click(.Copy(commands[i].clone()))
-                v.describe_label("Copy ${commands[i]}")
+                v.describe_label(k.say("Copy ${commands[i]}"))
                 v.text_box("text", commands[i], .Hug, .Hug, k.code)
             }
         }
     }
     v.row("steps", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        if s.limits.installing { v.text_box("busy", "Installing the $SOURCE…", .Hug, .Hug, k.t13_muted) }
+        if s.limits.installing { v.text_box("busy", k.say("Installing the $SOURCE…"), .Hug, .Hug, k.t13_muted) }
         else if missing && l.can_install {
             push_button(mut v, "install", "Install Codex CLI…", .Primary, k, .Limits(.Install))
         }
@@ -243,12 +243,12 @@ pub fn limits_hint(s: State, k: Look, mut v: ui.View<Msg>) {
                     v.row_at("window", i, ui.Box { gap: 9.0, align: .Center }) { mut v =>
                         quota_ring(mut v, percent_left(all[i]), 14.0, 3.0, k)
                         v.col("what", ui.Box {}) { mut v =>
-                            one_line(mut v, "name", limit_name(all[i].minutes), k.t12)
+                            one_line(mut v, "name", k.say(limit_name(all[i].minutes)), k.t12)
                             if all[i].resets_at > 0.0 {
-                                one_line(mut v, "when", resets_in(all[i].resets_at, s.now), k.t12_muted)
+                                one_line(mut v, "when", k.say(resets_in(all[i].resets_at, s.now)), k.t12_muted)
                             }
                         }
-                        v.text_box("left", "${percent_left(all[i])}% left", .Hug, .Hug, k.t12)
+                        v.text_box("left", k.say("${percent_left(all[i])}% left"), .Hug, .Hug, k.t12)
                     }
                 }
             }

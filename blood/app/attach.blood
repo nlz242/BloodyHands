@@ -291,7 +291,7 @@ priv fn queued(s: State, k: Look, mut v: ui.View<Msg>) {
     for i in 0..s.waiting.len() {
         if i == QUEUED_SHOWN {
             v.row("others", ui.Box { h: .Fixed(QUEUED_H), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-                v.text_box("n", "${s.waiting.len() - i} more", .Hug, .Hug, k.t12_faint)
+                v.text_box("n", k.say("${s.waiting.len() - i} more"), .Hug, .Hug, k.t12_faint)
             }
             return
         }
@@ -303,7 +303,7 @@ priv fn queued(s: State, k: Look, mut v: ui.View<Msg>) {
         }
         let b = ui.Box { h: .Fixed(QUEUED_H), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }
         v.row_at("queued", i, b) { mut v =>
-            v.text_box("how", if m.after { "After this turn" } else { "Next step" }, .Hug, .Hug, k.t12_faint)
+            v.text_box("how", k.say(if m.after { "After this turn" } else { "Next step" }), .Hug, .Hug, k.t12_faint)
             one_line(mut v, "text", line, k.t13_muted)
             push_button(mut v, "back", "Take back", .Quiet, k, .TakeBack(m.id.clone()))
         }
@@ -341,7 +341,7 @@ priv fn shot(s: State, path: str, most_w: f32, most_h: f32, k: Look, mut v: ui.V
         v.describe_image("Picture")
         return
     }
-    v.text_box("picture", if found.is_some() { "Picture not readable" } else { "…" }, .Hug, .Hug, k.t12_faint)
+    v.text_box("picture", k.say(if found.is_some() { "Picture not readable" } else { "…" }), .Hug, .Hug, k.t12_faint)
 }
 
 /// A message that was sent: its pictures, its words and the names of its files.

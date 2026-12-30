@@ -392,9 +392,9 @@ pub fn files_page(s: State, k: Look, mut v: ui.View<Msg>) {
         }
         let st = field_style(mut v, f.filter.value.is_empty(), k)
         let spec = ui.FieldSpec { w: .Fill, h: .Fixed(32.0), style: st }
-        v.text_field("filter", "Filter this folder", f.filter, spec) { move c => .Files(.Filter(move c)) }
+        v.text_field("filter", k.say("Filter this folder"), f.filter, spec) { move c => .Files(.Filter(move c)) }
         v.on_key(.Escape, ui.Mods {}, .Close)
-        if !f.problem.is_empty() { v.text("problem", f.problem, k.problem) }
+        if !f.problem.is_empty() { v.text("problem", k.say(f.problem), k.problem) }
         let shown = f.shown()
         v.scroll("tree", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
             if shown.is_empty() && f.problem.is_empty() {
@@ -505,8 +505,8 @@ pub fn file_page(s: State, wide: f32, k: Look, mut v: ui.View<Msg>) {
     // Named by the file, so that each keeps its own place when another one is shown.
     v.scroll("page-${p.path}", ui.Box { h: .Fill, gap: 0.0, pad: ui.Insets.xy(20.0, 16.0) }) { mut v =>
         match p.form {
-            .Loading => v.text("wait", "Reading…", k.t13_muted),
-            .Problem => v.text("why", p.text, k.t13_muted),
+            .Loading => v.text("wait", k.say("Reading…"), k.t13_muted),
+            .Problem => v.text("why", k.say(p.text), k.t13_muted),
             .Picture => picture_of(p, wide - 40.0, mut v),
             .Table => table_of(p, k, mut v),
             .Markdown => if p.source { code_of(p, wide - 40.0, k, mut v) } else {
@@ -527,7 +527,7 @@ priv fn picture_of(p: Page, room: f32, mut v: ui.View<Msg>) {
 priv fn code_of(p: Page, room: f32, k: Look, mut v: ui.View<Msg>) {
     let lines = p.text.lines()
     let end = if lines.len() < p.lines { lines.len() } else { p.lines }
-    if lines.is_empty() { v.text("empty", "This file is empty.", k.t13_muted) }
+    if lines.is_empty() { v.text("empty", k.say("This file is empty."), k.t13_muted) }
     coloured(extension(p.path), lines.slice(0, end), room, k, mut v)
     more_of(lines.len(), end, "lines", k, mut v)
 }
@@ -556,6 +556,6 @@ priv fn table_of(p: Page, k: Look, mut v: ui.View<Msg>) {
             }
         }
     }
-    if cells > shown { v.text("cut", "${cells - shown} more columns are not shown.", k.t12_faint) }
+    if cells > shown { v.text("cut", k.say("${cells - shown} more columns are not shown."), k.t12_faint) }
     more_of(p.rows.len(), end, "rows", k, mut v)
 }

@@ -231,7 +231,7 @@ pub fn tools_menu(s: State, k: Look, mut v: ui.View<Msg>) {
         if list {
             let all = s.scripts.of(project)
             for i in 0..all.len() {
-                choice_row(mut v, 20 + i, "terminal", all[i].name, "", false, k, .Tool(.Run(i)))
+                own_row(mut v, 20 + i, "terminal", all[i].name, "", false, k, .Tool(.Run(i)))
             }
             if !all.is_empty() { line(mut v, "line", k) }
             choice_row(mut v, 10, "pencil", if all.is_empty() { "Add script…" } else { "Edit scripts…" }, "", false, k,
@@ -263,11 +263,11 @@ pub fn script_dialog(s: State, k: Look, mut v: ui.View<Msg>) {
     let wide: f32 = if v.width() < 768.0 { v.width() - 48.0 } else { 720.0 }
     let b = ui.Box { w: .Fixed(wide), gap: 12.0, pad: ui.Insets.all(24.0) }
     over(mut v, "scripts", (v.width() - wide) / 2.0, 120.0, false, b, k, .Some(k.p.scrim)) { mut v =>
-        v.text("title", "Project scripts", k.t16_strong)
-        v.text("text", agent.joined([
+        v.text("title", k.say("Project scripts"), k.t16_strong)
+        v.text("text", k.say(agent.joined([
             "Commands you run often in this project. Each runs in a terminal of the conversation's folder; nothing is ",
             "sent to the model. They are kept in your BloodyHands settings, not in the repository.",
-        ]), k.t13_muted)
+        ])), k.t13_muted)
         let rows = s.scripts.rows
         let high: f32 = std.num.min(rows.len(), 7).to_f64().to_f32() * 44.0
         v.scroll("rows", ui.Box { h: .Fixed(high) }) { mut v =>
@@ -275,7 +275,7 @@ pub fn script_dialog(s: State, k: Look, mut v: ui.View<Msg>) {
                 v.row_ix(i, ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center }) { mut v =>
                     let r = rows[i]
                     let named = field_style(mut v, r.name.value.is_empty(), k)
-                    v.text_field("name", "Name (Dev server)", r.name, ui.FieldSpec { w: .Fixed(170.0), h: .Fixed(36.0),
+                    v.text_field("name", k.say("Name (Dev server)"), r.name, ui.FieldSpec { w: .Fixed(170.0), h: .Fixed(36.0),
                         style: named }) { move c => .Tool(.Name { i, change: move c }) }
                     v.on_key(.Escape, ui.Mods {}, .Close)
                     v.on_key(.Enter, ui.Mods {}, .Tool(.Save))
@@ -291,7 +291,7 @@ pub fn script_dialog(s: State, k: Look, mut v: ui.View<Msg>) {
                 }
             }
         }
-        if !s.scripts.problem.is_empty() { v.text("problem", s.scripts.problem, k.problem) }
+        if !s.scripts.problem.is_empty() { v.text("problem", k.say(s.scripts.problem), k.problem) }
         v.row("answers", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             push_button(mut v, "add", "Add a script", .Quiet, k, .Tool(.Add))
             v.spacer("push", .Fill, .Fixed(1.0))

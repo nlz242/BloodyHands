@@ -110,10 +110,10 @@ pub fn inside_page(s: State, k: Look, mut v: ui.View<Msg>) {
         if used == 0 { for p in at.pieces { used += p.tokens } }
         let of = if at.window > 0 { " of ${short_count(at.window)}" } else { "" }
         let many = if at.pieces.len() == 1 { "1 item" } else { "${at.pieces.len()} items" }
-        v.text("lede", agent.joined([
+        v.text("lede", k.say(agent.joined([
             "$many, about ${short_count(used)} tokens$of. This is the transcript the model reads on every step and ",
             "edits itself: when something is no longer needed, it cuts it out. Nothing here changes it.",
-        ]), k.t13_muted)
+        ])), k.t13_muted)
         strip(at.pieces, room, mut v)
         v.col("legend", ui.Box { gap: 6.0 }) { mut v =>
             for i in 0..PARTS.len() {
@@ -123,8 +123,8 @@ pub fn inside_page(s: State, k: Look, mut v: ui.View<Msg>) {
                 v.row_ix(i, ui.Box { h: .Fixed(18.0), gap: 8.0, align: .Center }) { mut v =>
                     let dot = v.style(ui.Style { radius: 4.0, bg: .Some(ui.Color.from_rgb(PARTS[i].1, 1.0)) })
                     v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot })
-                    one_line(mut v, "name", PARTS[i].0, k.t12_muted)
-                    v.text_box("sum", short_count(sum), .Hug, .Hug, k.t12_muted)
+                    one_line(mut v, "name", k.say(PARTS[i].0), k.t12_muted)
+                    v.text_box("sum", k.say(short_count(sum)), .Hug, .Hug, k.t12_muted)
                 }
             }
         }
@@ -175,8 +175,8 @@ priv fn piece_row(p: Piece, k: Look, mut v: ui.View<Msg>) {
         let ink = v.style(ui.Style { color: .Some(colour_of(p.part)), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
         let name = ""
         for x in PARTS { if x.2 == p.part { name = x.0.clone() } }
-        v.text_box("kind", name, .Fixed(74.0), .Hug, ink)
-        v.text_box("size", short_count(p.tokens), .Fixed(44.0), .Hug, k.t12_faint)
+        v.text_box("kind", k.say(name), .Fixed(74.0), .Hug, ink)
+        v.text_box("size", k.say(short_count(p.tokens)), .Fixed(44.0), .Hug, k.t12_faint)
         v.text("start", if p.pictures > 0 { "${p.start}  [${image_count(p.pictures)}]" } else { p.start.clone() }, k.t12)
     }
 }
@@ -187,8 +187,8 @@ priv fn edited_line(what: str, note: str, k: Look, mut v: ui.View<Msg>) {
         let (from, to) = (v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xff4d8d, 0.55)) }),
             v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x3a78ff, 0.55)) }))
         v.rect("left", ui.Box { h: .Fixed(1.0), style: from })
-        v.text_box("what", what, .Hug, .Hug, k.t13_muted)
-        if !note.is_empty() { v.text_box("note", note, .Hug, .Hug, k.t12_faint) }
+        v.text_box("what", k.say(what), .Hug, .Hug, k.t13_muted)
+        if !note.is_empty() { v.text_box("note", k.say(note), .Hug, .Hug, k.t12_faint) }
         v.rect("right", ui.Box { h: .Fixed(1.0), style: to })
     }
 }

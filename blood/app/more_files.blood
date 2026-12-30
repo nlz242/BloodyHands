@@ -106,8 +106,8 @@ pub fn setup_tiles(k: Look, mut v: ui.View<Msg>) {
         ("chatgpt", "ChatGPT", "Use your ChatGPT plan"), ("openai", "OpenAI", "API key"),
         ("anthropic", "Anthropic", "Claude models"), ("pick", "More services", "DeepSeek, Gemini, a local model…"),
     ]
-    v.text_box("title", "Connect a model to start", .Hug, .Fixed(26.0), k.t14_strong)
-    v.text_box("lede", "Pick the service you have an account with.", .Hug, .Fixed(22.0), k.t13_muted)
+    v.text_box("title", k.say("Connect a model to start"), .Hug, .Fixed(26.0), k.t14_strong)
+    v.text_box("lede", k.say("Pick the service you have an account with."), .Hug, .Fixed(22.0), k.t13_muted)
     v.spacer("gap", .Fixed(1.0), .Fixed(12.0))
     v.row("tiles", ui.Box { w: .Fixed(560.0), gap: 10.0 }) { mut v =>
         for i in 0..2 {
@@ -118,8 +118,8 @@ pub fn setup_tiles(k: Look, mut v: ui.View<Msg>) {
                         border: .Some(k.p.hair), hover_bg: .Some(k.p.hover), pad: ui.Insets.xy(16.0, 11.0) })
                     v.col(id, ui.Box { gap: 3.0, h: .Fixed(TILE_H), style: st }) { mut v =>
                         v.on_click(.Connect(id.clone()))
-                        one_line(mut v, "name", name, k.t13_strong)
-                        one_line(mut v, "about", about, k.t12_muted)
+                        one_line(mut v, "name", k.say(name), k.t13_strong)
+                        one_line(mut v, "about", k.say(about), k.t12_muted)
                     }
                 }
             }

@@ -91,10 +91,10 @@ priv fn work_fold(s: State, id: str, inside: Vec<Entry>, took: f64, i: u64, k: L
         let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(k.p.hover), pad: ui.Insets.xy(6.0, 0.0) })
         v.row("head", ui.Box { w: .Hug, h: .Fixed(26.0), gap: 8.0, align: .Center, style: st }) { mut v =>
             v.on_click(.Toggle(id.clone()))
-            v.text_box("label", worked_line(took), .Hug, .Hug, k.t13_muted)
+            v.text_box("label", k.say(worked_line(took)), .Hug, .Hug, k.t13_muted)
             let (failed, stopped) = went_wrong(inside)
-            if failed > 0 { v.text_box("failed", "· $failed failed", .Hug, .Hug, k.t13_muted) }
-            if stopped > 0 { v.text_box("stopped", "· $stopped stopped", .Hug, .Hug, k.t13_muted) }
+            if failed > 0 { v.text_box("failed", k.say("· $failed failed"), .Hug, .Hug, k.t13_muted) }
+            if stopped > 0 { v.text_box("stopped", k.say("· $stopped stopped"), .Hug, .Hug, k.t13_muted) }
             icon(mut v, "open", if open { "down" } else { "chev" }, 13.0, k.p.faint)
         }
         if open {

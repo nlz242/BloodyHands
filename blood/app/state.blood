@@ -106,6 +106,8 @@ pub enum Msg {
     /// The bar that finds words in the conversation.
     Find(FindMsg)
     Notify(bool)
+    /// The interface's language, or "" for the system's.
+    Language(str)
     /// Changes how conversations talk.
     Talk(Talk)
     Question(QuestionMsg)
@@ -621,6 +623,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .Find(m) => s.on_find(move m, mut cmds),
         .Keys(m) => s.on_keys(move m, mut cmds),
+        .Language(id) => {
+            s.settings.language = id
+            s.todo.push(.SaveLook)
+        },
         .Notify(on) => {
             s.settings.notify = on
             s.todo.push(.SaveLook)

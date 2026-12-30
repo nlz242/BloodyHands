@@ -160,7 +160,7 @@ pub fn hear_servers(mut s: State, now: u64) needs { std.sys.Fs } {
 }
 
 pub fn servers_page(s: State, k: Look, mut v: ui.View<Msg>) {
-    v.text("mine", "Servers", k.t16_strong)
+    v.text("mine", k.say("Servers"), k.t16_strong)
     if s.servers.all.is_empty() { empty_card(mut v, "No MCP servers yet.", k) } else {
         card(mut v, "list", k) { mut v =>
             for i in 0..s.servers.all.len() {
@@ -173,7 +173,7 @@ pub fn servers_page(s: State, k: Look, mut v: ui.View<Msg>) {
     card(mut v, "form", k) { mut v =>
         v.col("rows", ui.Box { gap: 8.0, pad: ui.Insets.all(20.0) }) { mut v => server_form(s, k, mut v) }
     }
-    v.text("note", "A server runs on this computer as you. Add only those you trust.", k.t13_muted)
+    v.text("note", k.say("A server runs on this computer as you. Add only those you trust."), k.t13_muted)
 }
 
 priv fn server_row(s: State, i: u64, k: Look, mut v: ui.View<Msg>) {
@@ -193,7 +193,7 @@ priv fn server_row(s: State, i: u64, k: Look, mut v: ui.View<Msg>) {
     if lines.is_empty() { return }
     let pad = ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: 14.0, specified: true }
     v.col("told-$i", ui.Box { gap: 4.0, pad }) { mut v =>
-        for n in 0..lines.len() { v.text("line-$n", lines[n], k.t13_soft) }
+        for n in 0..lines.len() { v.text("line-$n", k.say(lines[n]), k.t13_soft) }
     }
 }
 
@@ -207,16 +207,16 @@ priv fn server_form(s: State, k: Look, mut v: ui.View<Msg>) {
     let at = p.target.value.trim()
     // An address is a server that someone else keeps up.
     if !at.starts_with("http://") && !at.starts_with("https://") {
-        v.text("keep-name", "Between two uses", k.t14_strong)
+        v.text("keep-name", k.say("Between two uses"), k.t14_strong)
         segments(mut v, "keep", ["Stop it", "Keep it running"], if p.keep { 1 } else { 0 }, false, k) { i =>
             .Server(.Keep(i == 1))
         }
-        v.text("keep-note", "Keep it running if it must remember something, such as an open page.", k.t13_muted)
+        v.text("keep-note", k.say("Keep it running if it must remember something, such as an open page."), k.t13_muted)
     }
     v.spacer("s1", .Fixed(1.0), .Fixed(8.0))
     v.row("end", ui.Box { gap: 8.0, align: .Center, justify: .End }) { mut v =>
         if p.replace.is_empty() { push_button(mut v, "add", "Add server", .Primary, k, .Server(.Add)); return }
-        v.text_box("ask", "There is a server named ${p.replace} already. Replace it?", .Fill, .Hug, k.t13_soft)
+        v.text_box("ask", k.say("There is a server named ${p.replace} already. Replace it?"), .Fill, .Hug, k.t13_soft)
         push_button(mut v, "cancel", "Cancel", .Quiet, k, .Server(.KeepOld))
         push_button(mut v, "replace", "Replace", .Danger, k, .Server(.Replace))
     }
@@ -224,11 +224,11 @@ priv fn server_form(s: State, k: Look, mut v: ui.View<Msg>) {
 
 priv fn server_field(mut v: ui.View<Msg>, key: str, title: str, about: str, hint: str, field: ui.TextField, k: Look,
     wrap: (move ui.FieldChange) -> ServerMsg) {
-    v.text("$key-name", title, k.t14_strong)
+    v.text("$key-name", k.say(title), k.t14_strong)
     let st = field_style(mut v, field.value.is_empty(), k)
-    v.text_field(key, hint, field, ui.FieldSpec { style: st }) { move c => Msg.Server(wrap(move c)) }
+    v.text_field(key, k.say(hint), field, ui.FieldSpec { style: st }) { move c => Msg.Server(wrap(move c)) }
     v.on_key(.Enter, ui.Mods {}, .Server(.Add))
     v.on_key(.Escape, ui.Mods {}, .Close)
-    v.text("$key-note", about, k.t13_muted)
+    v.text("$key-note", k.say(about), k.t13_muted)
     v.spacer("$key-gap", .Fixed(1.0), .Fixed(8.0))
 }

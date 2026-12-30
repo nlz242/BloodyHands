@@ -127,7 +127,7 @@ pub fn web_page(s: State, wide: f32, k: Look, mut v: ui.View<Msg>) {
     v.row("bar", ui.Box { h: .Fixed(48.0), gap: 4.0, align: .Center, style: bar }) { mut v =>
         icon_button(mut v, "again", "refresh", 30.0, "Load again", false, k, .Web(.Again))
         let st = field_style(mut v, w.address.value.is_empty(), k)
-        v.text_field("address", "localhost:3000", w.address, ui.FieldSpec { w: .Fill, h: .Fixed(32.0), style: st }) {
+        v.text_field("address", k.say("localhost:3000"), w.address, ui.FieldSpec { w: .Fill, h: .Fixed(32.0), style: st }) {
             move c => .Web(.Address(move c))
         }
         v.on_key(.Enter, ui.Mods {}, .Web(.Open))
@@ -139,7 +139,7 @@ pub fn web_page(s: State, wide: f32, k: Look, mut v: ui.View<Msg>) {
     line(mut v, "bar-line", k)
     if !w.site.problem.is_empty() {
         v.row("problem", ui.Box { pad: ui.Insets.xy(16.0, 10.0) }) { mut v =>
-            v.text("text", w.site.problem, k.problem)
+            v.text("text", k.say(w.site.problem), k.problem)
         }
     }
     if w.on.is_empty() {
@@ -166,7 +166,7 @@ pub fn web_page(s: State, wide: f32, k: Look, mut v: ui.View<Msg>) {
             }
         }
         v.on_input { move e => web_input(e) }
-        v.describe_label("The page at ${w.on}")
+        v.describe_label(k.say("The page at ${w.on}"))
     }
 }
 

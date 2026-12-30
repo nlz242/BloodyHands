@@ -161,27 +161,27 @@ pub fn summaries_page(s: State, k: Look, mut v: ui.View<Msg>) {
         heading(mut v, "h2", "Per-model overrides", k)
         let st = field_style(mut v, p.models.value.is_empty(), k)
         let hint = "{\"openai-chat/qwen3\": {\"threshold_tokens\": 150000}}"
-        v.text_field("models", hint, p.models, ui.FieldSpec { style: st }) { move c => Msg.Summary(.Models(move c)) }
+        v.text_field("models", k.say(hint), p.models, ui.FieldSpec { style: st }) { move c => Msg.Summary(.Models(move c)) }
         v.on_key(.Enter, ui.Mods {}, .Summary(.Save))
         v.on_key(.Escape, ui.Mods {}, .Close)
-        v.text("models-note", "JSON, by provider/model. These numbers replace the ones above for that model.",
+        v.text("models-note", k.say("JSON, by provider/model. These numbers replace the ones above for that model."),
             k.t13_muted)
     }
     v.row("buttons", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-        v.text_box("said", p.said, .Fill, .Hug, k.t13_muted)
+        v.text_box("said", k.say(p.said), .Fill, .Hug, k.t13_muted)
         push_button(mut v, "save", "Save", .Primary, k, .Summary(.Save))
     }
-    v.text("note", agent.joined([
+    v.text("note", k.say(agent.joined([
         "A summary loses detail and costs tokens of its own. A start above the window, less the headroom, is capped ",
         "there.",
-    ]), k.t13_muted)
+    ])), k.t13_muted)
 }
 
 priv fn budget(mut v: ui.View<Msg>, key: str, title: str, note: str, hint: str, field: ui.TextField, k: Look,
     wrap: (move ui.FieldChange) -> SummaryMsg) {
     setting(mut v, key, title, note, k) { mut v =>
         let st = field_style(mut v, field.value.is_empty(), k)
-        v.text_field("box", hint, field, ui.FieldSpec { w: .Fixed(120.0), style: st }) { move c =>
+        v.text_field("box", k.say(hint), field, ui.FieldSpec { w: .Fixed(120.0), style: st }) { move c =>
             Msg.Summary(wrap(move c))
         }
         v.on_key(.Enter, ui.Mods {}, .Summary(.Save))

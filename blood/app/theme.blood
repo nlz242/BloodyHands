@@ -52,11 +52,22 @@ pub struct Look {
     pub t12: ui.StyleId, pub t12_muted: ui.StyleId, pub t12_faint: ui.StyleId, pub t11_mono: ui.StyleId,
     pub t14: ui.StyleId, pub t14_strong: ui.StyleId, pub t14_muted: ui.StyleId, pub t16_strong: ui.StyleId,
     pub t28_strong: ui.StyleId,
+    /// The language that texts are shown in, for `say`.
+    pub place: Option<u64>,
     /// Space above and below a row of a list.
     pub row_pad: f32,
     pub keys: Vec<Bind>,
     /// The shortcut whose new keys are being pressed, or "".
     pub recording: str,
+}
+
+/// A text of the interface in the person's language. Words of their own, such as a title or a path, do not go through
+/// here: they may happen to be a text of ours.
+pub fn Look.say(k: Look, text: str) -> str { words.translated(k.place, text) }
+
+/// The name of a conversation, or our word for one that has none yet.
+pub fn Look.named(k: Look, title: str) -> str {
+    if title == "New conversation" || title == "Untitled" { k.say(title) } else { title.clone() }
 }
 
 priv fn face(size: f32, f: u8, line: f32) -> ui.Font {
@@ -88,6 +99,7 @@ pub fn look(s: State, mut v: ui.View<Msg>) -> Look {
         t14: v.style(inked(14.0, r, p.ink)), t14_strong: v.style(inked(14.0, m, p.ink)),
         t14_muted: v.style(ui.Style { color: .Some(p.muted), font: face(14.0, r, 21.0) }),
         t16_strong: v.style(inked(16.0, b, p.ink)), t28_strong: v.style(inked(28.0, b, p.ink)),
+        place: words.place_of(s.settings.language_now()),
         row_pad: if s.settings.compact { 4.0 } else { 7.0 },
         keys: binds(s.keys), recording: s.recording.clone(),
         p,
@@ -100,7 +112,7 @@ pub fn icon_button(mut v: ui.View<Msg>, key: str, name: str, side: f32, label: s
         bg: if on { .Some(k.p.strong) } else { .None } })
     v.row(key, ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: st }) { mut v =>
         v.on_click(msg.clone())
-        v.describe_label(label)
+        v.describe_label(k.say(label))
         icon(mut v, "icon", name, 16.0, if on { k.p.ink } else { k.p.muted })
     }
 }
@@ -118,7 +130,7 @@ pub fn push_button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, k: Loo
     let text = v.style(ui.Style { color: .Some(ink), font: face(13.0, ui.FACE_MEDIUM, 19.0) })
     v.row(key, ui.Box { w: .Hug, h: .Fixed(34.0), align: .Center, justify: .Center, style: st }) { mut v =>
         v.on_click(msg.clone())
-        v.text_box("label", label, .Hug, .Hug, text)
+        v.text_box("label", k.say(label), .Hug, .Hug, text)
     }
 }
 
@@ -134,7 +146,7 @@ pub fn segments(mut v: ui.View<Msg>, key: str, labels: Vec<str>, picked: u64, wi
                 style: st }
             v.row_ix(i, b) { mut v =>
                 v.on_click(send(i))
-                v.text_box("label", labels[i], .Hug, .Hug, if on { k.t12 } else { k.t12_muted })
+                v.text_box("label", k.say(labels[i]), .Hug, .Hug, if on { k.t12 } else { k.t12_muted })
             }
         }
     }
@@ -147,7 +159,7 @@ pub fn switch(mut v: ui.View<Msg>, key: str, label: str, on: bool, k: Look, move
         pad: ui.Insets.xy(3.0, 0.0), style: tray }
     v.row(key, b) { mut v =>
         v.on_click(msg.clone())
-        v.describe_label(label)
+        v.describe_label(k.say(label))
         v.describe_switch(on)
         let knob = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(0xffffff)) })
         v.rect("knob", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), style: knob })

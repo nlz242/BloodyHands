@@ -128,7 +128,7 @@ priv struct DiffLook { gutter: f32, press: ui.StyleId, right: ui.StyleId, same: 
 /// The lines of one file with their numbers, in one column or two. `more` asks for the rest of a long one.
 pub fn diff_lines(f: FileDiff, most: u64, how: Settings, k: Look, mut v: ui.View<Msg>, move more: Msg) {
     if f.lines.is_empty() {
-        v.text("none", if f.note.is_empty() { "No textual difference." } else { f.note }, k.t12_muted)
+        v.text("none", k.say(if f.note.is_empty() { "No textual difference." } else { f.note }), k.t12_muted)
         return
     }
     let last = f.lines[f.lines.len() - 1]
@@ -189,7 +189,7 @@ priv fn diff_row(mut v: ui.View<Msg>, key: str, path: str, l: DiffLine, number: 
         if l.mark is .Gap { v.text_box("gap", "⋯", .Hug, .Fixed(18.0), k.t12_faint); return }
         v.row("number", ui.Box { w: .Fixed(d.gutter), style: d.press }) { mut v =>
             v.on_click(.Review(.Comment { path: path.clone(), line: number, quote: l.text.clone() }))
-            v.describe_label("Comment on line $number")
+            v.describe_label(k.say("Comment on line $number"))
             v.text_box("text", "$number", .Fill, .Fixed(18.0), d.right)
         }
         let sign = match l.mark { .Added => "+", .Removed => "−", .Same | .Gap => " " }

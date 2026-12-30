@@ -38,7 +38,7 @@ priv fn notify_script() -> str {
 pub fn tell_asked(mut s: State, id: str) needs { Files } {
     if !count_questions(mut s, id) || !s.settings.notify { return }
     let title = if s.session(id) is .Some(x) { x.label() } else { return }
-    if s.away { let _ = try notify(title, "The model has a question for you."); return }
+    if s.away { let _ = try notify(title, s.settings.said("The model has a question for you.")); return }
     s.say("“${agent.head(title, 60)}” has a question for you", "Open", .Some(.Open(id.clone())))
 }
 
@@ -49,7 +49,7 @@ pub fn tell_done(mut s: State, id: str) needs { Files } {
     if !s.settings.notify { return }
     if s.away {
         // A system without notifications is no reason to disturb the person.
-        let _ = try notify(title, if good { "The model is done." } else { "The model stopped with an error." })
+        let _ = try notify(title, s.settings.said(if good { "The model is done." } else { "The model stopped with an error." }))
         return
     }
     if id != s.current { s.say("“${agent.head(title, 60)}” is done", "Open", .Some(.Open(id.clone()))) }

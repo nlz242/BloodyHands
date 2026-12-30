@@ -163,8 +163,8 @@ pub fn ask_dialog(s: State, k: Look, mut v: ui.View<Msg>) {
     let wide = dialog_width(mut v)
     let b = ui.Box { w: .Fixed(wide), gap: 12.0, pad: ui.Insets.all(24.0) }
     over(mut v, "ask", (v.width() - wide) / 2.0, 160.0, false, b, k, .Some(k.p.scrim)) { mut v =>
-        v.text("title", a.title, k.t16_strong)
-        if !a.text.is_empty() { v.text("text", a.text, k.t13_muted) }
+        v.text("title", k.say(a.title), k.t16_strong)
+        if !a.text.is_empty() { v.text("text", k.say(a.text), k.t13_muted) }
         if !a.list.is_empty() {
             v.scroll("list", ui.Box { h: .Fixed(list_height(a.list.len(), 22.0)) }) { mut v =>
                 for i in 0..a.list.len() {
@@ -174,7 +174,7 @@ pub fn ask_dialog(s: State, k: Look, mut v: ui.View<Msg>) {
         }
         if !a.hint.is_empty() {
             let st = field_style(mut v, a.field.value.is_empty(), k)
-            v.text_field("field", a.hint, a.field, ui.FieldSpec { h: .Fixed(36.0), style: st }) { move c =>
+            v.text_field("field", k.say(a.hint), a.field, ui.FieldSpec { h: .Fixed(36.0), style: st }) { move c =>
                 Msg.Ask(.Type(move c))
             }
             v.on_key(.Escape, ui.Mods {}, .Close)
@@ -195,26 +195,26 @@ pub fn back_dialog(s: State, k: Look, mut v: ui.View<Msg>) {
     let wide = dialog_width(mut v)
     let box_of = ui.Box { w: .Fixed(wide), gap: 12.0, pad: ui.Insets.all(24.0) }
     over(mut v, "back", (v.width() - wide) / 2.0, 160.0, false, box_of, k, .Some(k.p.scrim)) { mut v =>
-        v.text("title", "Go back to before this message?", k.t16_strong)
+        v.text("title", k.say("Go back to before this message?"), k.t16_strong)
         let what = "The conversation goes back to before this message, whose text returns to the box."
-        v.text("text", what, k.t13_muted)
+        v.text("text", k.say(what), k.t13_muted)
         let none = b.known && (b.files.is_empty() || !b.off.is_empty())
         tick(mut v, "files", "Put the files back too", b.revert && !none, k, .Ask(.Files))
         let conflicts = [f.path.clone() for f in b.files if f.conflict].len()
         if b.revert {
-            if !b.known { v.text("wait", "Looking at the files…", k.t12_muted) }
+            if !b.known { v.text("wait", k.say("Looking at the files…"), k.t12_muted) }
             if none {
-                v.text("off", if b.off.is_empty() { "No file changes to put back." } else { b.off }, k.t12_muted)
+                v.text("off", k.say(if b.off.is_empty() { "No file changes to put back." } else { b.off }), k.t12_muted)
             }
             if b.known && !none {
                 v.scroll("list", ui.Box { h: .Fixed(list_height(b.files.len(), 26.0)) }) { mut v =>
                     for i in 0..b.files.len() { back_row(b.files[i], i, k, mut v) }
                 }
                 if conflicts > 0 {
-                    v.text("warning", agent.joined([
+                    v.text("warning", k.say(agent.joined([
                         "$conflicts of these files also changed after the agent edited them, in the same places. ",
                         "Those changes are replaced; you can put them back afterwards.",
-                    ]), k.t12_muted)
+                    ])), k.t12_muted)
                 }
             }
         }
@@ -232,10 +232,10 @@ priv fn back_row(f: gitflow.FileChange, i: u64, k: Look, mut v: ui.View<Msg>) {
     v.row_ix(i, ui.Box { h: .Fixed(26.0), gap: 8.0, align: .Center }) { mut v =>
         icon(mut v, "icon", "file", 14.0, k.p.muted)
         one_line(mut v, "path", f.path, k.t12)
-        if f.conflict { v.text_box("theirs", "Replaces your changes", .Hug, .Hug, k.t12_muted) }
-        else if f.kept { v.text_box("theirs", "Keeps your changes", .Hug, .Hug, k.t12_muted) }
-        if f.status == "A" { v.text_box("does", "Delete", .Hug, .Hug, k.t12_muted) }
-        else if f.status == "D" || f.binary { v.text_box("does", "Restore", .Hug, .Hug, k.t12_muted) }
+        if f.conflict { v.text_box("theirs", k.say("Replaces your changes"), .Hug, .Hug, k.t12_muted) }
+        else if f.kept { v.text_box("theirs", k.say("Keeps your changes"), .Hug, .Hug, k.t12_muted) }
+        if f.status == "A" { v.text_box("does", k.say("Delete"), .Hug, .Hug, k.t12_muted) }
+        else if f.status == "D" || f.binary { v.text_box("does", k.say("Restore"), .Hug, .Hug, k.t12_muted) }
         else { counts_of(mut v, f.added, f.deleted, k) }
     }
 }
@@ -248,11 +248,11 @@ pub fn tick(mut v: ui.View<Msg>, key: str, label: str, on: bool, k: Look, move m
         pad: around }
     v.row(key, whole) { mut v =>
         v.on_click(msg.clone())
-        if !label.is_empty() { v.describe_label(label) }
+        if !label.is_empty() { v.describe_label(k.say(label)) }
         let st = v.style(ui.Style { radius: 4.0, border_w: 1.0, border: .Some(if on { k.p.ink } else { k.p.edge }),
             bg: if on { .Some(k.p.ink) } else { .None } })
         let b = ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center, style: st }
         v.row("box", b) { mut v => if on { icon(mut v, "icon", "check", 12.0, k.p.bg) } }
-        if !label.is_empty() { one_line(mut v, "label", label, k.t13) }
+        if !label.is_empty() { one_line(mut v, "label", k.say(label), k.t13) }
     }
 }
