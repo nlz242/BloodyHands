@@ -45,7 +45,8 @@ pub struct State {
     pub entries: Vec<Entry> = [],
     /// The reply that is arriving.
     pub live: str = "",
-    pub cost: str = "",
+    /// Which service answers, and what it cost.
+    pub service: str = "",
     /// The ids of the conversations that are working.
     pub working: Vec<str> = [],
     pub stopping: Vec<str> = [],
@@ -170,7 +171,7 @@ pub fn State.keep_paste(mut s: State, before: str, pasted: str) {
 priv fn State.reset_view(mut s: State) {
     s.entries = []
     s.live = ""
-    s.cost = ""
+    s.service = ""
     s.notice = ""
     s.opened = []
     s.shown = PAGE

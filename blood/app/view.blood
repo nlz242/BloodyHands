@@ -69,8 +69,8 @@ priv fn chat_page(s: State, k: Look, mut v: ui.View<Msg>) {
     v.col("head", ui.Box { gap: 2.0 }) { mut v =>
         v.text("title", s.title(), k.title)
         if !s.current.is_empty() {
-            let cost = if s.cost.is_empty() { "" } else { "  ·  ${s.cost}" }
-            v.text("folder", "${s.current_folder()}$cost", k.muted)
+            let service = if s.service.is_empty() { "" } else { "  ·  ${s.service}" }
+            v.text("folder", "${s.current_folder()}$service", k.muted)
         }
     }
     v.scroll("talk", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>

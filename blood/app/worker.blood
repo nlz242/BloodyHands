@@ -139,10 +139,20 @@ priv fn load(mut s: State) needs { std.sys.Fs } {
         for e in s.entries { if e is .Reply { text } && text == (live ?? "") { shown = true } }
         if !shown { s.live = live ?? "" }
     }
+    let config = agent.read_optional("$dir/config.json") catch { std.sys.IoError { .. } => .None }
+    let address = agent.field(std.json.Value.parse(config ?? "") ?? .Null, "api_base")
     let raw = agent.read_optional("$dir/.state/meta.json") catch { std.sys.IoError { .. } => .None }
     let meta = std.json.Value.parse(raw ?? "") ?? .Null
     let known = agent.child(meta, "cost_known").as_bool() ?? false
-    s.cost = if known { "$$${agent.fixed(agent.real(meta, "cost_usd"), 2)}" } else { "" }
+    s.service = service_text(address, if known { .Some(agent.real(meta, "cost_usd")) } else { .None })
+}
+
+/// Which service answers, and what it cost. The amount comes from OpenAI's list prices for the model's name, so it
+/// means nothing at another address, where a model of the same name can be free.
+pub fn service_text(address: str, cost: Option<f64>) -> str {
+    let host = agent.host_of(address)
+    if key_name(address) == "OPENAI_API_KEY" && cost is .Some(usd) { return "$host  ·  $$${agent.fixed(usd, 2)}" }
+    host
 }
 
 /// Shows Windows' folder dialog from PowerShell, in a process of its own so that the window keeps working. Blood 0.0.26

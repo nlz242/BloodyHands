@@ -122,6 +122,12 @@ test "the folder dialog's answer goes in the folder box" {
     }
 }
 
+test "an amount is shown only for OpenAI's own service" {
+    assert service_text(OPENAI, .Some(0.021)) == "api.openai.com  ·  $$0.02"
+    assert service_text(OPENAI, .None) == "api.openai.com"
+    assert service_text("http://localhost:11434/v1", .Some(0.021)) == "localhost"
+}
+
 test "each service keeps its own key" {
     provide { std.sys.Host } {
     let t = std.test.TempDir.with_prefix("keys")?
