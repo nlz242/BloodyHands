@@ -16,7 +16,7 @@ pub enum Then {
     Codex
     /// Deletes a workspace, or data that is no longer needed.
     Workspace(str), Leftovers(Vec<str>)
-    /// Copies the files of a conversation's own folder to a new project.
+    /// Copies the files of a conversation's own folder to a new project, or moves them with the second answer.
     Promote(str)
     /// Starting over from damaged settings.
     Repair
@@ -29,6 +29,8 @@ pub struct Ask {
     /// The files that it is about.
     pub list: Vec<str> = [],
     pub button: str = "Continue",
+    /// Another way to say yes.
+    pub also: str = "",
     pub danger: bool = false,
     pub hint: str = "",
     pub into: Into = .Branch,
@@ -50,7 +52,7 @@ pub struct Back {
     pub revert: bool = false,
 }
 
-pub enum AskMsg { Type(ui.FieldChange), Yes, Back(u64), Files, Go }
+pub enum AskMsg { Type(ui.FieldChange), Yes, Also, Back(u64), Files, Go }
 
 pub fn ask_field_id() -> ui.Id { ui.key("root").child("ask").child("at").child("across").child("panel").child("field") }
 
@@ -76,13 +78,14 @@ pub fn State.focus_question(mut s: State, mut cmds: ui.Cmds<Msg>) {
 }
 
 pub fn State.on_ask(mut s: State, move m: AskMsg) {
+    let also = m is .Also
     match move m {
         .Type(change) => if s.ask.clone() is .Some(a) {
             let next = a.clone()
             let _ = next.field.apply_change(change)
             s.ask = .Some(next)
         },
-        .Yes => {
+        .Yes | .Also => {
             let .Some(a) = s.ask.clone() else { return }
             let typed = a.field.value.trim()
             if !a.hint.is_empty() && typed.is_empty() { return }
@@ -104,7 +107,7 @@ pub fn State.on_ask(mut s: State, move m: AskMsg) {
                 },
                 .Codex => s.install_codex(),
                 .Repair => s.reset(),
-                .Promote(folder) => s.todo.push(.Job(Job { chore: .Promote, folder, path: typed })),
+                .Promote(folder) => s.promote_to(folder, typed, also),
                 .Workspace(name) => s.clean(name, []),
                 .Leftovers(agreed) => s.clean("", agreed),
                 .Git(asked) => {
@@ -185,6 +188,7 @@ pub fn ask_dialog(s: State, k: Look, mut v: ui.View<Msg>) {
         } else { v.key(.Enter, ui.Mods {}, .Ask(.Yes)) }
         v.row("answers", ui.Box { gap: 8.0, justify: .End }) { mut v =>
             push_button(mut v, "no", "Cancel", .Quiet, k, .Close)
+            if !a.also.is_empty() { push_button(mut v, "also", a.also, .Quiet, k, .Ask(.Also)) }
             push_button(mut v, "yes", a.button, if a.danger { .Danger } else { .Primary }, k, .Ask(.Yes))
         }
     }

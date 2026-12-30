@@ -291,6 +291,8 @@ pub struct State {
     /// What is searched for, and which result Enter opens.
     pub query: ui.TextField = ui.TextField {},
     pub picked: u64 = 0,
+    /// The arrow keys moved it, so the list has to show it.
+    pub reveal: bool = false,
     /// The text that was copied a moment ago.
     pub copied: str = "",
     pub settings: Settings = Settings {},
@@ -407,12 +409,19 @@ pub fn query_id() -> ui.Id {
     let panel = ui.key("root").child("search").child("at").child("across").child("panel")
     panel.child("query-row").child("query")
 }
+pub fn found_id() -> ui.Id { ui.key("root").child("search").child("at").child("across").child("panel").child("list") }
 pub fn skill_name_id() -> ui.Id {
     let panel = ui.key("root").child("settings").child("at").child("across").child("panel")
     panel.child("split").child("page").child("scroll").child("Skills").child("name")
 }
 
 pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    s.follow_up(move msg, mut cmds)
+    // Whatever opened a question, its box has the keyboard.
+    s.focus_question(mut cmds)
+}
+
+priv fn State.follow_up(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Tick => s.todo.push(.Poll),
         .Minute => {
@@ -594,15 +603,12 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .Review(m) => {
             s.on_review(move m)
-            s.focus_question(mut cmds)
         },
         .Git(m) => {
             s.on_git(move m)
-            s.focus_question(mut cmds)
         },
         .Ask(m) => {
             s.on_ask(move m)
-            s.focus_question(mut cmds)
         },
         .Tool(m) => s.on_tool(move m),
         .Edge(m) => s.on_edge(m),
@@ -611,8 +617,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.on_web(move m)
         },
         .Show(which) => s.showing = which,
-        .Up => if s.picked > 0 { s.picked -= 1 },
-        .Down => if s.picked + 1 < s.found().len() { s.picked += 1 },
+        .Up => if s.picked > 0 { s.picked -= 1; s.reveal = true },
+        .Down => if s.picked + 1 < s.found().len() { s.picked += 1; s.reveal = true },
         .Enter => {
             let all = s.found()
             if s.picked < all.len() { update(mut s, all[s.picked].msg.clone(), mut cmds) }

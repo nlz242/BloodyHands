@@ -240,7 +240,7 @@ priv fn activity_row(s: State, x: Session, k: Look, mut v: ui.View<Msg>) {
         }
         let state = if s.form.count_of(x.id) > 0 { "Waiting for your answer" }
             else if s.working.contains(x.id) { "Working" } else if x.failed { "Failed" } else { "Done" }
-        let place = s.place_of(x)
+        let place = s.said_place(x, k)
         one_line(mut v, "note", "${k.say(state)} · $place · ${k.say(age(s.now, x.changed))}", k.t12_muted)
     }
 }

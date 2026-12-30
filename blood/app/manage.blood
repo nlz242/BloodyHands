@@ -79,6 +79,11 @@ pub fn State.project_name(s: State, path: str) -> str {
 /// Where a conversation is, as the lists say it.
 pub fn State.place_of(s: State, x: Session) -> str { if x.own { "No project" } else { s.project_name(x.folder) } }
 
+/// The same as it is drawn: a project's name stays as it is.
+pub fn State.said_place(s: State, x: Session, k: Look) -> str {
+    if x.own { k.say("No project") } else { s.project_name(x.folder) }
+}
+
 pub fn State.session(s: State, id: str) -> Option<Session> {
     for x in s.sessions { if x.id == id { return .Some(x.clone()) } }
     .None
@@ -113,12 +118,10 @@ pub fn State.on_manage(mut s: State, move m: ManageMsg, mut cmds: ui.Cmds<Msg>) 
             let .Some(x) = s.session(id) else { return }
             s.put(Ask { title: "Rename", text: "A title for this conversation.", hint: "Title", button: "Rename",
                 then: .Title(id.clone()) }, x.title)
-            s.focus_question(mut cmds)
         },
         .RenameProject(path) => {
             s.put(Ask { title: "Rename", text: "A name for this project. Its folder keeps its own.", hint: "Name",
                 button: "Rename", then: .Project(path.clone()) }, s.project_name(path))
-            s.focus_question(mut cmds)
         },
         .RemoveProject(path) => {
             s.over = .None
@@ -269,7 +272,7 @@ pub fn session_menu(s: State, x: Session, header: bool, k: Look, mut v: ui.View<
         }
         choice_row(mut v, 13, "", "Open folder", "", false, k, .OpenFolder(x.folder.clone()))
         choice_row(mut v, 14, "", "Copy folder path", "", false, k, .Copy(x.folder.clone()))
-        if header && x.own { choice_row(mut v, 18, "", "Copy the files to a new project…", "", false, k, .Manage(.Promote)) }
+        if header && x.own { choice_row(mut v, 18, "", "Move to project…", "", false, k, .Manage(.Promote)) }
         choice_row(mut v, 16, "", "Export as Markdown", "", false, k, .Manage(.Export { id: id.clone(), page: false }))
         choice_row(mut v, 15, "", "Export as a web page", "", false, k, .Manage(.Export { id: id.clone(), page: true }))
         return

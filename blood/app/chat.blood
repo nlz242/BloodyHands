@@ -33,7 +33,7 @@ priv fn header(s: State, k: Look, mut v: ui.View<Msg>) {
         if !s.sidebar { icon_button(mut v, "side", "side", 32.0, "Show the sidebar", false, k, .Sidebar) }
         v.col("titles", ui.Box { gap: 4.0 }) { mut v =>
             if s.open() is .Some(x) {
-                let place = s.place_of(x)
+                let place = s.said_place(x, k)
                 one_line(mut v, "crumb", if s.cost.is_empty() { place } else { "$place · ${k.say(s.cost)}" }, k.t12_muted)
             }
             one_line(mut v, "title", k.named(s.title()), k.t14_strong)
@@ -132,6 +132,7 @@ priv fn composer_box(s: State, k: Look, mut v: ui.View<Msg>) {
                 v.on_key(.Enter, ui.Mods { cmd: true }, .SendAfter)
                 if offered && !hinting {
                     v.on_key(.Tab, ui.Mods {}, .Suggested(true))
+                    v.on_key(.Right, ui.Mods {}, .Suggested(true))
                     v.on_key(.Escape, ui.Mods {}, .Suggested(false))
                 }
                 if hinting {

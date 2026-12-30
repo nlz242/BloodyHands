@@ -142,8 +142,6 @@
  "Copy folder path": "Copier le chemin du dossier",
  "Copy last reply": "Copier la dernière réponse",
  "Copy link": "Copier le lien",
- "Copy the files to a new project": "Copier les fichiers vers un nouveau projet",
- "Copy the files to a new project…": "Copier les fichiers vers un nouveau projet…",
  "Copy the path": "Copier le chemin",
  "Counting…": "Calcul…",
  "Covered by your plan $1, at API prices": "Couvert par votre forfait $1, aux tarifs de l’API",
@@ -374,7 +372,6 @@
  "The files go back to how they were before “$1”. Edits that you made since that turn stay. The model is told with your next message.": "Les fichiers reviennent à leur état d’avant « $1 ». Vos modifications faites depuis ce tour restent. Le modèle en est informé avec votre prochain message.",
  "The files go back to what is staged. This cannot be undone.": "Les fichiers reviennent à leur version indexée. Cette action est irréversible.",
  "The files of the conversation show here. Choose a project, or send a first message.": "Les fichiers de la conversation s’affichent ici. Choisissez un projet ou envoyez un premier message.",
- "The files of this conversation's own folder are copied to a new folder, which becomes a project with a conversation of its own. This conversation and its files stay as they are.": "Les fichiers du dossier de cette conversation sont copiés dans un nouveau dossier, qui devient un projet avec sa propre conversation. Cette conversation et ses fichiers restent tels quels.",
  "The installation did not finish in time.": "L’installation ne s’est pas terminée à temps.",
  "The list of models is too long to save.": "La liste des modèles est trop longue pour être enregistrée.",
  "The menu asks the service when it opens.": "Le menu interroge le service à l’ouverture.",
@@ -516,5 +513,11 @@
  "· $1 stopped": "· $1 arrêtés",
  "“$1” has a question for you": "« $1 » a une question pour vous",
  "“$1” moves to the trash, where it can be restored. The files that it changed stay as they are.": "« $1 » va dans la corbeille, d’où elle peut être restaurée. Les fichiers qu’elle a modifiés restent tels quels.",
- "↑↓ to choose · Enter to open · Esc to close": "↑↓ pour choisir · Entrée pour ouvrir · Échap pour fermer"
+ "↑↓ to choose · Enter to open · Esc to close": "↑↓ pour choisir · Entrée pour ouvrir · Échap pour fermer",
+ "No file here has changed since your last message.": "Aucun fichier n’a changé ici depuis votre dernier message.",
+ "Copy or move the files to a new project": "Copier ou déplacer les fichiers vers un nouveau projet",
+ "The files of this conversation's own folder go to a new folder, which becomes a project with a conversation of its own. This conversation stays as it is. Moving leaves its folder empty, and links to its files may no longer work.": "Les fichiers du dossier de cette conversation vont dans un nouveau dossier, qui devient un projet avec sa propre conversation. Cette conversation reste telle quelle. Un déplacement laisse son dossier vide, et les liens vers ses fichiers peuvent ne plus fonctionner.",
+ "Files can be moved once the model is done and this conversation's terminals are closed.": "Les fichiers pourront être déplacés quand le modèle aura terminé et que les terminaux de cette conversation seront fermés.",
+ "The files could not be moved there: $1. Nothing has changed. To another disk, copy them instead.": "Les fichiers n’ont pas pu y être déplacés : $1. Rien n’a changé. Vers un autre disque, copiez-les plutôt.",
+ "This folder is a worktree of another repository. Copy the files instead.": "Ce dossier est un arbre de travail d’un autre dépôt. Copiez plutôt les fichiers."
 }

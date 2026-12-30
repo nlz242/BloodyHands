@@ -79,6 +79,7 @@ priv fn window() -> u8 needs { Files, pty.PtySys, std.os.Libc, std.sys.Net, std.
         if s.over is .Row && s.menu_y.is_none() { place_row_menu(mut r, mut s) }
         if s.finder.reveal > 0 { reveal_hit(mut r, mut s) }
         if s.links.reveal { show_picked(mut r, mut s) }
+        if s.reveal { show_found(mut r, mut s) }
     }
     try { save_drafts(mut s)? } catch {
         std.sys.IoError { path, kind } => std.sys.Stdio.eprintln("${kind.message()}: $path"),
@@ -141,6 +142,29 @@ priv fn show_picked(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) {
         if by != 0.0 {
             let now = slot.session.scene.now_ns
             let _ = slot.session.scene.eph.scroll_by(list_id(), by, range.most, now)
+            slot.session.invalidate()
+            r.wake_now()
+        }
+    }
+    r.restore_slot(ix, move slot)
+}
+
+/// Scrolls the search's list to the row that the arrow keys reached. Rows are not all as high.
+priv fn show_found(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) {
+    s.reveal = false
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return }
+    let .Some(slot) = r.take_slot(ix) else { return }
+    if slot.session.scene.scroll_range_of(found_id()) is .Some(range)
+        && slot.session.scene.rect_of(found_id()) is .Some(list)
+        && slot.session.scene.rect_of(found_id().child("choice").index(s.picked)) is .Some(row) {
+        let under = row.y + row.h - list.y - list.h
+        // The first row brings its heading along.
+        let by: f32 = if s.picked == 0 { 0.0 - slot.session.scene.scroll_of(found_id()) } else if row.y < list.y {
+            row.y - list.y
+        } else if under > 0.0 { under } else { 0.0 }
+        if by != 0.0 {
+            let now = slot.session.scene.now_ns
+            let _ = slot.session.scene.eph.scroll_by(found_id(), by, range.most, now)
             slot.session.invalidate()
             r.wake_now()
         }

@@ -102,6 +102,7 @@ pub fn latest_button(s: State, k: Look, mut v: ui.View<Msg>) {
 /// The branch of the folder in view, beside the hint below the box. It opens the list of branches.
 pub fn branch_chip(s: State, k: Look, mut v: ui.View<Msg>) {
     let .Some(st) = s.git.status else { return }
+    if !st.repo { return }
     if s.git.folder != s.work_folder() || s.git.folder.is_empty() { return }
     let style = v.style(ui.Style { radius: 6.0, hover_bg: .Some(k.p.hover), pad: ui.Insets.xy(6.0, 0.0) })
     v.row("branch", ui.Box { w: .Hug, h: .Fixed(22.0), gap: 5.0, align: .Center, style }) { mut v =>
@@ -118,17 +119,28 @@ pub fn branch_chip(s: State, k: Look, mut v: ui.View<Msg>) {
 
 pub fn State.ask_project(mut s: State) {
     s.put(Ask {
-        title: "Copy the files to a new project",
+        title: "Copy or move the files to a new project",
         text: agent.joined([
-            "The files of this conversation's own folder are copied to a new folder, which becomes a project with a ",
-            "conversation of its own. This conversation and its files stay as they are.",
+            "The files of this conversation's own folder go to a new folder, which becomes a project with a conversation ",
+            "of its own. This conversation stays as it is. Moving leaves its folder empty, and links to its files may ",
+            "no longer work.",
         ]),
-        hint: "Path of the new folder", button: "Copy", then: .Promote(s.work_folder()),
+        hint: "Path of the new folder", button: "Copy", also: "Move files", then: .Promote(s.work_folder()),
     })
 }
 
-/// Copies such a folder. Returns the project's path, or why it was not done.
-pub fn promote(home: str, from: str, typed: str) -> (str, str)
+/// Starts what was agreed to. Files are not moved from under a model or a terminal.
+pub fn State.promote_to(mut s: State, folder: str, path: str, moves: bool) {
+    if moves && (s.is_working() || s.folder_busy() || s.terms.running(s.current) > 0) {
+        s.notice = "Files can be moved once the model is done and this conversation's terminals are closed."
+        return
+    }
+    s.todo.push(.Job(Job { chore: .Promote, folder: folder.clone(), session: s.current.clone(), path: path.clone(),
+        force: moves }))
+}
+
+/// Copies such a folder, or moves it for the conversation `session`. Returns the project's path, or why it was not done.
+pub fn promote(home: str, from: str, typed: str, moves: bool = false, session: str = "") -> (str, str)
     needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     if !is_own(home, from) { return ("", "Only the files of a conversation without a project can be copied here.") }
     let to = whole_path("", typed) catch { NotAdded { why } => return ("", why) }
@@ -139,8 +151,32 @@ pub fn promote(home: str, from: str, typed: str) -> (str, str)
     if gitflow.same_path(real, source) || is_under(source.replace("\\", "/"), real.replace("\\", "/")) {
         return ("", "Choose a place outside of this conversation's folder.")
     }
+    if moves {
+        let why = why_not_moved(home, from, session)?
+        if !why.is_empty() { return ("", why) }
+        // All at once or not at all: a copy that stops halfway would leave the files in two places.
+        std.sys.Fs.rename(from, to) catch { std.sys.IoError { kind, .. } => return ("", agent.joined([
+            "The files could not be moved there: ${kind.message()}. Nothing has changed. To another disk, copy them ",
+            "instead.",
+        ])) }
+        std.sys.Fs.make_dir_all(from)?
+        return (to, "")
+    }
     copy_tree(from, to, [".git"])?
     (to, "")
+}
+
+/// What keeps a workspace from being moved, or "".
+priv fn why_not_moved(home: str, from: str, session: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if busy(session_dir(home, session)) { return "This waits until the model is done." }
+    let why = needs_workspace(home, folder_name(from), from, session)?
+    if !why.is_empty() { return why }
+    // A worktree's own files say where it is, and so does its repository.
+    let git = agent.native("$from/.git")
+    if std.sys.Fs.exists(git)? && !(std.sys.Fs.lstat(git)?.kind is .Dir) {
+        return "This folder is a worktree of another repository. Copy the files instead."
+    }
+    ""
 }
 
 /// Starts a conversation in the project that was made.

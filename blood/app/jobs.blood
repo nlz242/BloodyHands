@@ -168,7 +168,7 @@ pub fn carry_out(home: str, j: Job) -> Answer needs { agent.Machine } {
             .Codex => Answer { problem: providers.install_codex() },
             .Seek => Answer { said: said(home, j.path) },
             .Promote => {
-                let (text, problem) = promote(home, j.folder, j.path)?
+                let (text, problem) = promote(home, j.folder, j.path, j.force, j.session)?
                 Answer { text, problem }
             },
             .Storage => Answer { storage: .Some(measure(home)) },

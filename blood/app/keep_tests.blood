@@ -57,6 +57,84 @@ test "the files of a conversation become a project, and nothing is overwritten" 
     }
 }
 
+test "files are moved only when no other conversation needs them" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("moves")?
+        defer std.test.TempDir.close_quiet(move t)
+        let home = agent.native("${t.path()}/home")
+        let id = "20261230-101010-abcdef"
+        let from = agent.native("$home/workspaces/$id")
+        std.sys.Fs.make_dir_all(agent.native("$from/.git"))?
+        std.sys.write_text(agent.native("$from/a.txt"), "a")?
+        for (part, name) in [("sessions", id.clone()), ("trash", "20261230-111111-abcdef")] {
+            let dir = agent.native("$home/$part/$name")
+            std.sys.Fs.make_dir_all(dir)?
+            let o = std.json.object()
+            o.push("cwd", agent.text(from))
+            std.sys.write_text(agent.native("$dir/session.json"), o.finish().encode())?
+        }
+        let to = agent.native("${t.path()}/project")
+        assert promote(home, from, to, true, id)?.1.contains("uses this workspace")
+        assert std.sys.Fs.exists(agent.native("$from/a.txt"))? && !std.sys.Fs.exists(to)?
+        std.sys.Fs.remove_tree(agent.native("$home/trash"))?
+        assert promote(home, from, to, true, id)? == (to.clone(), "")
+        // The history goes along, and the old folder stays for the conversation, empty.
+        assert std.sys.Fs.exists(agent.native("$to/.git"))? && std.sys.Fs.exists(agent.native("$to/a.txt"))?
+        assert std.sys.Fs.list(from)?.is_empty()
+        std.sys.write_text(agent.native("$from/.git"), "gitdir: elsewhere")?
+        assert promote(home, from, "$to-2", true, id)?.1.contains("worktree")
+    }
+}
+
+test "files wait for the model and the terminals before they move" {
+    let s = sample()
+    s.current = "a"
+    s.working = ["a"]
+    s.promote_to("/one", "/new", true)
+    assert s.todo.is_empty() && !s.notice.is_empty()
+    s.working = []
+    s.promote_to("/one", "/new", true)
+    assert s.todo[0] is .Job(j) && j.force && j.session == "a" && j.path == "/new"
+}
+
+test "the Files page can list only what changed, or the conversation's own data" {
+    let s = sample()
+    s.home = "/home"
+    s.current = "b"
+    s.on_files(.Which(.Changed))
+    assert s.files.root == "/two" && s.todo.any({ t => t is .Job(j) && j.chore is .Changes })
+    s.files.items = [
+        Item { name: "src", path: agent.native("/two/src"), folder: true },
+        Item { name: "srcs", path: agent.native("/two/srcs"), folder: true },
+        Item { name: "a.txt", path: agent.native("/two/a.txt"), folder: false },
+        Item { name: "b.txt", path: agent.native("/two/b.txt"), folder: false },
+    ]
+    assert s.shown_files().is_empty()
+    s.review.now = .Some(gitflow.Diff { commit: "", to: "", files: [
+        gitflow.FileChange { path: "src/x/y.txt", status: "M" }, gitflow.FileChange { path: "a.txt", status: "A" },
+    ] })
+    assert [x.name.clone() for x in s.shown_files()] == ["src", "a.txt"]
+    s.on_files(.Which(.Data))
+    assert s.files.root == session_dir("/home", "b") && s.files.which is .Data
+    s.current = ""
+    s.list_files()
+    assert s.files.root == "/work" && s.files.which is .All
+}
+
+test "Right takes the suggestion, and arrow keys ask to see the row they reach" {
+    let s = sample()
+    s.current = "b"
+    s.suggestion = "Run the tests"
+    let w = scene(s)
+    w.input_with(mut s, .Focus { id: draft_id() }, draw, on)
+    w.input_with(mut s, .Key { key: .Right, mods: ui.Mods {} }, draw, on)
+    assert s.draft.text == "Run the tests"
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Search, mut cmds)
+    update(mut s, .Down, mut cmds)
+    assert s.picked == 1 && s.reveal
+}
+
 test "the way back to the end is there while the person reads further up" {
     let s = sample()
     s.current = "b"
@@ -79,4 +157,17 @@ test "the theme can follow the system" {
     assert s.settings.auto && s.todo.any({ t => t is .SeeTheme }) && s.todo.any({ t => t is .SaveLook })
     update(mut s, .Theme(0), mut cmds)
     assert !s.settings.auto && s.settings.light
+}
+
+test "a question with a box has the keyboard, whatever opened it" {
+    let s = sample()
+    s.current = "a"
+    let w = scene(s)
+    for m in [Msg.Manage(.Promote), Msg.Files(.SaveAs("/one/a.txt"))] {
+        s.over = .Menu
+        w.input_with(mut s, .Focus { id: draft_id() }, draw, on)
+        let cmds = on(mut s, m.clone(), ui.Cmds.new<Msg>())
+        assert s.over is .Ask && !s.ask_opened
+        let _ = cmds
+    }
 }

@@ -75,11 +75,14 @@ priv fn said_row(mut v: ui.View<Msg>, i: u64, f: Found, on: bool, k: Look) {
         v.on_click(f.msg.clone())
         v.row("top", ui.Box { gap: 9.0, align: .Center }) { mut v =>
             one_line(mut v, "title", f.title, k.t13)
-            v.text_box("note", path_end(f.note), .Hug, .Hug, k.t12_muted)
+            v.text_box("note", said_note(f.note, k), .Hug, .Hug, k.t12_muted)
         }
         one_line(mut v, "line", f.line, k.t12_muted)
     }
 }
+
+/// What stands beside a row of the search: words of this program, or a project's name or path, which stay as they are.
+priv fn said_note(note: str, k: Look) -> str { if note.starts_with("No project") { k.say(note) } else { path_end(note) } }
 
 /// How much of a path fits at the end of a row: its end says more than its start.
 priv fn path_end(path: str) -> str {
@@ -104,7 +107,7 @@ priv fn place_menu(s: State, k: Look, mut v: ui.View<Msg>) {
             let sign = if on { "check" } else { "folder" }
             own_row(mut v, i + 1, sign, folder_name(all[i]), path_end(all[i]), on, k, .NewIn(all[i].clone()))
         }
-        if !s.place.is_empty() && s.git.status.is_some() && s.git.folder == s.place {
+        if !s.place.is_empty() && s.git.status is .Some(st) && st.repo && s.git.folder == s.place {
             choice_row(mut v, 7, "branch", "New isolated worktree…", "", false, k,
                 .Git(.Do { action: "worktree-add", name: "" }))
         }
@@ -172,7 +175,7 @@ priv fn search_box(s: State, k: Look, mut v: ui.View<Msg>) {
                 if !all[i].line.is_empty() { said_row(mut v, i, all[i], i == s.picked, k); continue }
                 let ours = all[i].group != "Sessions" && all[i].group != "Projects"
                 let title = if ours { k.say(all[i].title) } else { all[i].title.clone() }
-                own_row(mut v, i, "", title, path_end(all[i].note), i == s.picked, k, all[i].msg.clone())
+                own_row(mut v, i, "", title, said_note(all[i].note, k), i == s.picked, k, all[i].msg.clone())
             }
         }
         line(mut v, "line", k)

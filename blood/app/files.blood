@@ -4,6 +4,11 @@ namespace bloodyhands
 
 pub struct Item { pub name: str, pub path: str, pub folder: bool, pub bytes: u64 = 0, pub modified: i64 = 0 }
 
+/// Everything in the conversation's folder, only what changed since the last message, or the folder in which the app
+/// keeps the conversation itself.
+@derive(Copy, Eq)
+pub enum Which { All, Changed, Data }
+
 @derive(Copy, Eq)
 pub enum Form { Loading, Text, Markdown, Table, Picture, Problem }
 
@@ -34,6 +39,7 @@ pub struct Browser {
     pub filter: ui.TextField = ui.TextField {},
     /// The latest change first, not by name.
     pub recent: bool = false,
+    pub which: Which = .All,
     pub items: Vec<Item> = [],
     pub problem: str = "",
     pub pages: Vec<Page> = [],
@@ -51,6 +57,7 @@ pub enum FileMsg {
     Go(str)
     Filter(ui.FieldChange)
     Recent(bool)
+    Which(Which)
     Look(str)
     Tab(u64)
     Shut(u64)
@@ -75,7 +82,8 @@ pub fn State.work_folder(s: State) -> str { if s.open() is .Some(x) { x.folder.c
 
 /// Reads the folder in view again, or the conversation's own when that is another one now.
 pub fn State.list_files(mut s: State) {
-    let root = s.work_folder()
+    if s.current.is_empty() { s.files.which = .All }
+    let root = if s.files.which is .Data { session_dir(s.home, s.current) } else { s.work_folder() }
     if s.files.root != root { s.forget_files() }
     if root.is_empty() { return }
     s.files.root = root.clone()
@@ -86,7 +94,7 @@ pub fn State.list_files(mut s: State) {
 pub fn State.forget_files(mut s: State) {
     let spent = s.files.spent.clone()
     for p in s.files.pages { if !p.picture.is_none() { spent.push(p.picture) } }
-    s.files = Browser { spent, recent: s.files.recent }
+    s.files = Browser { spent, recent: s.files.recent, which: s.files.which }
 }
 
 pub fn State.on_files(mut s: State, move m: FileMsg) {
@@ -100,6 +108,13 @@ pub fn State.on_files(mut s: State, move m: FileMsg) {
         .Recent(on) => {
             s.files.recent = on
             sort_items(mut s.files.items, on)
+        },
+        .Which(which) => {
+            s.files.which = which
+            s.files.folder = ""
+            s.files.filter.set("")
+            s.list_files()
+            if which is .Changed { s.read_changes() }
         },
         .Look(path) => {
             for i in 0..s.files.pages.len() {
@@ -390,15 +405,23 @@ pub fn files_page(s: State, k: Look, mut v: ui.View<Msg>) {
                 .Files(.Recent(i == 1)) }
             icon_button(mut v, "open", "external", 28.0, "Open this folder", false, k, .OpenFolder(f.folder.clone()))
         }
+        if !s.current.is_empty() {
+            let at: u64 = match f.which { .All => 0, .Changed => 1, .Data => 2 }
+            segments(mut v, "which", ["All files", "Changed files", "Conversation data"], at, true, k) { i =>
+                .Files(.Which(match i { 0 => .All, 1 => .Changed, _ => .Data })) }
+        }
         let st = field_style(mut v, f.filter.value.is_empty(), k)
         let spec = ui.FieldSpec { w: .Fill, h: .Fixed(32.0), style: st }
         v.text_field("filter", k.say("Filter this folder"), f.filter, spec) { move c => .Files(.Filter(move c)) }
         v.on_key(.Escape, ui.Mods {}, .Close)
         if !f.problem.is_empty() { v.text("problem", k.say(f.problem), k.problem) }
-        let shown = f.shown()
+        let shown = s.shown_files()
         v.scroll("tree", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
             if shown.is_empty() && f.problem.is_empty() {
-                let why = if f.filter.value.trim().is_empty() { "This folder is empty." } else { "Nothing here matches." }
+                let why = if !f.filter.value.trim().is_empty() { "Nothing here matches." }
+                    else if !(f.which is .Changed) { "This folder is empty." }
+                    else if !s.review.off.is_empty() { s.review.off }
+                    else { "No file here has changed since your last message." }
                 empty_row(mut v, "none", why, k)
             }
             for i in 0..shown.len() { item_row(s, shown[i], i, k, mut v) }
@@ -411,6 +434,15 @@ pub fn files_page(s: State, k: Look, mut v: ui.View<Msg>) {
 pub fn Browser.shown(f: Browser) -> Vec<Item> {
     let q = std.text.ascii_lower_str(f.filter.value.trim())
     [x.clone() for x in f.items if std.text.ascii_lower_str(x.name).contains(q)]
+}
+
+/// What the page lists: with "Changed files", the changed ones and the folders that hold some.
+pub fn State.shown_files(s: State) -> Vec<Item> {
+    let all = s.files.shown()
+    if !(s.files.which is .Changed) { return all }
+    let .Some(d) = s.review.now else { return [] }
+    let changed = [agent.native("${s.files.root}/${x.path}") for x in d.files]
+    [x.clone() for x in all if changed.any({ p => p == x.path || (x.folder && is_under(x.path, p)) })]
 }
 
 /// The folder as steps from the conversation's own, each a way back up.
