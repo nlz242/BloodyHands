@@ -1,0 +1,274 @@
+/// Calling the model: retries, waiting for a lost network, cost and what a failure means to the person.
+namespace agent
+
+pub bundle agent.Machine = {
+    http.Tls, http.HostLookup, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process,
+    std.sys.Random, std.sys.Stdio
+}
+
+priv const RETRY_DELAY_S: f64 = 0.2
+priv const CONNECTION_RETRY_DELAY_S: f64 = 5.0
+/// Attempts at an address on this machine that refuses, before the turn says so.
+priv const LOCAL_REFUSED_TRIES: u64 = 3
+
+priv fn doubled(x: f64, times: u64) -> f64 {
+    let out = x
+    for _i in 0..times { out *= 2.0 }
+    out
+}
+
+priv fn retry_delay(attempt: u64) -> f64 needs { std.sys.Random } {
+    let raw = std.sys.Random.bytes(2) ?? [128u8, 0u8]
+    let share = (raw[0].to_u64() * 256 + raw[1].to_u64()).to_f64() / 65535.0
+    doubled(RETRY_DELAY_S, std.num.min(attempt, 32)) * (0.9 + 0.2 * share)
+}
+
+priv fn retry_limit(cfg: std.json.Value, key: str) -> u64 {
+    std.num.min(child(cfg, key).as_u64() ?? whole(default_config(), key), 100)
+}
+
+/// Seconds without needless zeros: 0.2, 5, 1.53.
+priv fn short_seconds(x: f64) -> str {
+    let out = ""
+    std.text.push_f64_trimmed(mut out, x, 3)
+    out
+}
+
+/// Waits before a retry. False when the configured budget for waiting is used up.
+pub fn Agent.backoff(mut a: Agent, wait: f64, reason: str, attempt: u64, status: u64) -> bool
+    needs { agent.Machine } fails { std.sys.IoError } {
+    if child(a.cfg, "retry_budget_s").as_f64() is .Some(budget) { if a.retry_waited + wait > budget { return false } }
+    a.log("model call failed ($reason); retrying in ${short_seconds(wait)}s (retry ${attempt + 1})")?
+    std.time.sleep(std.time.nanos((wait * 1000000000.0).to_u64()))
+    a.retry_waited += wait
+    if status == 429 || status >= 500 {
+        add(mut a.meta, "throttle_waits", 1)
+        put(mut a.meta, "throttle_wait_s", number(real(a.meta, "throttle_wait_s") + wait))
+    }
+    true
+}
+
+pub fn Agent.gave_up(a: Agent, move e: ModelError) -> ModelError needs { agent.Machine } fails { std.sys.IoError } {
+    e.retried_s = a.retry_waited
+    let what = if e.status > 0 { "HTTP ${e.status}: " } else { "" }
+    a.log("model call failed after retrying for ${fixed(e.retried_s, 0)}s: $what${head(e.body, 2000)}")?
+    e
+}
+
+pub fn Agent.nothing_listens(a: Agent) -> ModelError {
+    let base = api_base(a.cfg)
+    let parts = base.split("/")
+    let place = if parts.len() > 2 { parts[2].clone() } else { base }
+    ModelError.new(0, joined([
+        "nothing is listening at $place (the connection was refused). That address is on this machine: ",
+        "start the server there (a gateway such as LiteLLM, or Ollama), or point api_base at the right port. ",
+        "Not retried for ",
+        "longer, because waiting does not start a server",
+    ]))
+}
+
+/// A key that HTTP cannot carry is refused here, because an error from the transport could repeat it.
+pub fn Agent.key(a: Agent) -> str needs { std.sys.Env } fails { ModelError } {
+    let mode = field(a.cfg, "auth")
+    if mode != "auto" && mode != "api_key" && !mode.is_empty() { return "" }
+    let name = key_name(a.cfg)
+    if name.is_empty() { return "" }
+    let key = (std.sys.Env.var(name) ?? "").trim()
+    for c in key.chars() {
+        if c < 32 || c > 126 {
+            fail ModelError.new(0, "Invalid API key for $name; check the value for unexpected characters.")
+        }
+    }
+    key
+}
+
+/// The request with its own short retries: a failing service, or no connection before a reply began.
+pub fn Agent.send_request(mut a: Agent, key: str) -> std.json.Value
+    needs { agent.Machine } fails { Attempt, ModelError, std.sys.IoError } {
+    let limit = retry_limit(a.cfg, "request_max_retries")
+    let here = is_this_machine(api_base(a.cfg))
+    loop (attempt: u64 = 0) {
+        let failed = match try a.send(key) { .Ok(resp) => return resp, .Err(e) => e }
+        let wait = 0.0
+        let reason = ""
+        let code: u64 = 0
+        let last = ModelError.new(0, "")
+        match failed {
+            .Status { status, body, retry_after } => {
+                last = ModelError.new(status, body)
+                // Some servers report a full context as HTTP 5xx, and sending it again cannot make it fit.
+                if status < 500 || is_final(last.code) || last.overflows() || attempt >= limit { fail failed }
+                wait = retry_after ?? retry_delay(attempt)
+                reason = "HTTP $status"
+                code = status
+            },
+            .Network { detail, refused, certificate, .. } => {
+                if certificate { fail ModelError.new(0, detail) }
+                if refused && here && attempt + 1 >= LOCAL_REFUSED_TRIES { fail a.gave_up(a.nothing_listens())? }
+                if attempt >= limit { fail failed }
+                last = ModelError.new(0, detail)
+                wait = retry_delay(attempt)
+                reason = detail.clone()
+            },
+            _ => fail failed,
+        }
+        if !a.backoff(wait, reason, attempt, code)? { fail a.gave_up(move last)? }
+        continue(attempt + 1)
+    }
+}
+
+pub struct Reply { pub resp: std.json.Value, pub seconds: f64 }
+
+/// A model call that waits out what can pass: rate limits, a reply cut short, a lost network.
+pub fn Agent.call_model(mut a: Agent) -> Reply needs { agent.Machine } fails { ModelError, std.sys.IoError } {
+    let limit = retry_limit(a.cfg, "stream_max_retries")
+    let unreadable: u64 = 0
+    let retries: u64 = 0
+    let lost_count: u64 = 0
+    a.retry_waited = 0.0
+    let key = a.key()?
+    put(mut a.meta, "auth", text(if key.is_empty() { "none" } else { "api_key" }))
+    loop {
+        let t = std.time.Timer.start()
+        let failed: Attempt = Attempt.Cut { detail: "" }
+        let sent: Option<std.json.Value> = try { .Some(a.send_request(key)?) } catch {
+            ModelError { status, body, code, retried_s } => fail ModelError { status, body, code, retried_s },
+            std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
+            e => { failed = e; .None },
+        }
+        if sent is .Some(resp) { return Reply { resp: resp.clone(), seconds: t.elapsed_ms().to_f64() / 1000.0 } }
+        let last = ModelError.new(0, "")
+        let after: Option<f64> = .None
+        let reason = ""
+        match failed {
+            .Unreadable { detail } => {
+                unreadable += 1
+                last = ModelError.new(200, "the API returned a response that could not be parsed ($detail)")
+                if unreadable > 1 { fail last }
+                reason = "the response could not be read"
+            },
+            .Status { status, body, retry_after } => {
+                last = ModelError.new(status, body)
+                if is_final(last.code) || last.overflows() { fail last }
+                let limited = last.code == "rate_limit_exceeded" || last.code == "rate_limit_error"
+                let passing = status == 408 || status == 409 || (status == 429 && limited)
+                    || ((status == 429 || status >= 500) && retry_after.is_some())
+                if !passing { fail a.gave_up(move last)? }
+                after = retry_after
+                reason = "HTTP $status"
+            },
+            .Stream { code, body, retry_after } => {
+                last = ModelError.new(200, body)
+                if !code.is_empty() { last.code = code.clone() }
+                let busy = code == "server_overloaded" || code == "policy_capacity_unavailable"
+                if is_final(code) || image_error(body) || last.overflows() || (busy && retry_after.is_none())
+                    || (a.edited_pending && last.rejects_edit()) { fail last }
+                after = retry_after
+                reason = "the stream failed ($code)"
+            },
+            .Cut { detail } => {
+                last = ModelError.new(0, "the connection was cut before the reply was finished ($detail)")
+                reason = last.body.clone()
+            },
+            .Network { detail, lost, refused, .. } => {
+                last = ModelError.new(0, detail)
+                reason = detail.clone()
+                if refused && is_this_machine(api_base(a.cfg)) { fail a.gave_up(a.nothing_listens())? }
+                // A lost network can come back without a new message, so that wait has no limit of its own.
+                if lost && (child(a.cfg, "unbounded_connection_retries").as_bool() ?? true) {
+                    let wait = std.num.min(doubled(CONNECTION_RETRY_DELAY_S, std.num.min(lost_count, 4)), 60.0)
+                    if !a.backoff(wait, reason, lost_count, 0)? { fail a.gave_up(move last)? }
+                    lost_count += 1
+                    continue
+                }
+            },
+        }
+        if retries >= limit { fail a.gave_up(move last)? }
+        if !a.backoff(after ?? retry_delay(retries), reason, retries, last.status)? { fail a.gave_up(move last)? }
+        retries += 1
+    }
+}
+
+/// A failed call in words the person can act on: who answered, what it means and what to do.
+pub fn Agent.failure_text(a: Agent, e: ModelError) -> str {
+    let host = host_of(field(a.cfg, "api_base"))
+    if host.is_empty() { host = "the service" }
+    let detail = if e.status > 0 { error_detail(e.body) } else { e.body.clone() }
+    let ended = detail.ends_with(".") || detail.ends_with("!") || detail.ends_with("?")
+    // A full stop after a link would break it when clicked.
+    if !ended && !matches("https?://\\S+$$", detail) { detail.push(".") }
+    let retried = if e.retried_s > 0.0 { ", still after retrying for ${fixed(e.retried_s, 0)}s" } else { "" }
+    let status = e.status
+    let env = key_name(a.cfg)
+    if status == 0 { return "No answer from $host$retried: $detail" }
+    if status == 401 && env.is_empty() {
+        return joined([
+            "$host asked for an API key and none was sent (HTTP 401): $detail Name the variable that holds the key ",
+            "for this address in \"api_key_env\" in config.json.",
+        ])
+    }
+    if status == 401 { return "$host did not accept the API key (HTTP 401): $detail Check the key in $$$env." }
+    if status == 402 || e.code == "insufficient_quota" || e.code == "credit_balance_exhausted" {
+        return "$host says the account has no credit or quota left (HTTP $status): $detail"
+    }
+    if status == 403 { return "$host refused the request (HTTP 403): $detail" }
+    if status == 404 {
+        return joined([
+            "$host does not know the model ${field(a.cfg, "model")} or the address (HTTP 404): $detail Pick another ",
+            "model, or check api_base.",
+        ])
+    }
+    if status == 413 {
+        return joined([
+            "The request is too large for $host (HTTP 413): $detail Earlier images count toward the size limit. Try ",
+            "fewer or smaller attachments, or start a new conversation.",
+        ])
+    }
+    if status == 429 { return "$host is limiting requests from this account (HTTP 429)$retried: $detail" }
+    if status >= 500 { return "$host is failing (HTTP $status)$retried: $detail" }
+    if status == 200 { return "$host sent a reply that could not be read$retried: $detail" }
+    "$host answered HTTP $status: $detail"
+}
+
+/// Counts a reply's tokens and cost.
+pub fn Agent.account(mut a: Agent, r: Reply) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let u = child(r.resp, "usage")
+    let input = whole(u, "input_tokens")
+    let cached = whole(child(u, "input_tokens_details"), "cached_tokens")
+    let written = whole(child(u, "input_tokens_details"), "cache_write_tokens")
+    let output = whole(u, "output_tokens")
+    let reasoning = whole(child(u, "output_tokens_details"), "reasoning_tokens")
+    let rate = rates(a.cfg, input)
+    let known = truthy(rate) || child(u, "cost_usd").is_number()
+    let cost = real(u, "cost_usd")
+    if truthy(rate) {
+        // Input tokens neither read from the cache nor written to it.
+        let plain = if input > cached + written { input - cached - written } else { 0 }
+        let write = if has(rate, "cache_write") { real(rate, "cache_write") } else { real(rate, "input") }
+        cost = plain.to_f64() * real(rate, "input") + cached.to_f64() * real(rate, "cached_input")
+            + written.to_f64() * write + output.to_f64() * real(rate, "output")
+    }
+    if !known { put(mut a.meta, "cost_known", flag(false)) }
+    add(mut a.meta, "input_tokens", input)
+    add(mut a.meta, "cached_tokens", cached)
+    add(mut a.meta, "cache_write_tokens", written)
+    add(mut a.meta, "output_tokens", output)
+    add(mut a.meta, "reasoning_tokens", reasoning)
+    add(mut a.meta, "model_calls", 1)
+    put(mut a.meta, "cost_usd", number(rounded(real(a.meta, "cost_usd") + cost, 6)))
+    put(mut a.meta, "last_context_tokens", count(input))
+    put(mut a.meta, "model_latency_s", number(rounded(real(a.meta, "model_latency_s") + r.seconds, 1)))
+    let o = std.json.object()
+    o.push("model", child(r.resp, "model"))
+    o.push("request_model", child(a.cfg, "model"))
+    o.push("status", child(r.resp, "status"))
+    o.push("input_tokens", count(input))
+    o.push("cached_tokens", count(cached))
+    o.push("cache_write_tokens", count(written))
+    o.push("output_tokens", count(output))
+    o.push("reasoning_tokens", count(reasoning))
+    o.push("cost_usd", if known { number(rounded(cost, 6)) } else { .Null })
+    o.push("latency_s", number(rounded(r.seconds, 1)))
+    o.push("incomplete", child(r.resp, "incomplete_details"))
+    a.journal("model_call", o.finish())?
+}

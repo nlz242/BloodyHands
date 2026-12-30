@@ -1,0 +1,10 @@
+/// The agent: the model loop, its bash tool and the session files. It has no user interface.
+Package {
+    name: "agent"
+    version: "0.0.1"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "regex", source: .Blood, caps: [] }
+    ]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+}

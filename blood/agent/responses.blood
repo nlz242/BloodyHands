@@ -1,0 +1,459 @@
+/// The OpenAI Responses API. The transcript is its `input` list.
+namespace agent
+
+pub const IMAGE_PART: str = "an input_image part"
+priv const IMAGE_REMOVED: str =
+    "[harness] an attached image was removed because the API rejected it as invalid image data]"
+priv const API_BASE: str = "https://api.openai.com/v1"
+
+priv fn message_item(role: str, t: str) -> std.json.Value {
+    let part = std.json.object()
+    part.push("type", text("input_text"))
+    part.push("text", text(t))
+    let o = std.json.object()
+    o.push("type", text("message"))
+    o.push("role", text(role))
+    o.push("content", list([part.finish()]))
+    o.finish()
+}
+
+pub fn user_item(t: str) -> std.json.Value { message_item("user", t) }
+pub fn note_item(t: str) -> std.json.Value { message_item("developer", t) }
+
+pub fn result_item(call_id: str, output: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("type", text("function_call_output"))
+    o.push("call_id", text(call_id))
+    o.push("output", text(output))
+    o.finish()
+}
+
+/// Puts an error result after the run of calls that each unanswered call belongs to. Returns how many were added.
+pub fn pair_calls(mut items: Vec<std.json.Value>, reason: str) -> u64 {
+    let have = [field(it, "call_id") for it in items if field(it, "type") == "function_call_output"]
+    let out: Vec<std.json.Value> = []
+    let waiting: Vec<str> = []
+    let added: u64 = 0
+    for it in items {
+        let kind = field(it, "type")
+        if kind != "function_call" && kind != "function_call_output" {
+            for id in waiting { out.push(result_item(id, reason)) }
+            added += waiting.len()
+            waiting = []
+        }
+        out.push(it.clone())
+        if kind == "function_call" && !have.contains(field(it, "call_id")) { waiting.push(field(it, "call_id")) }
+    }
+    for id in waiting { out.push(result_item(id, reason)) }
+    added += waiting.len()
+    items = out
+    added
+}
+
+/// The calls without a result.
+pub fn open_calls(items: Vec<std.json.Value>) -> Vec<str> {
+    let have = [field(it, "call_id") for it in items if field(it, "type") == "function_call_output"]
+    let made = [field(it, "call_id") for it in items if field(it, "type") == "function_call"]
+    [id.clone() for id in made if !have.contains(id)]
+}
+
+pub fn strip_images(mut items: Vec<std.json.Value>) -> u64 {
+    let removed: u64 = 0
+    let out: Vec<std.json.Value> = []
+    for it in items {
+        let copy = it.clone()
+        if child(it, "content").is_array() {
+            let parts: Vec<std.json.Value> = []
+            for part in elements(child(it, "content")) {
+                if field(part, "type") == "input_image" {
+                    removed += 1
+                    let o = std.json.object()
+                    o.push("type", text("input_text"))
+                    o.push("text", text(IMAGE_REMOVED))
+                    parts.push(o.finish())
+                } else { parts.push(part.clone()) }
+            }
+            put(mut copy, "content", list(parts))
+        }
+        out.push(copy)
+    }
+    items = out
+    removed
+}
+
+pub fn strip_reasoning(mut items: Vec<std.json.Value>) -> u64 {
+    let kept = [it.clone() for it in items if field(it, "type") != "reasoning"]
+    let removed = items.len() - kept.len()
+    items = kept
+    removed
+}
+
+/// Drops the reasoning items that the API says it removed from the request, except those in `keep`.
+pub fn prune_transformations(mut items: Vec<std.json.Value>, entries: std.json.Value, keep: Vec<str>) {
+    let gone = [field(e, "id") for e in elements(entries)
+        if field(e, "type") == "reasoning" && field(e, "action") == "removed" && !keep.contains(field(e, "id"))]
+    items = [it.clone() for it in items
+        if field(it, "type") != "reasoning" || field(it, "id").is_empty() || !gone.contains(field(it, "id"))]
+}
+
+pub struct Digest { pub kept: Vec<std.json.Value>, pub calls: Vec<std.json.Value>, pub reply: str }
+
+/// What of a response goes into the transcript, its tool calls and its text.
+pub fn digest(resp: std.json.Value, keep_reasoning: bool) -> Digest {
+    let d = Digest { kept: [], calls: [], reply: "" }
+    for it in elements(child(resp, "output")) {
+        let kind = field(it, "type")
+        if kind == "reasoning" {
+            if keep_reasoning && truthy(child(it, "encrypted_content")) {
+                d.kept.push(only(it, ["type", "id", "summary", "encrypted_content", "content"]))
+            }
+        } else if kind == "message" && field(it, "role") != "user" {
+            let o = std.json.object()
+            o.push("type", text("message"))
+            o.push("role", if has(it, "role") { child(it, "role") } else { text("assistant") })
+            o.push("id", child(it, "id"))
+            o.push("content", if has(it, "content") { child(it, "content") } else { list([]) })
+            if !field(it, "phase").is_empty() { o.push("phase", child(it, "phase")) }
+            d.kept.push(o.finish())
+            for part in elements(child(it, "content")) {
+                let t = field(part, "type")
+                if t == "output_text" || t == "text" { d.reply.push(field(part, "text")) }
+            }
+        } else if kind == "function_call" {
+            d.kept.push(only(it, ["type", "id", "call_id", "name", "arguments"]))
+            d.calls.push(it.clone())
+        } else { d.kept.push(it.clone()) }
+    }
+    d
+}
+
+priv fn only(v: std.json.Value, keys: [str]) -> std.json.Value {
+    let o = std.json.object()
+    for k in keys { if has(v, k) { o.push(k, child(v, k)) } }
+    o.finish()
+}
+
+/// The name a request carries for a model: `accounts` maps a gateway's prefix to one account behind it.
+priv fn deployment(cfg: std.json.Value) -> str {
+    let name = field(cfg, "model")
+    let accounts = child(cfg, "accounts")
+    for prefix in keys_of(accounts) {
+        let account = field(accounts, prefix)
+        if !prefix.is_empty() && !account.is_empty() && name.starts_with(prefix) && name.len() > prefix.len() {
+            let end = prefix.len()
+            while end > 0 && prefix.byte(end - 1) == '-' { end -= 1 }
+            return "${prefix[0..end]}/${name[prefix.len()..name.len()]}@$account"
+        }
+    }
+    name
+}
+
+/// The one tool, bash. A person reads the `description` argument, so only interactive sessions ask for it.
+pub fn tool_specs(user: str, interactive: bool) -> std.json.Value {
+    let command = std.json.object()
+    command.push("type", text("string"))
+    let timeout = std.json.object()
+    timeout.push("type", text("integer"))
+    timeout.push("description", text("seconds before the command is killed"))
+    let properties = std.json.object()
+    properties.push("command", command.finish())
+    properties.push("timeout_s", timeout.finish())
+    let required: Vec<std.json.Value> = [text("command")]
+    if interactive {
+        let description = std.json.object()
+        description.push("type", text("string"))
+        description.push("description", text(joined([
+            "Required: a clear, concise description of what this command does, in active ",
+            "voice and in the person's language. Never use words like 'complex' or 'risk'; just describe what ",
+            "it does. Use plain ",
+            "words, not internal reasoning. Do not echo the command's text, flags or file paths: the person ",
+            "often reads this ",
+            "description without seeing the command. For simple commands (git, npm, standard CLI tools), keep ",
+            "it brief (about 5–10 ",
+            "English words, or similarly concise in the person's language): ls → 'List files in current ",
+            "directory'; git status → ",
+            "'Show working tree status'; npm install → 'Install package dependencies'. For commands harder to ",
+            "parse at a glance ",
+            "(pipes, obscure flags, etc.), add enough context to clarify what they do: find . -name '*.tmp' ",
+            "-delete → 'Find and ",
+            "delete temporary files recursively'; git reset --hard origin/main → 'Discard all local changes ",
+            "and match remote ",
+            "main'; curl -s url | jq '.data[]' → 'Fetch JSON from URL and extract data array elements'.",
+        ])))
+        properties.push("description", description.finish())
+        required.push(text("description"))
+    }
+    let parameters = std.json.object()
+    parameters.push("type", text("object"))
+    parameters.push("properties", properties.finish())
+    parameters.push("required", list(required))
+    parameters.push("additionalProperties", flag(false))
+    let tool = std.json.object()
+    tool.push("type", text("function"))
+    tool.push("name", text("bash"))
+    tool.push("description", text(joined([
+        "Run a bash command (bash -lc) as $user in the workdir from config.json. Returns ",
+        "combined stdout+stderr and the exit code; the process group is killed after timeout_s seconds (default from ",
+        "config.json). For a job that should keep running, start it detached and log to a file: nohup CMD > ",
+        "LOG 2>&1 &  then ",
+        "read LOG later.",
+    ])))
+    tool.push("parameters", parameters.finish())
+    list([tool.finish()])
+}
+
+pub fn Agent.request_body(a: Agent) -> std.json.Value {
+    let cfg = a.cfg.clone()
+    let input: Vec<std.json.Value> = []
+    for it in a.items {
+        let kind = field(it, "type")
+        // Nothing is stored at the service, so reasoning verifies only by its encrypted content, and an output
+        // item's id refers to nothing: some gateways reject it.
+        if kind == "reasoning" && !truthy(child(it, "encrypted_content")) { continue }
+        let own = kind == "message" || kind == "reasoning" || kind == "function_call"
+        input.push(if own && has(it, "id") { without(it, "id") } else { it.clone() })
+    }
+    let effort = field(cfg, "reasoning_effort")
+    let reasoning = std.json.object()
+    reasoning.push("effort", text(if effort.is_empty() { "medium" } else { effort }))
+    if truthy(child(cfg, "reasoning_summary")) { reasoning.push("summary", child(cfg, "reasoning_summary")) }
+    let model = deployment(cfg)
+    let instructions = a.prompt.clone()
+    // This model reads top-level instructions after the last cacheable message. Keep the prefix cacheable.
+    let direct = !truthy(child(cfg, "gateway")) && api_base(cfg) == API_BASE
+    if model == "gpt-6.3-astra" && direct && !instructions.is_empty() {
+        let all: Vec<std.json.Value> = [note_item(instructions)]
+        for it in input { all.push(it.clone()) }
+        input = all
+        instructions = ""
+    }
+    let o = std.json.object()
+    o.push("model", text(model))
+    o.push("instructions", text(instructions))
+    o.push("input", list(input))
+    o.push("tools", tool_specs(a.user, a.interactive))
+    o.push("parallel_tool_calls", flag(child(cfg, "parallel_tool_calls").as_bool() ?? true))
+    o.push("reasoning", reasoning.finish())
+    o.push("store", flag(false))
+    o.push("include", list([text("reasoning.encrypted_content")]))
+    o.push("stream", flag(child(cfg, "stream").as_bool() ?? true))
+    if !child(cfg, "service_tier").is_null() { o.push("service_tier", child(cfg, "service_tier")) }
+    if child(cfg, "prompt_cache_key").as_bool() ?? true { o.push("prompt_cache_key", child(a.meta, "session_id")) }
+    if whole(cfg, "max_output_tokens") > 0 { o.push("max_output_tokens", child(cfg, "max_output_tokens")) }
+    o.finish()
+}
+
+pub fn api_base(cfg: std.json.Value) -> str {
+    let base = field(cfg, "api_base")
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    base
+}
+
+/// The variable that holds the API key. OPENAI_API_KEY stands in only at OpenAI's own address: another service must
+/// never be sent that key.
+pub fn key_name(cfg: std.json.Value) -> str {
+    let named = field(cfg, "api_key_env")
+    if !named.is_empty() { return named }
+    if api_base(cfg) == API_BASE { "OPENAI_API_KEY" } else { "" }
+}
+
+priv fn dashed(id: str) -> str {
+    if id.len() != 32 { return id.clone() }
+    "${id[0..8]}-${id[8..12]}-${id[12..16]}-${id[16..20]}-${id[20..32]}"
+}
+
+/// Collects a streamed response into the object that a call without streaming returns.
+pub struct Assembly { items: Vec<(u64, bool, std.json.Value)> = [], pub done: Option<std.json.Value> = .None }
+
+pub fn Assembly.take(mut s: Assembly, event: str, data: str) fails { Attempt } {
+    let d = std.json.Value.parse(data) ?? .Null
+    if !d.is_object() { return }
+    let kind = if has(d, "type") { field(d, "type") } else { event.clone() }
+    if kind == "response.output_item.done" && child(d, "item").is_object() {
+        let index = child(d, "output_index").as_u64()
+        let at = index ?? s.items.len()
+        // A repeated event for the same index replaces the item.
+        let same = s.items.find_index { x => index.is_some() && x.1 && x.0 == at }
+        let entry = (at, index.is_some(), child(d, "item"))
+        if same is .Some(i) { s.items[i] = entry } else { s.items.push(entry) }
+    } else if kind == "response.completed" || kind == "response.incomplete" {
+        let out = child(d, "response")
+        if !s.items.is_empty() {
+            s.items.sort_by({ (x: (u64, bool, std.json.Value), y: (u64, bool, std.json.Value)) -> Ordering =>
+                x.0.cmp(y.0)
+            })
+            put(mut out, "output", list([x.2.clone() for x in s.items]))
+        }
+        s.done = .Some(out)
+    } else if kind == "response.failed" {
+        let o = std.json.object()
+        let error = child(child(d, "response"), "error")
+        o.push("error", if error.is_object() { error.clone() } else { std.json.object().finish() })
+        fail .Stream { code: field(error, "code"), body: o.finish().encode(), retry_after: retry_ms(error) }
+    } else if kind == "error" {
+        let error = if child(d, "error").is_object() { child(d, "error") } else { d.clone() }
+        let code = field(d, "code")
+        fail .Stream {
+            code: if code.is_empty() { field(error, "code") } else { code },
+            body: data.clone(),
+            retry_after: retry_ms(error),
+        }
+    }
+}
+
+priv fn retry_ms(error: std.json.Value) -> Option<f64> {
+    match child(error, "retry_after_ms").as_f64() { .Some(ms) => .Some(std.num.max(ms, 0.0) / 1000.0), .None => .None }
+}
+
+/// The seconds in a Retry-After header. Its date form is not read.
+priv fn retry_header(s: http.HttpStream) -> Option<f64> {
+    let .Some(raw) = s.header("Retry-After") else { return .None }
+    let seconds = std.num.parse_f64(raw.trim()) catch { std.Malformed { .. } => return .None }
+    if seconds.is_finite() { .Some(std.num.max(seconds, 0.0)) } else { .None }
+}
+
+/// A failed exchange. After the reply began, it is a cut reply.
+priv fn attempt_of(e: http.ClientError, started: bool) -> Attempt {
+    match e {
+        .Request { kind, .. } => {
+            let detail = std.text.show(kind)
+            if started { return Attempt.Cut { detail } }
+            let refused = kind is .Connect { .. } && matches("refused", detail)
+            let lost = kind is .Connect { .. } | .Dns { .. } | .Transport { .. } | .BodyRead { .. }
+            let certificate = match kind {
+                .Tls { kind: k, .. } => k is .BadCert | .UnknownCa | .HostnameMismatch | .Expired,
+                _ => false,
+            }
+            Attempt.Network { detail, lost, refused, certificate }
+        },
+        .Response { kind, .. } => Attempt.Cut { detail: std.text.show(kind) },
+    }
+}
+
+/// One request to the service, with no retries.
+pub fn Agent.send(a: Agent, key: str) -> std.json.Value
+    needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Attempt } {
+    let body = a.request_body()
+    let base = api_base(a.cfg)
+    let idle = whole(a.cfg, "stream_idle_timeout_ms")
+    if idle == 0 { idle = 300000 }
+    let req = http.ClientRequest.post("$base/responses").with_json_body(body.encode())
+        .with_timeout(http.ClientTimeout { connect_ms: idle, headers_ms: idle, total_ms: 0, idle_ms: idle })
+    let id = field(a.meta, "session_id")
+    let ready = try {
+        let r = (move req).with_header("User-Agent", "bloodyhands/0.0.1")?
+        if !key.is_empty() { r = (move r).with_header("Authorization", "Bearer $key")? }
+        if has(body, "prompt_cache_key") { r = (move r).with_header("session_id", dashed(id))? }
+        r
+    } catch { _ => fail .Status { status: 400, body: "invalid request header", retry_after: .None } }
+    // A model or a gateway on this machine or network is the person's own choice of address.
+    let options = http.StreamConfig { allow_http: true, allow_private_ips: true }
+    let s = http.HttpStream.open(ready, options) catch { e => fail attempt_of(e, false) }
+    defer http.HttpStream.close(move s)
+    if !s.is_ok() {
+        let answer = s.read_all_bytes() catch {
+            // The status says enough when the rest of the answer is lost.
+            http.ClientError.Request { .. } | http.ClientError.Response { .. } => []
+        }
+        let said = if s.is_redirect() {
+            "The API returned a redirect. Configure the final API address instead."
+        } else { answer.into_str_lossy() }
+        fail .Status { status: s.status().to_u64(), body: said, retry_after: retry_header(s) }
+    }
+    let content = s.header("Content-Type") ?? ""
+    let streamed = content.contains("event-stream") || (truthy(child(body, "stream")) && !content.contains("json"))
+    if !streamed {
+        let raw = s.read_all_bytes() catch { e => fail attempt_of(e, true) }
+        return checked_reply(raw.into_str_lossy())?
+    }
+    read_events(mut s, idle)?
+}
+
+/// Splits a server-sent-event stream into events. Blood's own parser refuses lines over 1 MiB, which one event with a
+/// long reply or its encrypted reasoning can exceed.
+pub struct Events { line: std.bytes.Bytes = std.bytes.Bytes.new(), name: str = "", data: Vec<str> = [] }
+
+/// Adds bytes and returns the events they complete, as (name, data).
+pub fn Events.feed(mut e: Events, chunk: [u8]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let from: u64 = 0
+    for i in 0..chunk.len() {
+        if chunk[i] != '\n' { continue }
+        e.line.push_bytes(chunk[from..i])
+        from = i + 1
+        let line = std.text.from_utf8_lossy(e.line.view_of())
+        e.line.clear()
+        while line.ends_with("\r") { line = line[0..line.len() - 1].clone() }
+        if line.is_empty() {
+            if !e.data.is_empty() { out.push((e.name.clone(), std.text.join(e.data, "\n"))) }
+            e.name = ""
+            e.data = []
+            continue
+        }
+        let colon = line.find(":") ?? line.len()
+        let value = if colon < line.len() { line[colon + 1..line.len()].clone() } else { "" }
+        if value.starts_with(" ") { value = value[1..value.len()].clone() }
+        let named = line[0..colon] == "event"
+        if named { e.name = value.clone() }
+        if !named && line[0..colon] == "data" { e.data.push(move value) }
+    }
+    e.line.push_bytes(chunk[from..chunk.len()])
+    out
+}
+
+priv fn read_events(mut s: http.HttpStream, idle_ms: u64) -> std.json.Value
+    needs { http.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Attempt } {
+    let events = Events {}
+    let reply = Assembly {}
+    let quiet = std.time.Timer.start()
+    loop {
+        let next = s.next_chunk() catch { e => fail attempt_of(e, true) }
+        let ended = next.is_none()
+        // The last event may come without the empty line that ends it.
+        let chunk = next ?? std.bytes.of_str("\n\n")
+        for (name, data) in events.feed(chunk.view_of()) {
+            quiet = std.time.Timer.start()
+            if data.trim() == "[DONE]" { fail .Cut { detail: "the stream ended before response.completed" } }
+            reply.take(name, data) catch {
+                Attempt.Stream { code, body, retry_after } => fail Attempt.Stream {
+                    code, body, retry_after: if retry_after.is_some() { retry_after } else { retry_header(s) },
+                },
+                e => fail e,
+            }
+            if reply.done is .Some(done) { return checked(done.clone())? }
+        }
+        if ended { fail .Cut { detail: "the stream ended before response.completed" } }
+        // Keep-alives alone get longer than silence, enough for any reply, but not forever.
+        if quiet.elapsed_ms() > idle_ms * 4 { fail .Cut { detail: "only keep-alives and no reply data" } }
+    }
+}
+
+priv fn checked_reply(raw: str) -> std.json.Value fails { Attempt } {
+    checked(std.json.Value.parse(raw) catch { e => fail Attempt.Unreadable { detail: e.format() } })?
+}
+
+/// Some services report a failure in an HTTP 200 body, or cut a reply short that still parses.
+priv fn checked(data: std.json.Value) -> std.json.Value fails { Attempt } {
+    if !data.is_object() { fail .Cut { detail: "the API did not return a response object" } }
+    if truthy(child(data, "error")) {
+        let error = child(data, "error")
+        if !error.is_object() {
+            let m = std.json.object()
+            m.push("message", text(error.as_str() ?? error.encode()))
+            error = m.finish()
+        }
+        let code = field(error, "code")
+        let o = std.json.object()
+        o.push("error", error.clone())
+        fail .Stream {
+            code: if code.is_empty() { field(error, "type") } else { code },
+            body: o.finish().encode(),
+            retry_after: retry_ms(error),
+        }
+    }
+    let status = field(data, "status")
+    if status != "completed" && status != "incomplete" {
+        fail .Cut { detail: "the API returned an unfinished response: ${head(data.encode(), 500)}" }
+    }
+    data.clone()
+}

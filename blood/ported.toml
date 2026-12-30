@@ -5,3 +5,27 @@
 # upstream = "src/freehand/runtime/agent.py"
 # blood = ["agent/loop.blood"]
 # commit = "<full upstream commit>"
+
+# Not ported yet: images from files, compaction, the trace, Persistent, WebSocket steering, keep-alive refreshes, saved
+# keys and sign-ins, model lists, stopping a turn, and session locks shared with Python on Windows.
+[[port]]
+upstream = "src/freehand/runtime/agent.py"
+blood = ["agent/loop.blood", "agent/model.blood", "agent/session.blood", "agent/errors.blood", "agent/pricing.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# The OpenAI Responses API only.
+[[port]]
+upstream = "src/freehand/runtime/providers.py"
+blood = ["agent/responses.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+[[port]]
+upstream = "src/freehand/runtime/shellenv.py"
+blood = ["agent/shell.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# Finding and starting bash only.
+[[port]]
+upstream = "src/freehand/runtime/osutil.py"
+blood = ["agent/shell.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"

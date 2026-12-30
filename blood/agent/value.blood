@@ -1,0 +1,159 @@
+/// Helpers for JSON values, which hold the transcript, the configuration and the counters.
+namespace agent
+
+pub fn text(s: str) -> std.json.Value { .Str { value: s.clone() } }
+pub fn flag(b: bool) -> std.json.Value { .Bool { value: b } }
+pub fn count(n: u64) -> std.json.Value { std.json.Value.from_u64(n) }
+pub fn number(x: f64) -> std.json.Value { std.json.Value.from_f64(x) }
+pub fn list(move xs: Vec<std.json.Value>) -> std.json.Value { .List { items: move xs.items } }
+
+/// A string field, or "" when it is missing or is something else.
+pub fn field(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" }
+}
+
+/// A field, or null when it is missing.
+pub fn child(v: std.json.Value, key: str) -> std.json.Value {
+    match v.get_view(key) { .Some(x) => x.to_owned(), .None => .Null }
+}
+
+pub fn whole(v: std.json.Value, key: str) -> u64 {
+    match v.get_view(key) { .Some(x) => x.as_u64() ?? 0, .None => 0 }
+}
+
+pub fn real(v: std.json.Value, key: str) -> f64 {
+    match v.get_view(key) { .Some(x) => x.as_f64() ?? 0.0, .None => 0.0 }
+}
+
+pub fn has(v: std.json.Value, key: str) -> bool { v.get_view(key).is_some() }
+
+/// What Python calls true: not null, false, zero or empty.
+pub fn truthy(v: std.json.Value) -> bool {
+    match v {
+        .Null => false,
+        .Bool { value } => value,
+        .Number { .. } => (v.as_f64() ?? 1.0) != 0.0,
+        .Str { .. } | .List { .. } | .Object { .. } => v.len() > 0,
+    }
+}
+
+pub fn elements(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for i in 0..v.len() { if v.at_view(i) is .Some(x) { out.push(x.to_owned()) } }
+    out
+}
+
+pub fn keys_of(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Object { keys, .. } { for i in 0..keys.len() { out.push(keys.get(i).clone()) } }
+    out
+}
+
+/// Sets a field, keeping its place when it exists.
+pub fn put(mut v: std.json.Value, key: str, x: std.json.Value) {
+    let out = std.json.object()
+    for k in keys_of(v) { out.push(k, if k == key { x.clone() } else { child(v, k) }) }
+    if !has(v, key) { out.push(key, x.clone()) }
+    v = out.finish()
+}
+
+pub fn without(v: std.json.Value, key: str) -> std.json.Value {
+    let out = std.json.object()
+    for k in keys_of(v) { if k != key { out.push(k, child(v, k)) } }
+    out.finish()
+}
+
+/// JSON as Python's json.dumps spaces it, for text that the model reads.
+pub fn python_json(v: std.json.Value, ascii: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    push_python_json(mut out, v, ascii)
+    out.into_str_lossy()
+}
+
+priv fn push_python_json(mut out: std.bytes.Bytes, v: std.json.Value, ascii: bool) {
+    match v {
+        .Null | .Bool { .. } | .Number { .. } => out.push_str(v.encode()),
+        .Str { value } => std.json.push_str_with(mut out, value, .{ escape_non_ascii: ascii }),
+        .List { items } => {
+            out.push_str("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push_str(", ") }
+                push_python_json(mut out, items.get(i), ascii)
+            }
+            out.push_str("]")
+        },
+        .Object { keys, values } => {
+            out.push_str("{")
+            for i in 0..keys.len() {
+                if i > 0 { out.push_str(", ") }
+                std.json.push_str_with(mut out, keys.get(i), .{ escape_non_ascii: ascii })
+                out.push_str(": ")
+                push_python_json(mut out, values.get(i), ascii)
+            }
+            out.push_str("}")
+        },
+    }
+}
+
+/// One string written over several lines.
+pub fn joined(parts: [str]) -> str {
+    let out = ""
+    for p in parts { out.push(p) }
+    out
+}
+
+/// The first `n` characters.
+pub fn head(s: str, n: u64) -> str {
+    let i: u64 = 0
+    for b in 0..s.len() {
+        if s.is_char_boundary(b) {
+            if i == n { return s[0..b].clone() }
+            i += 1
+        }
+    }
+    s.clone()
+}
+
+pub fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for _c in s.chars() { n += 1 }
+    n
+}
+
+pub fn strip_newlines(s: str) -> str {
+    let end = s.len()
+    while end > 0 && s.byte(end - 1) == '\n' { end -= 1 }
+    s[0..end].clone()
+}
+
+/// 12345 as 12,345.
+pub fn grouped(n: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+pub fn fixed(x: f64, decimals: u8) -> str {
+    let out = ""
+    std.text.push_f64_ties_even(mut out, x, decimals)
+    out
+}
+
+/// Python's round(x, decimals).
+pub fn rounded(x: f64, decimals: u8) -> f64 { std.num.parse_f64(fixed(x, decimals)) ?? x }
+
+pub fn sha256(data: str) -> str {
+    let digest = std.crypto.sha256(std.bytes.of_str(data))
+    let out = std.bytes.Bytes.new()
+    for i in 0..32 { out.push_hex(digest[i].to_u64(), 2, .Lower) }
+    out.into_str_lossy()
+}
+
+/// Whether a case-insensitive pattern occurs in `s`.
+pub fn matches(pattern: str, s: str) -> bool {
+    try { regex.is_match(regex.Matcher.compile("(?i)$pattern", .{})?, s) } catch { regex.Refused { .. } => false }
+}

@@ -1,0 +1,365 @@
+/// A session folder: its configuration, prompt, transcript, counters and logs, in the same files as FreeHand.
+namespace agent
+
+pub const VERSION: str = "0.2.1"
+pub const NO_RESULT: str = "[harness] this tool call has no result: the agent process stopped before it returned"
+
+pub struct Agent {
+    /// The session's folder.
+    pub home: str,
+    pub cfg: std.json.Value,
+    pub prompt: str = "",
+    pub items: Vec<std.json.Value> = [],
+    /// The counters, saved in .state/meta.json.
+    pub meta: std.json.Value,
+    /// The account that commands run as, named in the tool's description.
+    pub user: str = "",
+    /// Whether a person is talking to the agent, rather than a script running it.
+    pub interactive: bool = false,
+    pub log_to_stderr: bool = false,
+    priv transcript_sha: str = "",
+    /// How many items the transcript file that we last wrote holds, and its size.
+    priv saved_len: u64 = 0,
+    priv saved_bytes: u64 = 0,
+    /// `saved_len` when this model call began: an edit made during the turn keeps the items after it.
+    priv step_len: Option<u64> = .None,
+    /// The API has not accepted an edited transcript yet.
+    priv edited_pending: bool = false,
+    /// This turn's items that a rejected edit must not take away.
+    priv edit_tail: Vec<std.json.Value> = [],
+    /// Notes to the model, delivered with the next message.
+    priv notes: Vec<str> = [],
+    priv retry_waited: f64 = 0.0,
+}
+
+pub struct BadTranscript { pub reason: str }
+pub struct SessionBusy { pub home: str }
+
+pub fn seconds_now() -> f64 needs { std.sys.Clock } { std.time.wall_ns().to_f64() / 1000000000.0 }
+
+pub fn default_config() -> std.json.Value {
+    std.json.Value.parse("""
+    {"model": "gpt-6-astra", "api_base": "https://api.openai.com/v1", "provider": "openai-responses",
+     "api_key_env": "OPENAI_API_KEY", "auth": "auto", "stream": true, "prompt_cache_key": true,
+     "reasoning_effort": "high", "reasoning_summary": null, "service_tier": null, "progress_updates": false,
+     "max_output_tokens": null, "parallel_tool_calls": true, "keep_reasoning_items": true, "workdir": "/app",
+     "bash_timeout_s": 120, "tool_output_max_chars": 40000, "image_max_bytes": 4000000, "status_line": true,
+     "max_turns": 1000, "max_cost_usd": null, "pricing_per_token": null, "context_window": null,
+     "shell_environment_policy": null, "accounts": null, "retry_budget_s": null, "request_max_retries": 4,
+     "stream_max_retries": 5, "unbounded_connection_retries": true, "stream_idle_timeout_ms": 300000}
+    """) ?? .Null
+}
+
+priv fn new_meta(now: f64, id: str) -> std.json.Value {
+    let meta = std.json.Value.parse("""
+    {"turn": 0, "t0": 0, "status": "running", "finish_summary": null, "model_calls": 0, "input_tokens": 0,
+     "cached_tokens": 0, "cache_write_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0, "cost_usd": 0.0,
+     "last_context_tokens": 0, "model_latency_s": 0.0, "throttle_waits": 0, "throttle_wait_s": 0.0, "tool_calls": 0,
+     "bash_calls": 0, "patches": 0, "images": 0, "restarts": 0, "crashes": 0, "transcript_edits": 0,
+     "config_reloads": 0, "prompt_reloads": 0, "src_hash": "", "transcript_sha": "", "version": "",
+     "cost_known": true, "session_id": "", "auth": null}
+    """) ?? .Null
+    put(mut meta, "t0", number(now))
+    put(mut meta, "version", text(VERSION))
+    put(mut meta, "session_id", text(id))
+    meta
+}
+
+/// 32 hexadecimal digits of a random (version 4) UUID.
+priv fn new_id() -> str needs { std.sys.Random } fails { std.sys.IoError } {
+    let raw = std.sys.Random.bytes(16) catch { std.os.Errno { code } => fail std.sys.io_of(code, "random") }
+    raw[6] = (raw[6] & 0x0fu8) | 0x40u8
+    raw[8] = (raw[8] & 0x3fu8) | 0x80u8
+    let out = std.bytes.Bytes.new()
+    for b in raw { out.push_hex(b.to_u64(), 2, .Lower) }
+    out.into_str_lossy()
+}
+
+priv fn user_name() -> str needs { std.sys.Env, std.sys.Process } {
+    for name in ["LOGNAME", "USER", "LNAME", "USERNAME"] {
+        if std.sys.Env.var(name) is .Some(v) { if !v.is_empty() { return v.clone() } }
+    }
+    let c = std.sys.command("id")
+    std.sys.arg(mut c, "-un")
+    let found = try { std.sys.Process.run_status(c)?.stdout.trim() } catch {
+        std.sys.IoError { .. } => "the current user",
+    }
+    if found.is_empty() { "the current user" } else { found }
+}
+
+/// An agent for the session in `home`. Call `start` before anything else.
+pub fn Agent.open(home: str) -> Agent
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$home/log/outputs")?
+    std.sys.Fs.make_dir_all("$home/.state")?
+    Agent { home: home.clone(), cfg: default_config(), meta: new_meta(seconds_now(), new_id()?), user: user_name() }
+}
+
+priv fn append_text(path: str, s: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(s))?
+}
+
+/// A file's text, or None when it is missing.
+priv fn read_optional(path: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { .Some(std.sys.Fs.read(path)?.into_str_lossy()) } catch {
+        std.sys.IoError { path: at, kind } => if kind is .NotFound { .None } else { fail std.sys.io(kind, at) },
+    }
+}
+
+/// Writes JSON the way FreeHand does and returns the text.
+priv fn write_json(path: str, v: std.json.Value) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let encoded = v.encode()
+    let pretty = std.json.format_pretty_with(encoded, .{ indent: 1 }) ?? encoded
+    let raw = "$pretty\n"
+    std.sys.write_text(path, raw)?
+    raw
+}
+
+pub fn Agent.log(a: Agent, message: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let at = std.time.local(std.sys.Clock.wall())?
+    let line = "${std.time.format_civil(at, "%H:%M:%S")} $message"
+    append_text("${a.home}/log/harness.log", "$line\n")?
+    if a.log_to_stderr { std.sys.Stdio.eprintln(line) }
+}
+
+/// Adds a record to the journal: what happened, for the interface and for a restart.
+pub fn Agent.journal(a: Agent, kind: str, fields: std.json.Value)
+    needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let rec = std.json.object()
+    rec.push("ts", number(rounded(seconds_now(), 3)))
+    rec.push("turn", child(a.meta, "turn"))
+    rec.push("kind", text(kind))
+    for k in keys_of(fields) { rec.push(k, child(fields, k)) }
+    append_text("${a.home}/log/journal.jsonl", "${rec.finish().encode()}\n")?
+}
+
+pub fn Agent.journal_text(a: Agent, kind: str, key: str, value: str)
+    needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let o = std.json.object()
+    o.push(key, text(value))
+    a.journal(kind, o.finish())?
+}
+
+priv fn add(mut meta: std.json.Value, key: str, n: u64) { put(mut meta, key, count(whole(meta, key) + n)) }
+
+pub fn Agent.load_config(mut a: Agent) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "${a.home}/config.json"
+    let raw = read_optional(path)? ?? write_json(path, default_config())?
+    let problem = ""
+    let data: std.json.Value = std.json.Value.parse(raw) catch { e => { problem = e.format(); .Null } }
+    if problem.is_empty() && !data.is_object() { problem = "config.json must be a JSON object" }
+    if !problem.is_empty() {
+        a.notes.push("[harness] config.json is not valid JSON ($problem); the previous settings stay in effect.")
+        return
+    }
+    let cfg = default_config()
+    for k in keys_of(data) { put(mut cfg, k, child(data, k)) }
+    // A config that names no key must not get OPENAI_API_KEY for another address: key_name decides by the address.
+    if !truthy(child(data, "api_key_env")) { put(mut cfg, "api_key_env", .Null) }
+    a.cfg = cfg
+}
+
+pub fn Agent.load_prompt(mut a: Agent) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let raw = read_optional("${a.home}/prompt.md")? ?? "You are a coding agent.\n"
+    a.prompt = raw.replace("{transcript_path}", "${a.home}/transcript.json").replace("{image_part}", IMAGE_PART)
+}
+
+pub fn Agent.save_transcript(mut a: Agent, good: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put(mut a.meta, "transcript_edit_pending", flag(a.edited_pending))
+    if a.edited_pending && !a.edit_tail.is_empty() {
+        put(mut a.meta, "transcript_edit_tail", list(a.edit_tail.clone()))
+    } else { a.meta = without(a.meta, "transcript_edit_tail") }
+    let o = std.json.object()
+    o.push("items", list(a.items.clone()))
+    let raw = write_json("${a.home}/transcript.json", o.finish())?
+    a.saved_bytes = raw.len()
+    a.transcript_sha = sha256(raw)
+    a.saved_len = a.items.len()
+    put(mut a.meta, "transcript_sha", text(a.transcript_sha))
+    // An edited transcript becomes the last good one only once the API has accepted it.
+    if good && !a.edited_pending { std.sys.write_text("${a.home}/.state/transcript.last_good.json", raw)? }
+}
+
+pub fn Agent.save_meta(mut a: Agent) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    put(mut a.meta, "elapsed_s", number(rounded(seconds_now() - real(a.meta, "t0"), 1)))
+    let _ = write_json("${a.home}/.state/meta.json", a.meta)?
+}
+
+/// Writes the calls and each result before the next step, so that a process killed in the middle of a turn resumes
+/// knowing which calls ran.
+pub fn Agent.save_mid_turn(mut a: Agent) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    a.load_edited_transcript(true)?
+    a.save_transcript(false)?
+    a.save_meta()?
+}
+
+pub fn transcript_items(raw: str) -> Vec<std.json.Value> fails { BadTranscript } {
+    let data = std.json.Value.parse(raw) catch { e => fail BadTranscript { reason: e.format() } }
+    let found = if data.is_object() { child(data, "items") } else { data }
+    let items = elements(found)
+    if !found.is_array() || items.any({ it => !it.is_object() }) {
+        fail BadTranscript { reason: "expected {\"items\": [ {...}, ... ]}" }
+    }
+    items
+}
+
+/// Takes up an edit of transcript.json, keeping this turn's output that the file did not hold yet.
+pub fn Agent.load_edited_transcript(mut a: Agent, mid_turn: bool)
+    needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(raw) = read_optional("${a.home}/transcript.json")? else { return }
+    let sha = sha256(raw)
+    if sha == a.transcript_sha { return }
+    let start = if mid_turn { a.step_len ?? a.saved_len } else { a.saved_len }
+    let tail: Vec<std.json.Value> = []
+    for i in start..std.num.max(start, a.items.len()) { tail.push(a.items[i].clone()) }
+    let reason = ""
+    let items: Vec<std.json.Value> = transcript_items(raw) catch { BadTranscript { reason: r } => { reason = r; [] } }
+    if !reason.is_empty() {
+        a.notes.push(joined([
+            "[harness] transcript.json was edited but could not be loaded ($reason); the previous ",
+            "transcript is used.",
+        ]))
+        a.transcript_sha = sha
+        return
+    }
+    let before = a.saved_len
+    let old = a.items.slice(0, std.num.min(before, a.items.len()))
+    let extra: Vec<std.json.Value> = []
+    for i in before..std.num.max(before, items.len()) { extra.push(items[i].clone()) }
+    // An image added at the end follows this turn's output, which keeps the reasoning already generated valid.
+    let only_images = !extra.is_empty() && !extra.any { it => !image_message(it) }
+    let append_view = mid_turn && only_images && items.slice(0, before) == old
+    // A rejection discards the whole edit, including the calls it kept, so remember this turn's items before that.
+    if !a.edited_pending { a.edit_tail = tail.clone() }
+    let kept = [it.clone() for it in tail if !items.contains(it)]
+    let loaded = items.len()
+    if append_view {
+        for it in extra { a.items.push(it.clone()) }
+    } else {
+        a.items = items.clone()
+        for it in kept { a.items.push(it.clone()) }
+        // What the file holds now, so that a second edit before the next save takes only the items added after it.
+        a.saved_len = loaded
+    }
+    a.transcript_sha = sha
+    a.edited_pending = true
+    add(mut a.meta, "transcript_edits", 1)
+    let after = if kept.is_empty() || append_view { "" } else {
+        "; the ${kept.len()} items of the current turn were appended after them"
+    }
+    a.notes.push("[harness] loaded your edited transcript.json ($before -> $loaded items$after).")
+    let o = std.json.object()
+    o.push("when", text(if mid_turn { "mid-turn" } else { "before the call" }))
+    o.push("items_before", count(before))
+    o.push("items_after", count(loaded))
+    o.push("tail", count(kept.len()))
+    o.push("bytes_before", count(a.saved_bytes))
+    o.push("bytes_after", count(raw.len()))
+    if !append_view { a.saved_bytes = raw.len() }
+    a.journal("transcript_edit", o.finish())?
+}
+
+/// A user message that holds an image and otherwise only text.
+priv fn image_message(item: std.json.Value) -> bool {
+    if field(item, "role") != "user" || (has(item, "type") && field(item, "type") != "message") { return false }
+    let images: u64 = 0
+    for part in elements(child(item, "content")) {
+        let kind = field(part, "type")
+        if kind == "input_image" { images += 1 } else if kind != "input_text" { return false }
+    }
+    images > 0
+}
+
+/// Reads what an earlier run left. Returns whether there was one.
+pub fn Agent.load_state(mut a: Agent) -> bool needs { std.sys.Fs } fails { std.sys.IoError, BadTranscript } {
+    let meta = std.json.Value.parse(read_optional("${a.home}/.state/meta.json")? ?? "") ?? .Null
+    for k in keys_of(meta) { put(mut a.meta, k, child(meta, k)) }
+    if child(meta, "turn").as_u64().is_none() { put(mut a.meta, "turn", count(a.recover_turn()?)) }
+    a.edited_pending = truthy(child(a.meta, "transcript_edit_pending"))
+    a.edit_tail = if a.edited_pending { elements(child(meta, "transcript_edit_tail")) } else { [] }
+    let .Some(found) = read_optional("${a.home}/transcript.json")? else { return truthy(meta) }
+    let raw = found.clone()
+    let good = read_optional("${a.home}/.state/transcript.last_good.json")?
+    let saved = field(meta, "transcript_sha")
+    // Start from the last accepted transcript when the file was edited in between: the edit is then taken up as any
+    // other one, and can be undone when the API rejects it.
+    if !saved.is_empty() && saved != sha256(raw) { raw = good ?? raw }
+    a.transcript_sha = sha256(raw)
+    a.items = transcript_items(raw) catch {
+        BadTranscript { reason } => {
+            let .Some(last) = good else { fail BadTranscript { reason } }
+            raw = last.clone()
+            a.transcript_sha = ""
+            transcript_items(last)?
+        },
+    }
+    a.saved_bytes = raw.len()
+    a.saved_len = a.items.len()
+    // A crash can leave the conversation without its counters. Missing spending is not zero spending.
+    if !a.items.is_empty() && !has(meta, "cost_usd") { put(mut a.meta, "cost_known", flag(false)) }
+    truthy(meta) || !a.items.is_empty()
+}
+
+/// The last turn that left a trace, when the counters are lost.
+pub fn Agent.recover_turn(a: Agent) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let last: u64 = 0
+    for entry in std.sys.Fs.list("${a.home}/log/outputs")? {
+        if !matches("^t[0-9]+_c[0-9]+\\.txt$$", entry.name) { continue }
+        last = std.num.max(last, std.num.parse_u64(entry.name.split("_")[0].replace("t", "")) ?? 0)
+    }
+    for line in (read_optional("${a.home}/log/journal.jsonl")? ?? "").lines() {
+        last = std.num.max(last, whole(std.json.Value.parse(line) ?? .Null, "turn"))
+    }
+    last
+}
+
+/// Loads the state, configuration and prompt. Returns whether an earlier run of this session was resumed.
+pub fn Agent.start(mut a: Agent) -> bool
+    needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, BadTranscript } {
+    let resumed = a.load_state()?
+    a.load_config()?
+    a.load_prompt()?
+    if resumed { let _ = a.repair_tool_pairs()? }
+    resumed
+}
+
+/// Gives calls left without a result an error result, so that the next request is valid.
+pub fn Agent.repair_tool_pairs(mut a: Agent) -> u64
+    needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let added = pair_calls(mut a.items, NO_RESULT)
+    if added > 0 {
+        a.notes.push(joined([
+            "[harness] $added tool call(s) had no result because the agent process stopped before they ",
+            "returned; each got an error result. Re-run them if still needed.",
+        ]))
+        let o = std.json.object()
+        o.push("added", count(added))
+        a.journal("tool_result_repair", o.finish())?
+        a.save_transcript(true)?
+        a.save_meta()?
+    }
+    added
+}
+
+pub fn Agent.flush_notes(mut a: Agent) {
+    if !a.notes.is_empty() {
+        a.items.push(note_item(std.text.join(a.notes, "\n")))
+        a.notes = []
+    }
+}
+
+pub fn Agent.status_line(a: Agent) -> str needs { std.sys.Clock } {
+    let m = a.meta.clone()
+    let known = child(m, "cost_known").as_bool() ?? true
+    let cost = if known { " | $$${fixed(real(m, "cost_usd"), 2)}" } else { "" }
+    let window = whole(a.cfg, "context_window")
+    let of = if window > 0 { " / ${grouped(window)}" } else { "" }
+    let minutes = fixed((seconds_now() - real(m, "t0")) / 60.0, 1)
+    joined([
+        "[harness] turn ${whole(m, "turn")} | context ${grouped(whole(m, "last_context_tokens"))}$of tokens | ",
+        "total in ${grouped(whole(m, "input_tokens"))} (cached ${grouped(whole(m, "cached_tokens"))}) ",
+        "out ${grouped(whole(m, "output_tokens"))}$cost | $minutes min elapsed",
+    ])
+}

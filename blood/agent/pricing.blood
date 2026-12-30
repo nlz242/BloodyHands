@@ -1,0 +1,116 @@
+/// Prices, from upstream's PRICING table. Unknown models show no cost rather than a wrong one.
+namespace agent
+
+pub const LONG_CONTEXT_ABOVE: u64 = 272000
+
+/// Dollars per million tokens: input, cached input, cache write, output. A second set of
+/// rates applies to a whole request with more input tokens than the last number.
+priv fn price_table() -> str {
+    """
+    gpt-6.2-astra 8 0.4 10 40 16 0.8 20 60 272000
+    gpt-6.2-sol 2 0.1 2.5 10 4 0.2 5 15 272000
+    gpt-6.1-sol 2 0.1 2.5 10 4 0.2 5 15 272000
+    gpt-6.1-terra 1 0.05 1.25 5 2 0.1 2.5 7.5 272000
+    gpt-6-astra 10 1 12.5 50 20 2 25 75 272000
+    gpt-6-sol 2 0.2 2.5 10 4 0.4 5 15 272000
+    gpt-6-luna 0.1 0.01 0.125 0.5 0.2 0.02 0.25 0.75 272000
+    gpt-5.6-sol 4 0.4 5 20 8 0.8 10 30 272000
+    gpt-5.6-terra 2 0.2 2.5 12 4 0.4 5 18 272000
+    gpt-5.6-luna 0.2 0.02 0.25 1.2 0.4 0.04 0.5 1.8 272000
+    claude-fable-5-2 8 0.2 10 40
+    claude-fable-5-1 10 0.25 12.5 50
+    claude-fable-5 10 1 12.5 50
+    claude-opus-5-5 4 0.2 5 20
+    claude-opus-5 5 0.5 6.25 25
+    claude-opus-4-8 5 0.5 6.25 25
+    claude-opus-4-7 5 0.5 6.25 25
+    claude-opus-4-6 5 0.5 6.25 25
+    claude-sonnet-4-6 3 0.3 3.75 15
+    claude-sonnet-5-5 2 0.2 2.5 10
+    claude-sonnet-5 2 0.2 2.5 10
+    claude-haiku-5-5 0.1 0.01 0.125 0.5 0.5 0.05 0.625 2.5 100000
+    claude-haiku-4-5 1 0.1 1.25 5
+    claude-sonnet-4-5 3 0.3 3.75 15
+    claude-opus-4-5 5 0.5 6.25 25
+    gemini-4-neon 3 0.15 3 15
+    gemini-4-hydrogen 1.5 0.075 1.5 7.5
+    gemini-4-carbon 2 0.1 2 10
+    gemini-4-argon 2 0.1 2 10
+    gemini-2.5-pro 1.25 0.125 1.25 10 2.5 0.25 2.5 15 200000
+    gemini-2.5-flash 0.3 0.03 0.3 2.5
+    gemini-2.5-flash-lite 0.1 0.01 0.1 0.4
+    deepseek-v4-pro 0.66 0.022 0.66 1.98
+    deepseek-v4.1-flash 0.15 0.003 0.15 0.6
+    deepseek-v4-flash 0.15 0.003 0.15 0.6
+    deepseek-chat 0.28 0.028 0.28 0.42
+    deepseek-reasoner 0.28 0.028 0.28 0.42
+    kimi-k3.1-pro 2 0.2 2 10
+    kimi-k3 2 0.2 3 10
+    kimi-k2.7-code 0.6 0.1 0.6 3.5
+    kimi-k2.6 0.6 0.1 0.6 3
+    qwen3.8-max 2 0.25 2.5 6
+    qwen3.8-flash 0.15 0.016 0.2 0.47
+    glm-5.3 1.4 0.26 1.4 4.4
+    glm-5 1 0.2 1 3.2
+    glm-4.7 0.6 0.11 0.6 2.2
+    minimax-m3 0.3 0.06 0.3 1.2 0.6 0.12 0.6 2.4 512000
+    minimax-m3.1-flash 0.15 0.015 0.15 0.6
+    mistral-large-4 0.7 0.07 0.7 2.1
+    gpt-oss-120b 0.15 0.075 0.15 0.6
+    grok-4.7 2 0.5 2 6 4 1 4 12 200000
+    grok-4 3 0.75 3 15
+    """
+}
+
+priv fn rate_set(words: Vec<str>, from: u64) -> std.json.ObjectBuilder {
+    let out = std.json.object()
+    let i = from
+    for name in ["input", "cached_input", "cache_write", "output"] {
+        out.push(name, number((std.num.parse_f64(words[i]) ?? 0.0) / 1000000.0))
+        i += 1
+    }
+    out
+}
+
+/// The built-in dollars per token of a model by its own name.
+pub fn builtin_price(model: str) -> Option<std.json.Value> {
+    for line in price_table().lines() {
+        let words = [w.clone() for w in line.trim().split(" ") if !w.is_empty()]
+        if words.len() < 5 || words[0] != model { continue }
+        let out = rate_set(words, 1)
+        if words.len() > 5 {
+            out.push("long", rate_set(words, 5).finish())
+            out.push("long_above", count(std.num.parse_u64(words[9]) ?? LONG_CONTEXT_ABOVE))
+        }
+        return .Some(out.finish())
+    }
+    .None
+}
+
+/// The model's own name without a gateway or provider prefix: gw-gpt-6-astra is gpt-6-astra.
+pub fn base_model(model: str) -> str {
+    let named = model.split("@")[0].clone()
+    let parts = named.split("/")
+    let slug = parts[parts.len() - 1].split(":")[0].clone()
+    let low = std.text.ascii_lower_str(slug)
+    if builtin_price(low).is_some() { return low }
+    for family in ["claude-", "gemini-", "deepseek-", "kimi-", "qwen", "glm-", "minimax-", "grok-"] {
+        let at = low.find(family) catch { NotFound { .. } => continue }
+        return low[at..low.len()].clone()
+    }
+    let best = ""
+    for line in price_table().lines() {
+        let name = line.trim().split(" ")[0].clone()
+        if !name.is_empty() && low.ends_with("-$name") && name.len() > best.len() { best = name }
+    }
+    if best.is_empty() { slug } else { best }
+}
+
+/// Dollars per token for a request with `input` tokens, or null when unknown.
+pub fn rates(cfg: std.json.Value, input: u64) -> std.json.Value {
+    let set = child(cfg, "pricing_per_token")
+    if !truthy(set) { set = builtin_price(base_model(field(cfg, "model"))) ?? .Null }
+    let above = whole(set, "long_above")
+    if above == 0 { above = LONG_CONTEXT_ABOVE }
+    if truthy(child(set, "long")) && input > above { child(set, "long") } else { set }
+}

@@ -1,0 +1,381 @@
+/// The agent's loop: call the model, run its commands, and stop when it replies without one.
+namespace agent
+
+pub struct Outcome { pub status: str, pub summary: str }
+
+priv fn outcome(status: str, summary: str) -> Outcome { Outcome { status: status.clone(), summary: summary.clone() } }
+
+/// Why a call cannot run as given, or "". Streamed arguments can arrive cut short or with the wrong type.
+pub fn invalid_arguments(name: str, args: std.json.Value) -> str {
+    if !args.is_object() { return "$name: arguments must be a JSON object; nothing was run" }
+    if name != "bash" { return "" }
+    if !child(args, "command").is_str() {
+        return joined([
+            "bash: missing or invalid argument(s) command; nothing was run. Received: ",
+            "${head(python_json(args, true), 500)}",
+        ])
+    }
+    let t = child(args, "timeout_s")
+    if t.is_null() || t.is_number() || matches("^\\s*[0-9]+\\s*$$", t.as_str() ?? "") { return "" }
+    "bash: timeout_s must be a number of seconds; nothing was run"
+}
+
+pub fn Agent.output_path(a: Agent, k: u64) -> str {
+    let turn = "${whole(a.meta, "turn")}"
+    while turn.len() < 3 { turn = "0$turn" }
+    "${a.home}/log/outputs/t${turn}_c$k.txt"
+}
+
+pub fn Agent.run_bash(mut a: Agent, args: std.json.Value, k: u64) -> str
+    needs { agent.Machine } fails { std.sys.IoError } {
+    let command = field(args, "command")
+    let raw = child(args, "timeout_s")
+    if raw.is_null() { raw = child(a.cfg, "bash_timeout_s") }
+    if !truthy(raw) && !has(args, "timeout_s") { raw = count(120) }
+    let asked = raw.as_f64() ?? (std.num.parse_f64((raw.as_str() ?? "").trim()) ?? 0.0)
+    if asked < 1.0 || asked >= 86401.0 {
+        return "bash: timeout_s must be between 1 and 86400 seconds, got ${fixed(asked, 0)}; the command was not run"
+    }
+    let timeout = asked.to_u64()
+    let cwd = field(a.cfg, "workdir")
+    if cwd.is_empty() { cwd = "/app" }
+    std.sys.Fs.make_dir_all(cwd)?
+    let inherited: Vec<(str, str)> = []
+    for e in std.sys.Env.vars_bytes() {
+        inherited.push((std.text.from_utf8_lossy(e.key.view_of()), std.text.from_utf8_lossy(e.value.view_of())))
+    }
+    let env = [e.clone() for e in filter_env(inherited, child(a.cfg, "shell_environment_policy"))
+        if e.0 != "FREEHAND_SESSION" && !e.0.starts_with("__FREEHAND_COMMAND")]
+    env.push(("FREEHAND_SESSION", a.home.clone()))
+    let .Some(shell) = find_shell() else {
+        return joined([
+            "bash: no bash found: install Git for Windows, or set FREEHAND_BASH to the bash.exe to use; the command ",
+            "was not run",
+        ])
+    }
+    let out = a.output_path(k)
+    let prefix = "$$ $command\n"
+    std.sys.write_text(out, prefix)?
+    let ran = run_command(shell, command, cwd, move env, timeout, out)?
+    let shown = read_output(out)?
+    if shown.starts_with(prefix) { shown = shown[prefix.len()..shown.len()].clone() }
+    add(mut a.meta, "bash_calls", 1)
+    let code = std.json.Value.from_i64(ran.code)
+    let o = std.json.object()
+    o.push("tool", text("bash"))
+    o.push("exit_code", code)
+    o.push("killed", flag(ran.killed))
+    o.push("duration_s", number(rounded(ran.seconds, 1)))
+    o.push("chars", count(char_count(shown)))
+    o.push("output", text(out))
+    a.journal("tool_result", o.finish())?
+    let limit = whole(a.cfg, "tool_output_max_chars")
+    let cut = truncate_middle(shown, if limit == 0 { 40000 } else { limit }, out)
+    let end = if ran.killed { "[killed after ${timeout}s timeout]" } else {
+        "[exit ${ran.code}, ${fixed(ran.seconds, 1)}s]"
+    }
+    if cut.trim().is_empty() { end } else { "${strip_newlines(cut)}\n$end" }
+}
+
+/// Runs one call and returns what the model is told. A tool's error is the model's to see, not a crash.
+pub fn Agent.run_call(mut a: Agent, call: std.json.Value, k: u64) -> str
+    needs { agent.Machine } fails { std.sys.IoError } {
+    let name = field(call, "name")
+    let raw = field(call, "arguments")
+    let args = std.json.object().finish()
+    let problem = ""
+    try { args = std.json.Value.parse(if raw.is_empty() { "{}" } else { raw })? } catch {
+        e => problem = "$name: arguments are not valid JSON (${e.format()})",
+    }
+    if problem.is_empty() { problem = invalid_arguments(name, args) }
+    add(mut a.meta, "tool_calls", 1)
+    let o = std.json.object()
+    o.push("tool", text(name))
+    o.push("args", text(python_json(args, false)))
+    a.journal("tool_call", o.finish())?
+    if !problem.is_empty() { return problem }
+    if name != "bash" { return "unknown tool $name" }
+    let failed = ""
+    let result = a.run_bash(args, k) catch {
+        std.sys.IoError { path, kind } => { failed = "${kind.message()}: $path"; "" },
+    }
+    if failed.is_empty() { return result }
+    let told = "bash: the tool call failed ($failed)"
+    a.journal_text("tool_error", "error", told)?
+    told
+}
+
+/// What a safety classifier's refusal is reported as, or "" when the response is not one.
+priv fn refusal_of(resp: std.json.Value) -> str {
+    let details = child(resp, "refusal")
+    let refused = !details.is_null()
+    for it in elements(child(resp, "output")) {
+        for part in elements(child(it, "content")) {
+            if field(it, "type") == "message" && field(part, "type") == "refusal" { refused = true }
+        }
+    }
+    if !refused { return "" }
+    let category = field(details, "category")
+    let why = if category.is_empty() { "" } else { " ($category)" }
+    "the model's safety classifier declined this turn$why; nothing from that response was kept or run"
+}
+
+pub fn Agent.budget_stop(a: Agent) -> str {
+    let set = child(a.cfg, "max_cost_usd")
+    let .Some(limit) = set.as_f64() else { return "" }
+    if !(child(a.meta, "cost_known").as_bool() ?? true) {
+        return joined([
+            "Cannot enforce max_cost_usd=${set.encode()}: past spending is unknown. Start a new session with known ",
+            "pricing (pricing_per_token) and a remaining budget. Setting prices now cannot recover past costs.",
+        ])
+    }
+    if real(a.meta, "cost_usd") >= limit { "max_cost_usd=${set.encode()} reached" } else { "" }
+}
+
+pub fn Agent.context_full(a: Agent) -> Outcome {
+    let window = whole(a.cfg, "context_window")
+    let of = if window > 0 { " of ${grouped(window)}" } else { "" }
+    let last = grouped(whole(a.meta, "last_context_tokens"))
+    outcome("context_full", joined([
+        "the context no longer fits the model's window$of tokens (last request: $last tokens ",
+        "before this turn)",
+    ]))
+}
+
+pub fn Agent.save(mut a: Agent) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    a.save_transcript(true)?
+    a.save_meta()?
+}
+
+/// Repairs what the service rejected when it can. None: call again. Otherwise the turn ends.
+pub fn Agent.recover(mut a: Agent, e: ModelError) -> Option<Outcome>
+    needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    if e.status == 400 && matches("\\beffort\\b|\\breasoning_effort\\b", e.body) {
+        return .Some(outcome("error", a.failure_text(e)))
+    }
+    if e.overflows() { return .Some(a.context_full()) }
+    if e.status == 413 { return .Some(outcome("error", a.failure_text(e))) }
+    let good = read_optional("${a.home}/.state/transcript.last_good.json")?
+    if a.edited_pending && e.rejects_edit() && good.is_some() {
+        let items = transcript_items(good ?? "") catch { BadTranscript { .. } => a.items.clone() }
+        for it in a.edit_tail { items.push(it.clone()) }
+        a.items = items
+        a.edit_tail = []
+        let reason = if e.status == 400 || e.status == 422 { "HTTP ${e.status}" } else { "stream validation" }
+        a.items.push(note_item(joined([
+            "[harness] the API rejected your edited transcript ($reason); the last accepted ",
+            "transcript was restored. Error: ${head(e.body, 1500)}",
+        ])))
+        a.journal_text("transcript_revert", "error", head(e.body, 1500))?
+        a.edited_pending = false
+        a.save()?
+        return .None
+    }
+    if e.status == 400 && matches(unpaired(), e.body) { if a.repair_tool_pairs()? > 0 { return .None } }
+    let client = e.status == 400 || e.status == 422
+    let image = (client && (matches("\\b(?:image|vision|multimodal)\\b", e.body) || image_error(e.body)))
+        || (e.status == 200 && image_error(e.body))
+    // A rejected image or reasoning item would make every later request fail too, so it is dropped.
+    if image && strip_images(mut a.items) > 0 {
+        if client {
+            a.items.push(note_item(joined([
+                "[harness] the API rejected an attached image (HTTP ${e.status}), so every image ",
+                "attached so far was removed from your transcript. Inspect such files with bash before viewing ",
+                "them. Error: ",
+                "${head(e.body, 1000)}",
+            ])))
+        }
+        a.journal_text("image_strip", "error", head(e.body, 1000))?
+        a.save()?
+        return .None
+    }
+    let reasoning = e.status == 400 && matches("reasoning|encrypted|thinking|signature|thought", e.body)
+    if reasoning && strip_reasoning(mut a.items) > 0 {
+        a.items.push(note_item(joined([
+            "[harness] the API rejected earlier reasoning items (HTTP 400), so they were removed from ",
+            "your transcript. Error: ${head(e.body, 1000)}",
+        ])))
+        a.journal_text("reasoning_strip", "error", head(e.body, 1000))?
+        a.save()?
+        return .None
+    }
+    if matches("context (length|window)", e.body) { return .Some(a.context_full()) }
+    .Some(outcome("error", a.failure_text(e)))
+}
+
+/// Calls the model and runs its commands until it replies without one, or something stops the turn.
+pub fn Agent.run_turn(mut a: Agent) -> Outcome needs { agent.Machine } fails { std.sys.IoError } {
+    let first = whole(a.meta, "turn")
+    let empty: u64 = 0
+    loop {
+        let most = whole(a.cfg, "max_turns")
+        if most > 0 && whole(a.meta, "turn") - first >= most {
+            return outcome("stopped_max_turns", "max_turns=$most reached")
+        }
+        let stop = a.budget_stop()
+        if !stop.is_empty() { return outcome("stopped_max_cost", stop) }
+        a.load_edited_transcript(false)?
+        a.flush_notes()
+        add(mut a.meta, "turn", 1)
+        a.step_len = .Some(a.saved_len)
+        let rejected: Option<ModelError> = .None
+        let r = a.call_model() catch {
+            ModelError { status, body, code, retried_s } => {
+                rejected = .Some(ModelError { status, body, code, retried_s })
+                Reply { resp: .Null, seconds: 0.0 }
+            },
+            std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
+        }
+        if rejected is .Some(e) {
+            if a.recover(e)? is .Some(end) { return end.clone() }
+            continue
+        }
+        // The API accepted what we sent.
+        a.edited_pending = false
+        a.edit_tail = []
+        a.account(r)?
+        let refused = refusal_of(r.resp)
+        if !refused.is_empty() {
+            let o = std.json.object()
+            o.push("details", child(r.resp, "refusal"))
+            o.push("discarded_blocks", count(child(r.resp, "output").len()))
+            a.journal("refusal", o.finish())?
+            a.save()?
+            return outcome("stopped_refusal", refused)
+        }
+        let d = digest(r.resp, child(a.cfg, "keep_reasoning_items").as_bool() ?? true)
+        let dropped = child(r.resp, "input_transformations")
+        if truthy(dropped) {
+            let o = std.json.object()
+            o.push("entries", child(r.resp, "input_transformations"))
+            a.journal("input_transformations", o.finish())?
+        }
+        let incomplete = field(r.resp, "status") == "incomplete"
+        let details = child(r.resp, "incomplete_details")
+        let reason = field(details, "reason")
+        if incomplete && (reason == "model_context_window_exceeded" || reason == "context_window_exceeded"
+            || reason == "context_length_exceeded") {
+            for it in d.kept { if field(it, "role") == "user" { a.items.push(it.clone()) } }
+            prune_transformations(mut a.items, dropped, [])
+            a.save()?
+            return a.context_full()
+        }
+        if d.calls.is_empty() && d.reply.trim().is_empty() && !incomplete {
+            // A finished request can still hold no answer. Ask again without adding an empty turn.
+            empty += 1
+            for it in d.kept { if field(it, "role") == "user" { a.items.push(it.clone()) } }
+            prune_transformations(mut a.items, dropped, [])
+            a.save()?
+            if empty >= 3 {
+                return outcome("error", joined([
+                    "the model returned no assistant text or tool calls in 3 consecutive responses; ",
+                    "no final answer was received",
+                ]))
+            }
+            a.log("model returned no assistant text or tool calls; retrying in 0.2s ($empty/2)")?
+            std.time.sleep(std.time.millis(200))
+            continue
+        }
+        empty = 0
+        for it in d.kept { a.items.push(it.clone()) }
+        if incomplete { a.notes.push("[harness] the model response was cut off: ${python_json(details, true)}") }
+        if !d.reply.is_empty() { a.journal_text("assistant", "text", d.reply)? }
+        // The calls are on disk before any of them runs, and each result before the next one.
+        if !d.calls.is_empty() { a.save_mid_turn()? }
+        let k: u64 = 0
+        for call in d.calls {
+            k += 1
+            let answer = a.run_call(call, k)?
+            let item = result_item(field(call, "call_id"), answer)
+            // An earlier command of this reply may have edited the transcript.
+            if a.edited_pending { a.edit_tail.push(item.clone()) }
+            a.items.push(item)
+            a.save_mid_turn()?
+        }
+        a.load_edited_transcript(true)?
+        let fresh = [field(it, "id") for it in d.kept if field(it, "type") == "reasoning"]
+        prune_transformations(mut a.items, dropped, fresh)
+        // With the notes and the status line in it, transcript.json is exactly what the next call sends.
+        a.flush_notes()
+        let status = a.status_line()
+        if child(a.cfg, "status_line").as_bool() ?? true { a.items.push(note_item(status)) }
+        a.save()?
+        a.log("${status[10..status.len()]} | $k tool calls | ${a.items.len()} items")?
+        // A reply cut off by the output limit did not decide to stop.
+        if d.calls.is_empty() && !incomplete {
+            return outcome(if a.interactive { "replied" } else { "done" }, d.reply)
+        }
+    }
+}
+
+/// Holds the session, so that two processes cannot run it at once.
+pub fn Agent.hold(a: Agent) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError, SessionBusy } {
+    let fd = std.sys.Fs.open("${a.home}/.state/session.lock", .ReadWriteCreate)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.lock(fd, .ExclusiveNonBlocking) catch {
+        std.sys.IoError { path, kind } => {
+            if kind is .WouldBlock { fail SessionBusy { home: a.home.clone() } }
+            fail std.sys.IoError { path, kind }
+        },
+    }
+    fd
+}
+
+/// Works on task.md until the model is done. Returns the process's exit status.
+pub fn Agent.run(mut a: Agent) -> u8
+    needs { agent.Machine } fails { std.sys.IoError, BadTranscript, SessionBusy } {
+    let held = a.hold()?
+    defer std.sys.Fs.close_quiet(move held)
+    a.interactive = false
+    if a.start()? {
+        a.log("resumed at turn ${whole(a.meta, "turn")} (${a.items.len()} items)")?
+    } else {
+        let task = read_optional("${a.home}/task.md")? ?? "No task given."
+        a.items = [user_item(task)]
+        a.journal_text("user", "text", task)?
+        a.save_transcript(true)?
+        a.log("start: model=${field(a.cfg, "model")} api=${field(a.cfg, "api_base")}")?
+    }
+    let end = a.run_turn()?
+    put(mut a.meta, "status", text(end.status))
+    put(mut a.meta, "finish_summary", text(end.summary))
+    std.sys.write_text("${a.home}/log/result.md", "# ${end.status}\n\n${end.summary}\n")?
+    let o = std.json.object()
+    o.push("status", text(end.status))
+    o.push("summary", text(head(end.summary, 2000)))
+    a.journal("finish", o.finish())?
+    a.save()?
+    a.log("finished: ${end.status} after ${whole(a.meta, "turn")} turns")?
+    if end.status == "error" || end.status == "stopped_usage_limit" { 1 } else { 0 }
+}
+
+/// Answers a message from the person. The session must have been started.
+pub fn Agent.submit(mut a: Agent, message: str) -> Outcome
+    needs { agent.Machine } fails { std.sys.IoError, SessionBusy } {
+    let held = a.hold()?
+    defer std.sys.Fs.close_quiet(move held)
+    a.interactive = true
+    a.load_edited_transcript(false)?
+    a.flush_notes()
+    let item = user_item(message)
+    if a.edited_pending { a.edit_tail.push(item.clone()) }
+    a.items.push(item)
+    a.journal_text("user", "text", message)?
+    put(mut a.meta, "status", text("running"))
+    a.save_transcript(true)?
+    if a.edited_pending { a.save_meta()? }
+    let end = a.run_turn() catch {
+        std.sys.IoError { path, kind } => outcome("error", "The turn failed unexpectedly (${kind.message()}: $path).")
+    }
+    let answered = end.status == "replied"
+    put(mut a.meta, "status", text(if answered { "idle" } else { end.status }))
+    put(mut a.meta, "finish_summary", if answered { .Null } else { text(end.summary) })
+    if end.status == "error" {
+        let o = std.json.object()
+        o.push("status", text(end.status))
+        o.push("summary", text(end.summary))
+        a.journal("turn_end", o.finish())?
+    }
+    a.save_meta()?
+    end
+}

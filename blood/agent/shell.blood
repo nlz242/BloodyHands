@@ -1,0 +1,207 @@
+/// The bash tool.
+namespace agent
+
+pub struct Shell { pub program: str, pub windows: bool }
+
+/// The shell that commands run in. On Windows this is Git Bash, never the WSL launcher that Windows calls bash.exe.
+pub fn find_shell() -> Option<Shell> needs { std.sys.Env, std.sys.Fs } {
+    if !(std.os.target() is .Windows) {
+        let found = std.sys.which("bash", .BinaryOnly) ?? (std.sys.which("sh", .BinaryOnly) ?? "bash")
+        return .Some(Shell { program: found, windows: false })
+    }
+    if std.sys.Env.var("FREEHAND_BASH") is .Some(named) {
+        if !named.is_empty() {
+            let usable = !is_wsl(named) && (std.sys.Fs.exists(named) ?? false)
+            return if usable { .Some(Shell { program: named.clone(), windows: true }) } else { .None }
+        }
+    }
+    let candidates: Vec<str> = []
+    if std.sys.which("git", .BinaryOnly) is .Some(git) {
+        let folder = parent_of(git)
+        candidates.push("${parent_of(folder)}\\bin\\bash.exe")
+        candidates.push("${parent_of(parent_of(folder))}\\bin\\bash.exe")
+    }
+    for name in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
+        if std.sys.Env.var(name) is .Some(root) { candidates.push("$root\\Git\\bin\\bash.exe") }
+    }
+    if std.sys.Env.var("LOCALAPPDATA") is .Some(root) { candidates.push("$root\\Programs\\Git\\bin\\bash.exe") }
+    if std.sys.which("bash", .BinaryOnly) is .Some(bash) { candidates.push(bash.clone()) }
+    for c in candidates {
+        if !is_wsl(c) && (std.sys.Fs.exists(c) ?? false) { return .Some(Shell { program: c.clone(), windows: true }) }
+    }
+    .None
+}
+
+priv fn parent_of(path: str) -> str { std.path.parent(path) ?? "" }
+
+priv fn is_wsl(path: str) -> bool {
+    let low = std.text.ascii_lower_str(path)
+    low.contains("\\system32\\") || low.contains("\\windowsapps\\") || low.contains("\\sysnative\\")
+}
+
+/// Whether `name` fits a shell pattern of `*`, `?` and plain characters.
+pub fn glob(pattern: str, name: str) -> bool {
+    let p: u64 = 0
+    let n: u64 = 0
+    let star: Option<u64> = .None
+    let retry: u64 = 0
+    while n < name.len() {
+        if p < pattern.len() && pattern.byte(p) == '*' {
+            star = .Some(p)
+            retry = n
+            p += 1
+        } else if p < pattern.len() && (pattern.byte(p) == '?' || pattern.byte(p) == name.byte(n)) {
+            p += 1
+            n += 1
+        } else if star is .Some(s) {
+            retry += 1
+            p = s + 1
+            n = retry
+        } else { return false }
+    }
+    while p < pattern.len() && pattern.byte(p) == '*' { p += 1 }
+    p == pattern.len()
+}
+
+priv fn core_names() -> Vec<str> {
+    let names = "HOME LANG LC_ALL LC_CTYPE LOGNAME PATH SHELL TERM TMPDIR USER TZ FREEHAND_HOME FREEHAND_SESSION"
+    let windows = joined([
+        "APPDATA COMSPEC HOMEDRIVE HOMEPATH LOCALAPPDATA PATHEXT PROGRAMDATA PROGRAMFILES PROGRAMFILES(X86) ",
+        "SYSTEMDRIVE SYSTEMROOT TEMP TMP USERNAME USERPROFILE WINDIR",
+    ])
+    if std.os.target() is .Windows { "$names $windows".split(" ") } else { names.split(" ") }
+}
+
+priv fn upper_strings(v: std.json.Value, key: str) -> Vec<str> {
+    [std.text.ascii_upper_str(x.as_str() ?? "") for x in elements(child(v, key)) if x.is_str()]
+}
+
+/// The environment a command gets under `shell_environment_policy`, which keeps keys out of commands when asked to.
+pub fn filter_env(env: Vec<(str, str)>, policy: std.json.Value) -> Vec<(str, str)> {
+    if !policy.is_object() || policy.len() == 0 { return env.clone() }
+    let inherit = std.text.ascii_lower_str(field(policy, "inherit"))
+    let core = core_names()
+    let windows = std.os.target() is .Windows
+    let excludes = upper_strings(policy, "exclude")
+    if child(policy, "ignore_default_excludes").as_bool() is .Some(ignore) {
+        if !ignore { for p in ["*KEY*", "*SECRET*", "*TOKEN*"] { excludes.push(p.clone()) } }
+    }
+    let only = upper_strings(policy, "include_only")
+    let set = child(policy, "set")
+    let out: Vec<(str, str)> = []
+    for (k, v) in env {
+        let up = std.text.ascii_upper_str(k)
+        if inherit == "none" { continue }
+        if inherit == "core" && !core.contains(if windows { up } else { k }) { continue }
+        if excludes.any({ p => glob(p, up) }) { continue }
+        if !only.is_empty() && !only.any({ p => glob(p, up) }) { continue }
+        if has(set, k) && !child(set, k).is_null() { continue }
+        out.push((k.clone(), v.clone()))
+    }
+    for k in keys_of(set) {
+        let v = child(set, k)
+        if !v.is_null() { out.push((k.clone(), v.as_str() ?? v.encode())) }
+    }
+    out
+}
+
+/// Python's `text[:head] + marker + text[-tail:]`, which counts characters rather than bytes.
+pub fn truncate_middle(s: str, limit: u64, full_path: str) -> str {
+    let n = char_count(s)
+    if limit == 0 || n <= limit { return s.clone() }
+    let first = limit / 2
+    let last = limit - first
+    let first_end: u64 = 0
+    let last_start: u64 = 0
+    let i: u64 = 0
+    for b in 0..s.len() {
+        if s.is_char_boundary(b) {
+            if i == first { first_end = b }
+            if i == n - last { last_start = b }
+            i += 1
+        }
+    }
+    let before = s[0..first_end]
+    let after = s[last_start..s.len()]
+    "$before\n…[${n - limit} chars truncated; full output: $full_path]…\n$after"
+}
+
+@derive(Copy)
+pub struct Ran { pub code: i64, pub killed: bool, pub seconds: f64 }
+
+// What Git Bash runs in place of the command itself. It reads its command line by rules of its own, so the command
+// travels in the environment, or in a file when it is too long for that, and leaves it before the command starts.
+priv const EVAL: str = "__fh=$$__FREEHAND_COMMAND; unset __FREEHAND_COMMAND; eval \"$$__fh\""
+priv fn eval_file() -> str {
+    joined([
+        "__fh=$$(<\"$$__FREEHAND_COMMAND_FILE\"); rm -f \"$$__FREEHAND_COMMAND_FILE\"; ",
+        "unset __FREEHAND_COMMAND_FILE; eval \"$$__fh\"",
+    ])
+}
+priv const ENV_VALUE_MAX: u64 = 30000
+
+/// Runs `bash -lc command`, adding its output to the file at `out`. At the time limit everything it started is killed.
+pub fn run_command(shell: Shell, command: str, cwd: str, move env: Vec<(str, str)>, seconds: u64, out: str) -> Ran
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command(shell.program)
+    std.sys.arg(mut c, "-lc")
+    if !shell.windows {
+        std.sys.arg(mut c, command)
+    } else {
+        if !env.any({ e => e.0 == "CHERE_INVOKING" }) { env.push(("CHERE_INVOKING", "1")) }
+        if command.len() <= ENV_VALUE_MAX {
+            env.push(("__FREEHAND_COMMAND", command.clone()))
+            std.sys.arg(mut c, EVAL)
+        } else {
+            let script = "$out.sh"
+            std.sys.write_text(script, command)?
+            env.push(("__FREEHAND_COMMAND_FILE", script.replace("\\", "/")))
+            std.sys.arg(mut c, eval_file())
+        }
+    }
+    std.sys.in_dir(mut c, cwd)
+    c.env = .Some(["${e.0}=${e.1}" for e in env if !e.0.is_empty()])
+    c.stdout = .File { path: out.clone(), append: true }
+    c.stderr = .MergeStdout
+    c.timeout_ns = seconds * 1000000000
+    let t = std.time.Timer.start()
+    let killed = false
+    let code: i64 = try { exit_code(std.sys.Process.run_status(c)?.status) } catch {
+        std.sys.IoError { path, kind } => {
+            if !(kind is .TimedOut) { fail std.sys.IoError { path, kind } }
+            killed = true
+            -9
+        },
+    }
+    Ran { code, killed, seconds: t.elapsed_ms().to_f64() / 1000.0 }
+}
+
+priv fn exit_code(status: std.sys.Exit) -> i64 {
+    match status { .Code { code } => code.to_i64(), .Signal { number } => -number.to_i64(), .Unknown => -1 }
+}
+
+/// A command's output file as text; the middle of a very large one is left out.
+pub fn read_output(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd)?
+    let raw = std.bytes.Bytes.new()
+    if size <= 4000000 {
+        read_range(fd, 0, size, mut raw)?
+    } else {
+        read_range(fd, 0, 2000000, mut raw)?
+        raw.push_str("\n…[${size - 4000000} bytes omitted here; full output: $path]…\n")
+        read_range(fd, size - 2000000, 2000000, mut raw)?
+    }
+    raw.into_str_lossy()
+}
+
+priv fn read_range(fd: std.os.Fd, from: u64, len: u64, mut into: std.bytes.Bytes)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let done: u64 = 0
+    while done < len {
+        let n = std.sys.Fs.read_at(fd, from + done, len - done, mut into)?
+        if n == 0 { break }
+        done += n
+    }
+}

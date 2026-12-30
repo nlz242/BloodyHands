@@ -1,0 +1,164 @@
+/// What went wrong with a model call, and what to say about it.
+namespace agent
+
+/// One failed attempt.
+pub enum Attempt {
+    /// The service answered with an error status.
+    Status { status: u64, body: str, retry_after: Option<f64> },
+    /// The stream reported a failure after HTTP 200.
+    Stream { code: str, body: str, retry_after: Option<f64> },
+    /// The reply stopped before its end.
+    Cut { detail: str },
+    /// No reply. `lost`: the connection itself failed, so the network may come back.
+    Network { detail: str, lost: bool, refused: bool, certificate: bool },
+    /// The reply was not JSON.
+    Unreadable { detail: str },
+}
+
+/// A call that failed for good. Status 0: no answer at all.
+pub struct ModelError { pub status: u64, pub body: str, pub code: str, pub retried_s: f64 }
+
+pub fn ModelError.new(status: u64, body: str) -> ModelError {
+    ModelError { status, body: body.clone(), code: error_code(body), retried_s: 0.0 }
+}
+
+pub fn error_code(body: str) -> str {
+    let data = std.json.Value.parse(body) ?? .Null
+    let error = child(data, "error")
+    if error.is_object() {
+        let code = field(error, "code")
+        return if code.is_empty() { field(error, "type") } else { code }
+    }
+    if error.is_str() { error.as_str() ?? "" } else { field(data, "code") }
+}
+
+/// Errors that trying again cannot fix.
+pub fn is_final(code: str) -> bool {
+    let codes = joined([
+        "subscription_sharing_usage_limit_exceeded subscription_sharing_user_not_eligible ",
+        "subscription_sharing_unsupported_capability subscription_sharing_route_not_supported ",
+        "subscription_sharing_invalid_user chatpass_v2_scope_not_authorized chatpass_v2_invalid_authorization_context ",
+        "insufficient_quota credit_balance_exhausted quota_exceeded usage_limit_reached billing_hard_limit_reached ",
+        "invalid_api_key authentication_error permission_error invalid_request_error context_length_exceeded ",
+        "model_not_found content_policy_violation invalid_prompt reasoning_deadline_exceeded",
+    ])
+    !code.is_empty() && codes.split(" ").contains(code)
+}
+
+pub fn overflow() -> str {
+    joined([
+        "context[_ ](?:length|window).*(?:exceed|limit)|exceeds.*context (?:window|length)|",
+        "maximum context|prompt (?:is )?too long|input token count.*exceeds|maximum prompt length|",
+        "prompt token limit exceeded|exceeded model token limit|context window exceeds|reduce the length of ",
+        "the messages|",
+        "exceeds the available context size|exceeded the model's context size",
+    ])
+}
+pub fn unpaired() -> str {
+    joined([
+        "`tool_use` ids were found without `tool_result` blocks|",
+        "No tool output found for function call|must be followed by tool messages responding to each|",
+        "number of function response parts|not the same number of function calls and responses",
+    ])
+}
+pub fn bad_image() -> str {
+    joined([
+        "input_image image_url normalization error|\\binvalid_image(?:_[a-z]+)?\\b|",
+        "\\binvalid image\\b|\\bimage data\\b.*\\b(?:invalid|valid image|decode)\\b",
+    ])
+}
+
+pub fn ModelError.overflows(e: ModelError) -> bool {
+    if matches("rate limit|too many requests|throttl", e.body) { return false }
+    e.code == "context_length_exceeded" || matches(overflow(), e.body)
+}
+
+pub fn image_error(body: str) -> bool {
+    let explicit = error_code(body) == "invalid_request_error"
+        && matches("^could not process (?:the )?image[.!]?$$", error_detail(body))
+    explicit || matches(bad_image(), body)
+}
+
+/// Whether the service refused the transcript itself, rather than the settings or the tools.
+pub fn ModelError.rejects_edit(e: ModelError) -> bool {
+    if e.status == 400 { return true }
+    let message = error_detail(e.body)
+    if e.status == 422 {
+        return matches("\\b(?:messages|input)(?:\\[\\d+\\]|\\.\\d+)(?:\\.content)?(?:\\s|:|$$)", message)
+            && matches("\\b(?:missing field|invalid type|unknown variant|unknown field)\\b", message)
+    }
+    if e.status != 200 || (e.code != "validation_error" && e.code != "invalid_request_error") { return false }
+    matches("no tool call found for function call output", message) || matches(unpaired(), message)
+}
+
+/// The message inside a service's error body: JSON in one of the usual shapes, an HTML page's title, or plain text.
+pub fn error_detail(body: str) -> str {
+    let raw = body.trim()
+    let data = std.json.Value.parse(raw) ?? .Null
+    if data.is_array() && data.len() > 0 { data = elements(data)[0].clone() }
+    if data.is_object() {
+        let inner = if has(data, "error") { child(data, "error") } else { data.clone() }
+        if inner.as_str() is .Some(s) { return innermost(s) }
+        for key in ["message", "detail", "error_description"] {
+            let s = field(inner, key)
+            if !s.trim().is_empty() { return innermost(s) }
+        }
+        if child(data, "detail").as_str() is .Some(s) { return innermost(s) }
+    }
+    let low = std.text.ascii_lower_str(raw)
+    let title = try { low.find("<title>")? + 7 } catch { NotFound { .. } => 0 }
+    if title > 0 {
+        let end = low.find_from("</title>", title) ?? 0
+        if end >= title && end > 0 { return head(raw[title..end].trim(), 200) }
+    }
+    let plain = head(one_line(without_tags(raw)), 400)
+    if plain.is_empty() { "no details" } else { plain }
+}
+
+priv fn without_tags(s: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < s.len() {
+        let open = s.find_from("<", at) ?? s.len()
+        out.push(s[at..open])
+        if open == s.len() { break }
+        let close = s.find_from(">", open) ?? 0
+        if close <= open + 1 { out.push("<"); at = open + 1 } else { out.push(" "); at = close + 1 }
+    }
+    out
+}
+
+pub fn one_line(s: str) -> str {
+    let words: Vec<str> = []
+    for line in s.lines() {
+        for w in line.replace("\t", " ").replace("\r", " ").split(" ") { if !w.is_empty() { words.push(w.clone()) } }
+    }
+    std.text.join(words, " ")
+}
+
+/// A gateway puts the service's whole error body inside its own message. The service's message says what is wrong.
+priv fn innermost(message: str) -> str {
+    let start = message.find("{") ?? message.len()
+    if start < message.len() {
+        let c = std.json.Cursor.new(std.bytes.of_str(message[start..message.len()]))
+        let inner = try { std.text.from_utf8_lossy(c.raw()?) } catch { std.json.Bad { .. } => message.clone() }
+        if inner != message {
+            let deeper = error_detail(inner)
+            if deeper != "no details" && !deeper.starts_with("{") { return deeper }
+        }
+    }
+    head(one_line(message), 400)
+}
+
+pub fn host_of(url: str) -> str {
+    let after = url.find("://") ?? url.len()
+    let rest = if after < url.len() { url[after + 3..url.len()].clone() } else { url.clone() }
+    let authority = rest.split("/")[0].clone()
+    if authority.starts_with("[") { return authority.split("]")[0].replace("[", "") }
+    std.text.ascii_lower_str(authority.split(":")[0])
+}
+
+pub fn is_this_machine(url: str) -> bool {
+    let host = host_of(url)
+    host == "localhost" || host == "::1" || host == "0.0.0.0" || host.starts_with("127.")
+}

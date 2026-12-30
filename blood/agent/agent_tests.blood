@@ -1,0 +1,101 @@
+namespace agent
+
+priv fn parse(raw: str) -> std.json.Value { std.json.Value.parse(raw) ?? .Null }
+
+test "a long result keeps its beginning and end, counted in characters" {
+    assert truncate_middle("héllo", 5, "f") == "héllo"
+    assert truncate_middle("ééééézzzzz", 4, "f") == "éé\n…[6 chars truncated; full output: f]…\nzz"
+}
+
+test "numbers read as Python writes them" {
+    assert grouped(999) == "999"
+    assert grouped(1234567) == "1,234,567"
+    assert fixed(0.125, 2) == "0.12"
+    assert rounded(2.0000005, 6) == 2.000001 && rounded(0.0000025, 6) == 0.000003
+}
+
+test "JSON for the model is spaced as Python spaces it" {
+    let v = parse("{\"a\":[1,2.50,\"é\\n\"],\"b\":{},\"c\":null}")
+    assert python_json(v, true) == "{\"a\": [1, 2.50, \"\\u00e9\\n\"], \"b\": {}, \"c\": null}"
+    assert python_json(v, false).contains("é")
+}
+
+test "events survive any split of the stream" {
+    let raw = std.bytes.of_str("event: a\r\ndata: {\"x\":1}\r\n\r\n: ping\n\ndata: é1\ndata: 2\n\n")
+    for cut in 0..raw.len() {
+        let e = Events {}
+        let got = e.feed(raw.view_of()[0..cut])
+        for x in e.feed(raw.view_of()[cut..raw.len()]) { got.push((x.0.clone(), x.1.clone())) }
+        assert got.len() == 2
+        assert got[0].0 == "a" && got[0].1 == "{\"x\":1}"
+        assert got[1].0 == "" && got[1].1 == "é1\n2"
+    }
+}
+
+test "a repeated item replaces the first and items keep their order" {
+    let s = Assembly {}
+    s.take("", "{\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"id\":\"b\"}}")?
+    s.take("", "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"old\"}}")?
+    s.take("", "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"a\"}}")?
+    s.take("", "not json")?
+    s.take("response.completed", "{\"response\":{\"status\":\"completed\",\"output\":[]}}")?
+    let done = s.done ?? .Null
+    assert child(done, "output").encode() == "[{\"id\":\"a\"},{\"id\":\"b\"}]"
+}
+
+test "every unanswered call gets a result after the calls it was made with" {
+    let items = elements(parse("""
+        [{"type": "function_call", "call_id": "1"}, {"type": "function_call", "call_id": "2"},
+         {"type": "function_call_output", "call_id": "2"}, {"role": "user"}]
+    """))
+    assert open_calls(items).len() == 1
+    assert pair_calls(mut items, "none") == 1
+    assert field(items[3], "call_id") == "1" && field(items[3], "output") == "none"
+    assert open_calls(items).is_empty()
+}
+
+// matches() treats a pattern that does not compile as no match, so each pattern needs an example that fits.
+test "service errors are recognized" {
+    let e = ModelError.new(400, "{\"error\":{\"code\":\"x\",\"message\":\"Prompt is too long\"}}")
+    assert e.overflows() && e.code == "x"
+    assert !ModelError.new(429, "Rate limit: maximum context tokens per minute").overflows()
+    assert matches(unpaired(), "400: No tool output found for function call call_1.")
+    assert matches(unpaired(), "`tool_use` ids were found without `tool_result` blocks")
+    assert image_error("{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Could not process image\"}}")
+    assert image_error("code invalid_image_format") && image_error("The image data you sent is not a valid image")
+    assert !image_error("could not process the request")
+    assert ModelError.new(422, "{\"message\":\"messages[3].content: missing field `text`\"}").rejects_edit()
+    assert !ModelError.new(422, "{\"message\":\"tools[0]: missing field `name`\"}").rejects_edit()
+}
+
+test "the service's own words are found in an error body" {
+    assert error_detail("") == "no details"
+    assert error_detail("[{\"error\":{\"message\":\"Bad   key\"}}]") == "Bad key"
+    assert error_detail("{\"detail\":\"gone\"}") == "gone"
+    assert error_detail("<html><TITLE> 502 Bad Gateway </TITLE><p>x</p></html>") == "502 Bad Gateway"
+    assert error_detail("<p>plain</p> text") == "plain text"
+    assert error_detail("{\"message\":\"APIError: {\\\"error\\\":{\\\"message\\\":\\\"quota\\\"}} failed\"}") == "quota"
+}
+
+test "OPENAI_API_KEY goes to OpenAI only" {
+    assert key_name(parse("{\"api_base\":\"https://api.openai.com/v1/\"}")) == "OPENAI_API_KEY"
+    assert key_name(parse("{\"api_base\":\"https://gateway.example/v1\"}")) == ""
+    assert key_name(parse("{\"api_base\":\"https://gateway.example/v1\",\"api_key_env\":\"MINE\"}")) == "MINE"
+    assert is_this_machine("http://[::1]:80/v1") && is_this_machine("http://localhost:4000")
+    assert !is_this_machine("https://localhost.example/v1")
+}
+
+test "secrets can be kept out of commands" {
+    assert glob("*KEY*", "OPENAI_API_KEY") && glob("A?C", "ABC") && glob("*", "") && !glob("A*D", "ABC")
+    let env: Vec<(str, str)> = [("MY_TOKEN", "s"), ("PATH", "/bin"), ("LANG", "C")]
+    assert filter_env(env, .Null).len() == 3
+    let kept = filter_env(env, parse("{\"ignore_default_excludes\":false,\"set\":{\"LANG\":\"C.UTF-8\"}}"))
+    assert kept.len() == 2 && kept[1].1 == "C.UTF-8"
+    assert filter_env(env, parse("{\"inherit\":\"none\"}")).is_empty()
+}
+
+test "an edit that is not a transcript is refused" {
+    assert transcript_items("[{\"a\":1}]")?.len() == 1
+    let refused = try { transcript_items("{\"items\":[1]}")?; false } catch { BadTranscript { .. } => true }
+    assert refused
+}

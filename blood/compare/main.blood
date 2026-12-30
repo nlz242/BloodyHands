@@ -1,0 +1,39 @@
+/// `compare.main run SESSION` works on the session's task.md. `compare.main submit SESSION MESSAGE...` sends messages.
+/// `compare.main prices MODEL...` prints the rates of each model.
+namespace compare
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("usage: run SESSION | submit SESSION MESSAGE... | prices MODEL...")
+        return 2
+    }
+    provide { std.sys.Host, http.tls.Live, http.DnsLookup } {
+        try { command(args)? } catch {
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("${kind.message()}: $path"); 1 },
+            agent.BadTranscript { reason } => { std.sys.Stdio.eprintln("transcript.json: $reason"); 1 },
+            agent.SessionBusy { home } => { std.sys.Stdio.eprintln("$home is already running"); 1 },
+        }
+    }
+}
+
+priv fn command(args: Vec<str>) -> u8
+    needs { agent.Machine } fails { std.sys.IoError, agent.BadTranscript, agent.SessionBusy } {
+    if args[0] == "prices" {
+        for i in 1..args.len() {
+            let cfg = std.json.object()
+            cfg.push("model", agent.text(args[i]))
+            std.sys.Stdio.write_out("${agent.rates(cfg.finish(), 0).encode()}\n")?
+        }
+        return 0
+    }
+    let a = agent.Agent.open(args[1])?
+    a.log_to_stderr = true
+    if args[0] == "run" { return a.run()? }
+    let _ = a.start()?
+    for i in 2..args.len() {
+        let end = a.submit(args[i])?
+        std.sys.Stdio.write_out("${end.status}: ${end.summary}\n")?
+    }
+    0
+}

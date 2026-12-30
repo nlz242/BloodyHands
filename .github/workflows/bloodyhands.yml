@@ -54,6 +54,11 @@ jobs:
           blood check
           blood lint
           blood test
+      - name: Compare the agent with the Python version
+        working-directory: blood
+        run: |
+          blood build compare.main -o /tmp/compare
+          python3 compare/compare.py /tmp/compare
       - name: Build and draw the window
         working-directory: blood
         run: |
@@ -104,6 +109,15 @@ jobs:
           blood check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           blood test
+          exit $LASTEXITCODE
+      - name: Compare the agent with the Python version
+        working-directory: blood
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          blood build compare.main -o compare.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python compare/compare.py compare.exe
           exit $LASTEXITCODE
       - name: Build and draw the window
         working-directory: blood
