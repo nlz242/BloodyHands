@@ -234,8 +234,78 @@ def the_models_of_a_service(tmp: Path):
     assert "Nothing answers" in ask(base)["problem"], ask(base)
 
 
-for test in (the_models_of_a_service, a_turn_and_the_next, what_a_folder_adds, messages_while_it_works,
-             messages_after_a_stop, stop_during_a_command, stop_during_a_reply):
+def job(home: Path, **question) -> dict:
+    """What the window's Git and Changes pages ask for, each in a process of its own."""
+    (home / "jobs").mkdir(exist_ok=True)
+    (home / "jobs/ab12.ask").write_text(json.dumps(question), encoding="utf-8")
+    env = os.environ | {"BLOODYHANDS_HOME": str(home)}
+    assert subprocess.run([EXE, "--job", "ab12"], env=env, timeout=60).returncode == 0
+    answer = json.loads((home / "jobs/ab12.answer").read_text(encoding="utf-8"))
+    (home / "jobs/ab12.answer").unlink()
+    return answer
+
+
+def undo_and_going_back(tmp: Path):
+    api = FakeResponses([[call("bash", 1, command="echo one > a.txt")], [say("Made it.")],
+                         [say("Nothing to do.")],
+                         [call("bash", 1, command="echo two > a.txt; echo b > b.txt")], [say("Changed it.")],
+                         [say("Noted.")]])
+    home, project = tmp / "home", tmp / "project"
+    session = home / "sessions/s1"
+    project.mkdir()
+    (tmp / "made").mkdir()
+    made = make_session(tmp / "made", api.url, workdir=str(project))
+    session.parent.mkdir(parents=True)
+    made.rename(session)
+    (session / "log").mkdir(exist_ok=True)
+
+    def ask(message):
+        assert start(session, home, message).wait(60) == 0
+        assert done(session)["status"] == "replied", done(session)
+
+    def journal(kind):
+        return [r for r in map(json.loads, read(session / "log/journal.jsonl").splitlines()) if r["kind"] == kind]
+
+    def checkpoints():
+        return json.loads(read(session / "snapshots.json") or "[]")
+
+    ask("Make a file")
+    first = journal("changes")[0]
+    assert [(f["path"], f["status"]) for f in first["files"]] == [("a.txt", "A")], first
+    ask("Is there more?")
+    # A turn without commands does not wait for its checkpoint, which is closed as soon as it is there.
+    wait_for("end of the second checkpoint", lambda: len(checkpoints()) == 2 and checkpoints()[1]["end"])
+    (project / "mine.txt").write_text("my own")
+    ask("Change it")
+    assert (project / "a.txt").read_text() == "two\n"
+    asked = json.loads(read(session / "messages.json"))
+    assert [a["text"] for a in asked] == ["Make a file", "Is there more?", "Change it"]
+    assert [a["commit"] for a in asked] == [c["commit"] for c in checkpoints()]
+
+    here = {"folder": str(project), "session": "s1"}
+    now = job(home, chore="Changes", **here)
+    assert now["label"] == "Change it" and "+two" in now["diff"]["patch"], now
+    assert [f["path"] for f in now["diff"]["files"]] == ["a.txt", "b.txt"]
+    done_ = job(home, chore="Undo", **here)
+    assert not done_["problem"] and sorted(c["path"] for c in done_["undone"]["changes"]) == ["a.txt", "b.txt"]
+    assert (project / "a.txt").read_text() == "one\n" and not (project / "b.txt").exists()
+    ask("Thanks")
+    assert "the user undid the file changes" in json.dumps(api.requests[-1])
+
+    seen = job(home, chore="Preview", n=0, **here)
+    assert [(f["path"], f["status"]) for f in seen["preview"]] == [("a.txt", "A")], seen
+    back = job(home, chore="Rewind", n=0, files=True, **here)
+    assert back["text"] == "Make a file" and not back["problem"], back
+    # The files that the person made are not the agent's to remove.
+    assert [p.name for p in project.iterdir()] == ["mine.txt"]
+    assert json.loads(read(session / "transcript.json"))["items"] == []
+    assert json.loads(read(session / "messages.json")) == [] and checkpoints() == []
+    assert journal("rewind")[0]["users"] == 0
+    api.close()
+
+
+for test in (the_models_of_a_service, a_turn_and_the_next, undo_and_going_back, what_a_folder_adds,
+             messages_while_it_works, messages_after_a_stop, stop_during_a_command, stop_during_a_reply):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         test(Path(folder))
     print("ok", test.__name__)

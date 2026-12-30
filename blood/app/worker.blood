@@ -15,7 +15,11 @@ pub struct Worker {
     clock: std.time.Timer,
     /// When to stop waiting for the clipboard, or 0 for a dialog, which can take as long as the person likes.
     fetch_ms: u64 = 0,
+    jobs: Vec<Waiting> = [],
 }
+
+/// A job whose answer has not come yet.
+struct Waiting { name: str, job: Job, since_ms: u64 }
 
 /// Reads settings and conversations, and finds the turns that an earlier window left working.
 pub fn Worker.open(mut w: Worker, mut s: State, home: str) needs { Files } {
@@ -25,6 +29,8 @@ pub fn Worker.open(mut w: Worker, mut s: State, home: str) needs { Files } {
     s.now = std.time.wall_ns() / 1000000000
     s.sessions = sessions(home)
     sweep_attached(home, s.now)
+    // Old checkpoints. Without this, only disk space is lost.
+    let _ = try start_self(["--sweep"])
     do_links(mut s, .Read, 0)
     s.links.adding = ""
     // Another model may have been loaded in the person's own server since the last time.
@@ -149,6 +155,8 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
         },
         // The clipboard belongs to the window, so main handles it.
         .Paste | .Copy(_) => (),
+        .Job(j) => w.begin(mut s, j)?,
+        .OpenSite(url) => open_site(url)?,
     }
 }
 
@@ -255,6 +263,7 @@ priv fn Worker.poll(mut w: Worker, mut s: State) needs { Files } fails { std.sys
     if s.fetching { w.fetched(mut s)? }
     if !s.servers.asking.is_empty() { hear_servers(mut s, w.clock.elapsed_ms()) }
     if s.links.is_busy() { hear_links(mut s, w.clock.elapsed_ms()) }
+    if !w.jobs.is_empty() { w.collect(mut s)? }
     let now = w.clock.elapsed_ms()
     let left: Vec<Running> = []
     for r in w.running {
@@ -278,6 +287,13 @@ priv fn Worker.poll(mut w: Worker, mut s: State) needs { Files } fails { std.sys
         }
         s.working = [x.clone() for x in s.working if x != r.id]
         s.stopping = [x.clone() for x in s.stopping if x != r.id]
+        // Its process did not live to record how it left the files.
+        if lost || r.stop_ms > 0 {
+            for x in s.sessions {
+                if x.id != r.id { continue }
+                s.todo.push(.Job(Job { chore: .Close, folder: x.folder.clone(), session: x.id.clone() }))
+            }
+        }
         if r.id != s.current { continue }
         load(mut s)
         let why = if done { ended(dir) } else { "The agent stopped unexpectedly. Send a message to continue." }
@@ -287,6 +303,8 @@ priv fn Worker.poll(mut w: Worker, mut s: State) needs { Files } fails { std.sys
         refresh(mut s)
         // The turn may have changed the files in view.
         if s.panel is .Files { s.list_files() }
+        if s.panel is .Git { s.read_git() }
+        s.read_changes()
     }
     w.running = left
     if s.is_working() { load(mut s) }
@@ -302,12 +320,78 @@ priv fn Worker.fetched(mut w: Worker, mut s: State) needs { Files } fails { std.
     } else if w.fetch_ms > 0 && w.clock.elapsed_ms() > w.fetch_ms { s.fetching = false }
 }
 
+/// Starts a job, in the place of one that asks the same.
+priv fn Worker.begin(mut w: Worker, mut s: State, j: Job) needs { Files } fails { std.sys.IoError } {
+    let asks = !(j.chore is .Act | .Undo | .Revert | .PutBack | .Rewind | .Close)
+    if asks {
+        // Only its answer is no longer waited for: it ends by itself.
+        w.jobs = [Waiting { name: x.name.clone(), job: x.job.clone(), since_ms: x.since_ms } for x in w.jobs
+            if std.json.encode(x.job) != std.json.encode(j)]
+    }
+    let name = start_job(s.home, j)?
+    w.jobs.push(Waiting { name, job: j.clone(), since_ms: w.clock.elapsed_ms() })
+    s.jobs = w.jobs.len()
+}
+
+/// Takes the answers that have come.
+priv fn Worker.collect(mut w: Worker, mut s: State) needs { Files } fails { std.sys.IoError } {
+    let left: Vec<Waiting> = []
+    for x in w.jobs {
+        if job_answer(s.home, x.name)? is .Some(a) { s.take_answer(x.job, a.clone()); continue }
+        if w.clock.elapsed_ms() > x.since_ms + START_MS && !job_runs(s.home, x.name) {
+            clear_job(s.home, x.name)?
+            s.take_answer(x.job, Answer { problem: "This stopped unexpectedly. Try again." })
+            continue
+        }
+        left.push(Waiting { name: x.name.clone(), job: x.job.clone(), since_ms: x.since_ms })
+    }
+    w.jobs = left
+    s.jobs = w.jobs.len()
+}
+
 /// What the person should know about how a turn ended, beyond what the conversation shows.
 priv fn ended(dir: str) -> str needs { std.sys.Fs } {
     let raw = agent.read_optional("$dir/.state/done.json") catch { std.sys.IoError { .. } => .None }
     let v = std.json.Value.parse(raw ?? "") ?? .Null
     let status = agent.field(v, "status")
-    if status == "replied" || status == "interrupted" { "" } else { agent.field(v, "summary") }
+    let undo = agent.read_optional("$dir/.state/undo.txt") catch { std.sys.IoError { .. } => .None }
+    if status == "replied" || status == "interrupted" { undo ?? "" } else { agent.field(v, "summary") }
+}
+
+/// Gives an answer to the part of the window that asked.
+pub fn State.take_answer(mut s: State, j: Job, move a: Answer) {
+    match j.chore {
+        .Status | .Summary | .FilePatch | .CommitPatch | .Act => s.take_git(j, move a),
+        .Close => if j.session == s.current { s.read_changes(); s.todo.push(.Load) },
+        _ => {
+            if j.session != s.current { return }
+            match j.chore {
+                .Changes => s.take_changes(j, move a),
+                .Preview => if s.back is .Some(b) && b.n == j.n {
+                    s.back = .Some(Back { known: true, files: a.preview.clone(),
+                        off: if a.problem.is_empty() { a.off.clone() } else { a.problem.clone() }, ..b.clone() })
+                },
+                _ => {
+                    if j.chore is .Rewind {
+                        if !a.problem.is_empty() { s.notice = a.problem.clone(); return }
+                        let pictures: Vec<str> = []
+                        for e in s.entries {
+                            if e is .User { pictures: p, n, .. } && n == .Some(j.n) { pictures = p.clone() }
+                        }
+                        s.draft.set("")
+                        s.give_back(a.text, pictures)
+                        s.entries = []
+                        s.review = Review {}
+                        s.todo.push(.Load)
+                    }
+                    s.took_back(j, move a)
+                    if s.review.recovery.is_some() { s.show_panel(.Changes) } else { s.read_changes() }
+                    if s.panel is .Files { s.list_files() }
+                    if s.panel is .Git { s.read_git() }
+                },
+            }
+        },
+    }
 }
 
 /// Reads the open conversation.

@@ -26,6 +26,20 @@ pub fn Agent.output_path(a: Agent, k: u64) -> str {
     native("${a.home}/log/outputs/t${turn}_c$k.txt")
 }
 
+/// Lets the files be saved for undo before the turn's first command can change them, up to a limit.
+priv fn Agent.wait_at_gate(mut a: Agent) needs { std.sys.Clock, std.sys.Fs } {
+    if a.gate.is_empty() { return }
+    let since = std.time.Timer.start()
+    while !a.stopping() {
+        match gitflow.look_at_gate(a.gate, since.elapsed_ms()) {
+            .Some(.Ready) => break,
+            .Some(.TooLate) => { a.gate_passed = gitflow.TOO_LATE; break },
+            .None => std.time.sleep(std.time.millis(20)),
+        }
+    }
+    a.gate = ""
+}
+
 pub fn Agent.run_bash(mut a: Agent, args: std.json.Value, k: u64) -> str
     needs { agent.Machine } fails { std.sys.IoError } {
     let command = field(args, "command")
@@ -53,6 +67,7 @@ pub fn Agent.run_bash(mut a: Agent, args: std.json.Value, k: u64) -> str
             "was not run",
         ])
     }
+    a.wait_at_gate()
     let out = a.output_path(k)
     let prefix = "$$ $command\n"
     std.sys.write_text(out, prefix)?

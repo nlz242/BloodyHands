@@ -23,6 +23,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             .Menu => chat_menu(s, k, mut v),
             .Settings => settings_dialog(s, k, mut v),
             .Trust => trust_dialog(s, k, mut v),
+            .Ask => ask_dialog(s, k, mut v),
+            .Back => back_dialog(s, k, mut v),
+            .GitMenu => git_menu(s, k, mut v),
         }
     }
 }
@@ -37,6 +40,7 @@ pub fn shortcuts(mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'b' }, ui.Mods { cmd: true, opt: true }, .TogglePanel)
     v.key(.Char { ch: 'j' }, ctrl, .Terminal(.Toggle))
     v.key(.Char { ch: '1' }, ui.Mods { opt: true }, .Panel(.Files))
+    v.key(.Char { ch: '2' }, ui.Mods { opt: true }, .Panel(.Git))
     v.key(.Char { ch: '4' }, ui.Mods { opt: true }, .Activity)
 }
 

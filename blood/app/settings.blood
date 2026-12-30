@@ -185,7 +185,7 @@ priv fn appearance(s: State, k: Look, mut v: ui.View<Msg>) {
 priv fn shortcut_list(k: Look, mut v: ui.View<Msg>) {
     let all: Vec<(str, str)> = [("New conversation", "Ctrl+N"), ("Go anywhere", "Ctrl+K"), ("Settings", "Ctrl+,"),
         ("Show or hide the sidebar", "Ctrl+B"), ("Side panel", "Ctrl+Alt+B"), ("Files", "Alt+1"),
-        ("Terminal", "Ctrl+J"), ("Activity", "Alt+4"),
+        ("Git", "Alt+2"), ("Terminal", "Ctrl+J"), ("Activity", "Alt+4"),
         ("New line in a message", "Shift+Enter"),
         ("Send when the model is done", "Ctrl+Enter"), ("Commands and skills", "/"), ("A file of the project", "@"),
         ("Close what is open", "Esc")]

@@ -317,6 +317,12 @@ pub fn launch(path: str) needs { std.sys.Process } fails { std.sys.IoError } {
     away(if std.os.target() is .Windows { "explorer.exe" } else { "xdg-open" }, [agent.native(path)])?
 }
 
+/// Opens a web page in the browser. Anything else that a remote's address or a tool's output names is left alone.
+pub fn open_site(url: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    if !url.starts_with("https://") || url.contains("\"") || url.contains(" ") { return }
+    away(if std.os.target() is .Windows { "explorer.exe" } else { "xdg-open" }, [url.clone()])?
+}
+
 /// Shows a file in its folder.
 priv fn reveal(path: str) needs { std.sys.Process } fails { std.sys.IoError } {
     if std.os.target() is .Windows { away("explorer.exe", ["/select,", agent.native(path)])?; return }

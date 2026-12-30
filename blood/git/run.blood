@@ -144,7 +144,33 @@ priv fn look(root: str, args: Vec<str>) -> str needs { std.sys.Env, std.sys.Proc
 /// A path with its links followed, written as the system does.
 pub fn real(path: str) -> str needs { std.sys.Fs } {
     let found = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => path.clone() }
-    if std.os.target() is .Windows { found.replace("/", "\\") } else { found }
+    if std.os.target() is .Windows { long_names(found.replace("/", "\\")) } else { found }
+}
+
+/// Windows can also name a folder by a short name such as `RUNNER~1`, which Git writes in full. The full name is the
+/// one in the folder's listing that is the same file.
+priv fn long_names(path: str) -> str needs { std.sys.Fs } {
+    let up = parent(path)
+    if !path.contains("~") || up.is_empty() || up == path { return path.clone() }
+    let folder = long_names(up)
+    let name = name_of(path)
+    if name.contains("~") { join(folder, listed_name(folder, name)) } else { join(folder, name) }
+}
+
+priv fn listed_name(folder: str, name: str) -> str needs { std.sys.Fs } {
+    try {
+        let entries = std.sys.Fs.list(folder)?
+        for e in entries { if e.name == name { return name.clone() } }
+        let wanted = std.sys.Fs.stat(join(folder, name))?.file_id()
+        if wanted is .None { return name.clone() }
+        for e in entries {
+            let one = try std.sys.Fs.stat(join(folder, e.name))
+            if one is .Ok(s) && s.file_id() == wanted { return e.name.clone() }
+        }
+        name.clone()
+    } catch {
+        std.sys.IoError { .. } => name.clone()
+    }
 }
 
 pub fn same_path(a: str, b: str) -> bool {

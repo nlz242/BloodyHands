@@ -62,8 +62,8 @@ upstream = "src/freehand/usercommands.py"
 blood = ["app/commands.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
-# The window's look: colours, sizes, icons, layout and the names of its pages. The side panel has Files and
-# Activity only, and Context says that it is not here yet.
+# The window's look: colours, sizes, icons, layout and the names of its pages. The side panel has no web preview
+# yet, and diffs are not shown side by side. Context says that it is not here yet.
 [[port]]
 upstream = "src/freehand/web/app.css"
 blood = ["app/theme.blood", "app/view.blood", "app/chat.blood", "app/menus.blood", "app/settings.blood"]
@@ -71,8 +71,10 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 [[port]]
 upstream = "src/freehand/web/app.js"
-blood = ["app/icons.blood", "app/view.blood", "app/chat.blood", "app/conversation.blood",
-    "app/connections.blood"]
+blood = [
+    "app/icons.blood", "app/view.blood", "app/chat.blood", "app/conversation.blood", "app/review.blood",
+    "app/ask.blood", "app/diff.blood", "app/connections.blood",
+]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 # The Models page only. Icons of services and models, the list of models to offer and the advanced settings are not
@@ -156,10 +158,10 @@ upstream = "src/freehand/web/terminal.js"
 blood = ["terminal/keys.blood", "terminal/terminals.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
-# The terminal drawer only. The side panel, Git and project scripts are not in it.
+# The terminal drawer, the Git action and its menu. Project scripts are not in it.
 [[port]]
 upstream = "src/freehand/web/panels.js"
-blood = ["terminal/drawer.blood", "terminal/terminals.blood"]
+blood = ["terminal/drawer.blood", "terminal/terminals.blood", "app/git_page.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 [[port]]
@@ -181,4 +183,16 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 [[port]]
 upstream = "src/freehand/control.py"
 blood = ["agent/inbox.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# Undo, going back to a message and the record of what a turn changed. Branching a conversation is not ported.
+[[port]]
+upstream = "src/freehand/control.py"
+blood = ["app/jobs.blood", "app/turns.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# Its Git page only. Feedback on a file and opening one in an editor are not ported.
+[[port]]
+upstream = "src/freehand/web/workbench.js"
+blood = ["app/git_page.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"

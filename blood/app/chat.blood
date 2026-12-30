@@ -37,6 +37,7 @@ priv fn header(s: State, k: Look, mut v: ui.View<Msg>) {
             }
             one_line(mut v, "title", s.title(), k.t14_strong)
         }
+        change_chip(s, k, mut v)
         if !s.current.is_empty() {
             icon_button(mut v, "more", "more", 32.0, "More", s.over is .Menu, k, .Menu)
         }
@@ -177,7 +178,13 @@ priv fn round_button(name: str, label: str, size: f32, ready: bool, k: Look, mut
 
 priv fn entry(s: State, e: Entry, i: u64, k: Look, mut v: ui.View<Msg>) {
     match e {
-        .User { text, pictures } => sent(s, text, pictures, i, k, mut v),
+        .User { text, pictures, n } => v.row("user", ui.Box { justify: .End, align: .Center, gap: 6.0 }) { mut v =>
+            if n is .Some(at) && !s.is_working() {
+                let label = "Go back to before this message"
+                icon_button(mut v, "rewind", "rewind", 26.0, label, false, k, .Ask(.Back(at)))
+            }
+            sent(s, text, pictures, i, k, mut v)
+        },
         .Reply { text, at } => v.col("reply", ui.Box { gap: 10.0 }) { mut v =>
             markdown(text, k, mut v)
             if !at.is_empty() {
@@ -188,6 +195,10 @@ priv fn entry(s: State, e: Entry, i: u64, k: Look, mut v: ui.View<Msg>) {
                     v.text_box("at", at, .Hug, .Hug, k.t12_faint)
                 }
             }
+        },
+        .Changed { files, commit, to } => v.row("changed", ui.Box {}) { mut v =>
+            let label = if files.len() == 1 { "1 file changed" } else { "${files.len()} files changed" }
+            chip(mut v, "chip", label, files, k, .Review(.Turn { commit: commit.clone(), to: to.clone() }))
         },
         .Note { text } => v.text("note", text, k.t13_muted),
         .Problem { text } => v.text("problem", text, k.problem),

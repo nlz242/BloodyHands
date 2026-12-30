@@ -5,7 +5,7 @@ namespace bloodyhands
 pub enum Panel { None, Activity, Changes, Files, Git, Preview }
 
 /// The pages with a tab, in FreeHand's order: Changes, Files, Git, Preview. Activity opens from the sidebar instead.
-pub const PAGES: [(str, Panel); 1] = [("Files", .Files)]
+pub const PAGES: [(str, Panel); 3] = [("Changes", .Changes), ("Files", .Files), ("Git", .Git)]
 
 pub fn State.has_panel(s: State) -> bool { !(s.panel is .None) }
 
@@ -24,7 +24,9 @@ pub fn State.show_panel(mut s: State, page: Panel) {
     if !(page is .None | .Activity) { s.tab = page }
     match page {
         .Activity => s.todo.push(.Refresh),
+        .Changes => s.read_changes(),
         .Files => s.list_files(),
+        .Git => s.read_git(),
         _ => (),
     }
 }
@@ -52,7 +54,9 @@ pub fn side_panel(s: State, k: Look, mut v: ui.View<Msg>) {
         line(mut v, "line", k)
         match s.panel {
             .Activity => activity_page(s, k, mut v),
+            .Changes => review_page(s, k, mut v),
             .Files => files_page(s, k, mut v),
+            .Git => git_page(s, k, mut v),
             _ => (),
         }
     }
