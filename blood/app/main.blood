@@ -25,7 +25,9 @@ priv fn window() -> u8 needs { Files, std.sys.Stdio, ui.WindowHost } {
         mut s,
         { s, mut sh =>
             sh.window(ui.app.MAIN, "BloodyHands", 1280.0, 860.0)
-            if !s.working.is_empty() || s.choosing || s.looking { sh.every("tick", std.time.millis(150), .Tick) }
+            if !s.working.is_empty() || s.choosing || s.looking || !s.servers.asking.is_empty() {
+                sh.every("tick", std.time.millis(150), .Tick)
+            }
             if !s.greeted { sh.every("greet", std.time.millis(1), .Greet) }
             sh.every("minute", std.time.seconds(60), .Minute)
         },

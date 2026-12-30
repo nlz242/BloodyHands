@@ -36,7 +36,7 @@ blood = ["app/prompt.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 # Starting a session: its files and the environment part of its first message. Its trusted folders, AGENTS.md
-# and skills too. MCP servers and titles written by a model are not ported.
+# and skills too. Titles written by a model are not ported.
 [[port]]
 upstream = "src/freehand/session.py"
 blood = ["app/store.blood", "app/context.blood", "app/skills.blood"]
@@ -54,7 +54,7 @@ blood = ["app/commands.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 # The window's look: colours, sizes, icons, layout and the names of its pages. The side panel has Files and
-# Activity only, and Context and MCP servers say that they are not here yet.
+# Activity only, and Context says that it is not here yet.
 [[port]]
 upstream = "src/freehand/web/app.css"
 blood = ["app/theme.blood", "app/view.blood", "app/chat.blood", "app/menus.blood", "app/settings.blood"]

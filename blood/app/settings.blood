@@ -62,7 +62,7 @@ priv fn section(s: State, k: Look, mut v: ui.View<Msg>) {
         .Shortcuts => "Keys for what you do most.",
         .Models => "The model new conversations use, and how BloodyHands reaches it. Open conversations keep theirs.",
         .Context => "What happens when a long conversation outgrows the model's context window.",
-        .Servers => "Tools that other programs offer to the model.",
+        .Servers => "Tools from MCP servers. The model reaches them with its bash tool.",
         .Skills => "Instructions that the model reads when a task needs them.",
         .Usage => "What your conversations used, from the numbers that the service reports.",
         .Workspaces => "Folders BloodyHands made for conversations without a project.",
@@ -82,7 +82,7 @@ priv fn section(s: State, k: Look, mut v: ui.View<Msg>) {
                 mut v => later(mut v, k)
             }
         },
-        .Servers => empty_card(mut v, "MCP servers are not in BloodyHands yet.", k),
+        .Servers => servers_page(s, k, mut v),
         .Skills => skills_page(s, k, mut v),
         .Usage => usage(s, k, mut v),
         .Workspaces => workspaces(s, k, mut v),
