@@ -1,6 +1,6 @@
 /// BloodyHands: FreeHand rewritten in Blood. Everything outside this folder is upstream's and is never edited here.
 Workspace {
-    members: ["agent", "app", "compare", "upstream"]
+    members: ["agent", "app", "compare", "mcp", "upstream"]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls"], caps: [.Fs] }

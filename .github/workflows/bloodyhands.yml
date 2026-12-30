@@ -65,6 +65,7 @@ jobs:
           mkdir -p ../out
           blood build bloodyhands.main -o ../out/bloodyhands
           python3 app/turn_test.py ../out/bloodyhands
+          python3 mcp/mcp_test.py ../out/bloodyhands
           ../out/bloodyhands --headless-render ../out/window-linux.png --frames 5
       - uses: actions/upload-artifact@v4
         with:
@@ -129,6 +130,8 @@ jobs:
           blood build bloodyhands.main -o ../out/bloodyhands.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python app/turn_test.py ../out/bloodyhands.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python mcp/mcp_test.py ../out/bloodyhands.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ../out/bloodyhands.exe --headless-render ../out/window-windows.png --frames 5
           exit $LASTEXITCODE

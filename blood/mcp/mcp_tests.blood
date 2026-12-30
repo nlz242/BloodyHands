@@ -1,0 +1,121 @@
+namespace mcp
+
+priv fn parsed(raw: str) -> std.json.Value { std.json.Value.parse(raw) ?? .Null }
+
+priv fn problem_of(target: str, pairs: str) -> str {
+    match try spec_of(target, pairs) { .Ok(v) => v.encode(), .Err(why) => why.message }
+}
+
+test "words are split as a shell does, and a Windows path keeps its backslashes" {
+    assert split_words("npx -y 'a b' \"c \\\" d\" e\\ f ''", false)? == ["npx", "-y", "a b", "c \" d", "e f", ""]
+    assert split_words("C:\\x\\run.exe \"C:\\a b\\c\" it's TOKEN=\"two words\"", true)?
+        == ["C:\\x\\run.exe", "C:\\a b\\c", "it's", "TOKEN=two words"]
+    assert (try split_words("npx 'open", false)).is_err()
+}
+
+test "a server is made from what the person typed" {
+    assert problem_of("npx -y some-server", "TOKEN=a=b")
+        == "{\"command\":\"npx\",\"args\":[\"-y\",\"some-server\"],\"env\":{\"TOKEN\":\"a=b\"}}"
+    assert problem_of(" https://example.com/mcp ", "X-Key=k")
+        == "{\"url\":\"https://example.com/mcp\",\"headers\":{\"X-Key\":\"k\"}}"
+    assert problem_of("npx", "TOKEN").starts_with("Use NAME=VALUE")
+    assert problem_of("  ", "").starts_with("Give the command")
+    for bad in ["", "bad name", "-x", "../x", "é"] { assert !good_name(bad) }
+    assert good_name("my.server_2-x")
+}
+
+test "servers are kept beside the other settings, and an unreadable file is left alone" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home")?
+        std.sys.write_text("/home/settings.json", "{\"model\": \"m\", \"mcp_servers\": {\"broken\": {}}}")?
+        add("/home", "files", spec_of("run it", "")?)?
+        add("/home", "docs", spec_of("http://127.0.0.1/mcp", "")?)?
+        assert [s.name.clone() for s in servers("/home")] == ["files", "docs"]
+        assert [s.target() for s in servers("/home")] == ["run it", "http://127.0.0.1/mcp"]
+        remove("/home", "files")?
+        let left = read_json("/home/settings.json")
+        assert agent.field(left, "model") == "m" && find("/home", "files").is_none() && find("/home", "docs").is_some()
+        assert (try add("/home", "bad name", .Null)).is_err()
+        std.sys.write_text("/home/settings.json", "{oops")?
+        assert (try add("/home", "x", spec_of("run", "")?)).is_err()
+        assert std.sys.Fs.read_text("/home/settings.json")? == "{oops"
+    }
+}
+
+test "names between braces come from the environment" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("A", "1"), ("B_2", "two")])?) } {
+        assert expand("x $${A}-$${B_2} $${NONE}. $${2} $${A $$A é") == "x 1-two . $${2} $${A $$A é"
+    }
+}
+
+test "the first message names the servers and the commands" {
+    let text = note_of(["files", "docs"], "'/a b/app' mcp")
+    assert text.starts_with("<mcp_servers>\n") && text.ends_with("\n- files\n- docs\n</mcp_servers>")
+    assert text.contains("`'/a b/app' mcp call <server> <tool> '<JSON arguments>'` calls it")
+}
+
+test "a tool's image is saved and its path is given" {
+    provide { std.sys.MemFs, std.sys.SystemEnv, std.sys.Random.Live } {
+        std.sys.Fs.make_dir_all("/out")?
+        let r = parsed("""
+        {"content": [{"type": "text", "text": "a chart"}, {"type": "image", "data": "iVBORw==", "mimeType": "image/png"},
+         {"type": "image", "data": "?", "mimeType": "image/png"}, {"type": "resource_link", "uri": "x://y"}]}
+        """)
+        let lines = result_text(r, "/out").lines()
+        assert lines[0] == "a chart" && lines[1] == "[image (image/png) saved to ${std.path.join("/out", "image-2.png")}]"
+        assert std.sys.Fs.read(std.path.join("/out", "image-2.png"))? == [0x89u8, 0x50u8, 0x4eu8, 0x47u8]
+        assert lines[2].contains("could not be saved") && lines[3] == "[resource x://y]"
+        assert result_text(parsed("{\"content\": [], \"structuredContent\": {\"n\": 1}}")) == "{\n \"n\": 1\n}"
+    }
+    assert extension("image/svg+xml; charset=utf-8") == "svg" && extension("image/../x") == "bin"
+}
+
+test "only the Bearer part of the challenges counts" {
+    let c = bearer_challenge(["Basic realm=\"tools, Bearer hidden\"",
+        "Basic realm=\"users\", bEaReR realm=\"a,b\", SCOPE = \"read write\", Digest realm=\"other\", scope=\"no\""])
+    assert c == "bEaReR realm=\"a,b\", SCOPE = \"read write\"" && parameter(c, "scope") == "read write"
+    assert bearer_challenge(["BearerExtra realm=\"tools, Bearer hidden\""]) == ""
+}
+
+test "a sign-in uses HTTPS, or HTTP on this computer" {
+    for good in ["https://example.test/x", "http://127.0.0.1:8080/token", "http://[::1]:80", "https://[2001:db8::1]/"] {
+        assert (try check_url(good)).is_ok()
+    }
+    for bad in ["http://localhost", "http://127.0.0.2", "https://user@example.test", "https://example.test#",
+        "http://[::1", "http://127.0.0.1:65536", "https:///missing", "javascript:void(0)", "https://a b", "",
+        "http://127.0.0.1:0", "http://127.0.0.1.example.test"] {
+        assert (try check_url(bad)).is_err()
+    }
+}
+
+priv fn found(meta: str) -> Result<Place, Problem> {
+    let place = try discover("https://example.test/mcp", "", { u =>
+        let resource = u.contains("oauth-protected-resource")
+        let body = if resource { "{\"authorization_servers\": [\"https://example.test/oauth/\"]}" } else { meta.clone() }
+        Answer { status: 200, body: parsed(body) }
+    })
+    place
+}
+
+test "the authorization server must be the one that was named, with safe addresses" {
+    let ends = "\"authorization_endpoint\": \"https://example.test/a\", \"token_endpoint\": \"https://example.test/t\""
+    let good = "\"issuer\": \"https://example.test/oauth/\""
+    assert found("{$good, $ends}").is_ok()
+    assert found("{$ends}").is_err()
+    assert found("{\"issuer\": \"https://example.test/oauth\", $ends}").is_err()
+    assert found("{$good, $ends, \"registration_endpoint\": \"https://example.test/r#x\"}").is_err()
+    assert found("{$good, $ends, \"code_challenge_methods_supported\": [\"plain\"]}").is_err()
+    assert found("{$good, \"authorization_endpoint\": \"https://example.test/a\", \"token_endpoint\": \"http://example.test/t\"}")
+        .is_err()
+}
+
+test "the browser's visit is read, and any other is not" {
+    assert visit("GET /callback?code=a%20b%2B&state=s HTTP/1.1\r\nHost: x\r\n\r\n") == [("code", "a b+"), ("state", "s")]
+    assert visit("GET /favicon.ico HTTP/1.1\r\n\r\n").is_empty() && visit("GET /callback?state=s HTTP/1.1").is_empty()
+    assert visit("").is_empty()
+}
+
+test "a word for a batch file cannot become a command" {
+    assert batch_word("a & b") == "\"a & b\"" && batch_word("say \"x\" & calc") == "\"say \"\"x\"\" & calc\""
+    assert batch_word("%PATH%") == "\"%%cd:~,%PATH%%cd:~,%\""
+}

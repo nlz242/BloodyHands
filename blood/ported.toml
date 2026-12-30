@@ -69,3 +69,21 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 upstream = "src/freehand/web/workbench.css"
 blood = ["app/menus.blood", "app/settings.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# Servers given by an editor over ACP are not ported. Persistent servers are reached over a port on this computer, with a
+# secret, instead of a Unix socket, so they work on Windows too.
+[[port]]
+upstream = "src/freehand/mcp.py"
+blood = ["mcp/servers.blood", "mcp/talk.blood", "mcp/stdio.blood", "mcp/http.blood", "mcp/running.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+[[port]]
+upstream = "src/freehand/mcp_oauth.py"
+blood = ["mcp/oauth.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# Only what `freehand mcp` does for the model: list, tools, call and login.
+[[port]]
+upstream = "src/freehand/cli.py"
+blood = ["mcp/command.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
