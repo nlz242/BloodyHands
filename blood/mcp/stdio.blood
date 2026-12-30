@@ -1,0 +1,204 @@
+/// A server started as a process: one JSON message per line, in and out.
+namespace mcp
+
+/// Lines of its error output that are kept to say why it failed.
+priv const SAID_LINES: u64 = 40
+priv const SAID_BYTES: u64 = 2000
+/// How long it gets to end by itself after its input is closed.
+priv const END_MS: u64 = 3000
+
+struct Process {
+    child: std.sys.IoChild,
+    command: str,
+    incoming: std.bytes.Bytes = std.bytes.Bytes.new(),
+    complaints: std.bytes.Bytes = std.bytes.Bytes.new(),
+    said: Vec<str> = [],
+    /// It closed its output or refuses input.
+    broken: bool = false,
+}
+
+/// The command that starts a server. Windows starts only .exe files by themselves; what npm installs, such as npx, are
+/// .cmd files, which cmd.exe runs.
+priv fn command_of(program: str, args: Vec<str>) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } {
+    if std.os.target() is .Windows {
+        let found = std.sys.which(program, .AllowScripts) ?? program
+        let low = std.text.ascii_lower_str(found)
+        if low.ends_with(".cmd") || low.ends_with(".bat") {
+            let line = batch_word(found)
+            for a in args { line.push(" ${batch_word(a)}") }
+            return std.sys.Command.win_shell(std.sys.Env.var("COMSPEC") ?? "cmd.exe", line)
+        }
+        let c = std.sys.command(found)
+        for a in args { std.sys.arg(mut c, a) }
+        return c
+    }
+    let c = std.sys.command(program)
+    for a in args { std.sys.arg(mut c, a) }
+    c
+}
+
+/// A word as cmd.exe must be given it, so that nothing in it is read as a command or a variable.
+fn batch_word(s: str) -> str { "\"${s.replace("%", "%%cd:~,%").replace("\"", "\"\"")}\"" }
+
+fn Process.start(server: Server, folder: str) -> Process
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let args = [plain(a) for a in agent.elements(agent.child(server.spec, "args"))]
+    let c = command_of(agent.field(server.spec, "command"), args)
+    if !folder.is_empty() { std.sys.in_dir(mut c, folder) }
+    let set = agent.child(server.spec, "env")
+    if agent.truthy(set) {
+        let patch = std.sys.EnvPatch.new()
+        for k in agent.keys_of(set) {
+            patch = (move patch).set(k, expand(plain(agent.child(set, k)))) catch {
+                std.Malformed { .. } => fail Problem { message: "$k is not a name for an environment variable" },
+            }
+        }
+        let env = std.sys.EnvMap.apply(std.sys.Env.snapshot(), patch)
+        c.env = .Some(["${std.text.from_utf8_lossy(e.key.view_of())}=${std.text.from_utf8_lossy(e.value.view_of())}"
+            for e in env.entries_bytes()])
+    }
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions.piped()) catch {
+        std.sys.IoError { kind, .. } => fail Problem {
+            message: "could not start `${server.target()}` (${kind.message()})",
+        },
+    }
+    Process { child, command: server.target() }
+}
+
+/// Takes what it wrote to its error output, without waiting.
+priv fn Process.listen(mut p: Process) {
+    loop {
+        let more = p.child.read_stderr_within(mut p.complaints, 0) catch { std.sys.IoError { .. } => 0 }
+        if more == 0 { break }
+    }
+    loop {
+        let line = take_line(mut p.complaints) ?? break
+        p.note(line)
+    }
+}
+
+priv fn Process.note(mut p: Process, line: str) {
+    p.said.push(line.clone())
+    if p.said.len() > SAID_LINES { p.said = p.said.slice(1, p.said.len()) }
+}
+
+/// The first line of `from`, taken out of it.
+priv fn take_line(mut from: std.bytes.Bytes) -> Option<str> {
+    let all = from.view_of()
+    for i in 0..all.len() {
+        if all[i] == '\n' {
+            let line = std.text.from_utf8_lossy(all[0..i])
+            let rest = std.bytes.Bytes.new()
+            rest.push_bytes(all[i + 1..all.len()])
+            from = rest
+            return .Some(line)
+        }
+    }
+    .None
+}
+
+/// The end of what it wrote apart from messages, to add to an error.
+priv fn Process.words(mut p: Process) -> str {
+    p.listen()
+    let last = std.text.from_utf8_lossy(p.complaints.view_of())
+    let text = "${std.text.join(p.said, "\n")}\n$last".trim()
+    if text.is_empty() { return "" }
+    let from = if text.len() > SAID_BYTES { text.floor_char_boundary(text.len() - SAID_BYTES) } else { 0 }
+    "; it said:\n${text[from..text.len()]}"
+}
+
+/// Whether it can still be asked something.
+fn Process.alive(mut p: Process) -> bool {
+    p.listen()
+    if !p.broken {
+        let more = p.child.read_stdout_within(mut p.incoming, 0) catch {
+            std.sys.IoError { kind, .. } => if kind is .TimedOut | .WouldBlock { 1 } else { 0 },
+        }
+        p.broken = more == 0
+    }
+    !p.broken && (p.child.try_wait() ?? .None).is_none()
+}
+
+fn Process.send(mut p: Process, message: std.json.Value) fails { Problem } {
+    let sent = try { p.child.write_all(std.bytes.of_str("${message.encode()}\n"))? }
+    if sent is .Err(_) {
+        p.broken = true
+        fail p.ending()
+    }
+}
+
+/// Why it can answer nothing more.
+priv fn Process.ending(mut p: Process) -> Problem {
+    let ended = p.child.wait_within(200000000) ?? .None
+    let words = p.words()
+    let how = match ended {
+        .Some(.Code { code }) => "the server stopped (exit status $code)",
+        .Some(.Signal { number }) => "the server stopped (signal $number)",
+        .Some(.Unknown) => "the server stopped",
+        .None => "the server closed its output before replying",
+    }
+    Problem { message: "$how$words" }
+}
+
+fn Process.receive(mut p: Process, timeout_ms: u64) -> std.json.Value needs { std.sys.Clock } fails { Problem } {
+    let t = std.time.Timer.start()
+    loop {
+        while take_line(mut p.incoming) is .Some(line) {
+            if line.trim().is_empty() { continue }
+            let m = std.json.Value.parse(line) ?? .Null
+            if m.is_object() { return m }
+            // Some servers print other things there.
+            p.note(line.trim())
+        }
+        if p.broken { fail p.ending() }
+        let spent = t.elapsed_ms()
+        if spent >= timeout_ms {
+            fail Problem { message: "no answer from the server in ${seconds(timeout_ms)} seconds${p.words()}" }
+        }
+        let more = p.child.read_stdout_within(mut p.incoming, (timeout_ms - spent) * 1000000) catch {
+            std.sys.IoError { kind, .. } => if kind is .TimedOut { continue } else { 0 },
+        }
+        if more == 0 {
+            p.broken = true
+            // The last line may come without its end.
+            p.incoming.push_str("\n")
+        }
+        p.listen()
+    }
+}
+
+/// Ends the server and what it started.
+fn Process.close(move p: Process) needs { std.sys.Process } {
+    let Process { child, .. } = move p
+    child.close_stdin()
+    let _ = try child.wait_within(END_MS * 1000000)
+    (move child).abort()
+}
+
+fn Process.step(mut p: Process, s: Step, timeout_ms: u64) -> std.json.Value
+    needs { std.sys.Clock } fails { Problem } {
+    match s {
+        .Send { message } => { p.send(message)?; .Null },
+        .Receive => p.receive(timeout_ms)?,
+    }
+}
+
+/// Says hello. Returns the connection's counter.
+fn Process.open(mut p: Process, timeout_ms: u64) -> Talk needs { std.sys.Clock } fails { Problem } {
+    let t = Talk {}
+    let _ = t.request("initialize", hello(), { s => p.step(s, timeout_ms)? })?
+    p.send(rpc("notifications/initialized", .Null, .None))?
+    t
+}
+
+/// Starts a server for one question.
+fn ask_process(server: Server, what: Ask, timeout_ms: u64) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Problem } {
+    let p = Process.start(server, agent.field(server.spec, "cwd"))?
+    let answer = try {
+        let t = p.open(timeout_ms)?
+        t.answer(what, { s => p.step(s, timeout_ms)? })?
+    }
+    (move p).close()
+    answer?
+}

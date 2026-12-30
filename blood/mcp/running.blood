@@ -1,0 +1,269 @@
+/// Persistent servers: a process of this program keeps one started and passes it the calls, until none came for five
+/// minutes. FreeHand uses a Unix socket, which Windows lacks for it; here it is a port on this computer, with a secret
+/// that only this account can read, so that it works on both.
+namespace mcp
+
+priv const IDLE_MS: u64 = 300000
+/// How long a server gets to appear.
+priv const APPEAR_MS: u64 = 15000
+
+/// Whether `fd` has something to read, or someone to accept, within `ms`.
+fn readable(fd: std.os.Fd, ms: u64) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+    let p = std.sys.Poll.open()?
+    let seen: Vec<std.sys.PollEvent> = []
+    let n = try {
+        std.sys.Poll.register_fd(mut p, std.os.Fd.borrow(fd), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+        std.sys.Poll.wait(mut p, mut seen, .Some(ms * 1000000))?
+    }
+    let _ = try std.sys.Poll.close(mut p)
+    n? > 0
+}
+
+/// Reads until `end` came, the other side closed, or `ms` passed, which fails with TimedOut.
+fn read_until(fd: std.os.Fd, end: str, ms: u64, most: u64 = 0) -> str
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let t = std.time.Timer.start()
+    let got = std.bytes.Bytes.new()
+    loop {
+        let spent = t.elapsed_ms()
+        if spent >= ms { fail std.sys.io(.TimedOut, "") }
+        if !readable(fd, ms - spent)? { continue }
+        if std.sys.Net.recv_upto(fd, mut got, 65536)? == 0 { break }
+        if !end.is_empty() && std.text.from_utf8_lossy(tail(got, end.len())) == end { break }
+        if most > 0 && got.len() > most { break }
+    }
+    got.into_str_lossy()
+}
+
+priv fn tail(b: std.bytes.Bytes, n: u64) -> Vec<u8> {
+    let all = b.view_of()
+    let from = if all.len() > n { all.len() - n } else { 0 }
+    let out: Vec<u8> = []
+    for i in from..all.len() { out.push(all[i]) }
+    out
+}
+
+/// Where a server runs: its own "cwd", else the repository this call is in, else this folder. A server that works on
+/// the folder it is started in must not be shared by two projects.
+priv fn folder_of(server: Server) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let own = agent.field(server.spec, "cwd")
+    if !own.is_empty() { return std.path.resolve(own)? }
+    let at = std.path.resolve(".")?
+    let start = at.clone()
+    loop {
+        if std.sys.Fs.exists(std.path.join(at, ".git")) ?? false { return at }
+        let up = std.path.parent(at) ?? ""
+        if up.is_empty() || up == at { return start }
+        at = up
+    }
+}
+
+/// The files of a persistent server, without their endings. They change with its command, environment and folder.
+priv fn place_of(home: str, server: Server, folder: str) -> str needs { std.sys.Env } {
+    let set = agent.child(server.spec, "env")
+    let names = agent.keys_of(set)
+    names.sort()
+    let env = [agent.list([agent.text(k), agent.text(expand(plain(agent.child(set, k))))]) for k in names]
+    let all = agent.list([agent.child(server.spec, "command"), agent.child(server.spec, "args"), agent.text(folder),
+        agent.list(env)])
+    let short = agent.head(server.name, 20)
+    "$home/mcp/$short-${agent.sha256(all.encode())[0..12]}"
+}
+
+// ---- the process that keeps the server
+
+/// Keeps a server started and answers calls. Another process that already does so makes this one end.
+fn keep_running(home: str, server: Server, idle_ms: u64 = IDLE_MS) -> u8 needs { agent.Machine } {
+    try { keep(home, server, idle_ms)?; 0u8 } catch {
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("${kind.message()}: $path"); 1 },
+        Problem { message, .. } => { std.sys.Stdio.eprintln(message); 1 },
+    }
+}
+
+priv fn keep(home: str, server: Server, idle_ms: u64) needs { agent.Machine }
+    fails { std.sys.IoError, Problem } {
+    let folder = folder_of(server)?
+    let place = place_of(home, server, folder)
+    std.sys.Fs.make_dir_all("$home/mcp")?
+    // Held while serving, so that calls made at the same time do not each leave a server running.
+    let lock = std.sys.Fs.open("$place.lock", .ReadWriteCreate)?
+    if (try std.sys.Fs.lock(lock, .ExclusiveNonBlocking)).is_err() {
+        std.sys.Fs.close_quiet(move lock)
+        return
+    }
+    let kept: Option<std.os.Fd> = .Some(move lock)
+    let failed = try { hold(server, folder, place, mut kept, idle_ms)?; "" } catch {
+        std.sys.IoError { path, kind } => "${kind.message()}: $path",
+        Problem { message, .. } => message,
+    }
+    withdraw(place, mut kept)
+    if move kept is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
+    if !failed.is_empty() { fail Problem { message: failed } }
+}
+
+priv fn hold(server: Server, folder: str, place: str, mut kept: Option<std.os.Fd>, idle_ms: u64)
+    needs { agent.Machine } fails { std.sys.IoError, Problem } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let secret = random_hex(32)?
+    let o = std.json.object()
+    o.push("port", agent.count(std.sys.Net.local_port(listener)?.to_u64()))
+    o.push("secret", agent.text(secret))
+    save_private("$place.json", o.finish())?
+    let p = Process.start(server, folder) catch { Problem { message, .. } => {
+        explain(listener, secret, message)
+        return
+    } }
+    match try p.open(TIMEOUT_MS) {
+        .Err(why) => explain(listener, secret, why.message),
+        .Ok(first) => {
+            let t = first
+            serve(listener, secret, mut p, mut t, idle_ms, { => withdraw(place, mut kept) })
+        },
+    }
+    // Closing the server can take seconds; a new call must not wait for this one.
+    withdraw(place, mut kept)
+    (move p).close()
+}
+
+/// Removes the address and lets another process take over.
+priv fn withdraw(place: str, mut lock: Option<std.os.Fd>) needs { std.sys.Fs } {
+    if std.mem.replace(mut lock, .None) is .Some(fd) {
+        let _ = try std.sys.Fs.remove("$place.json")
+        std.sys.Fs.close_quiet(move fd)
+    }
+}
+
+/// Reads one call. None when it is not from this account.
+priv fn read_call(c: std.os.Fd, secret: str) -> Option<std.json.Value>
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let raw = read_until(c, "\n", 5000) catch { std.sys.IoError { .. } => return .None }
+    let call = std.json.Value.parse(raw) ?? .Null
+    if agent.field(call, "secret") == secret { .Some(call) } else { .None }
+}
+
+priv fn answer(c: std.os.Fd, key: str, v: std.json.Value) needs { std.sys.Net } {
+    let o = std.json.object()
+    o.push(key, v)
+    // The caller may have given up.
+    let _ = try std.sys.Net.send(c, std.bytes.of_str("${o.finish().encode()}\n"))
+}
+
+/// Tells the calls that wait for this server why it did not start.
+priv fn explain(listener: std.os.Fd, secret: str, why: str) needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let t = std.time.Timer.start()
+    while t.elapsed_ms() < 3000 {
+        if !(readable(listener, 200) ?? false) { continue }
+        let c = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => continue }
+        if read_call(c, secret) is .Some(call) {
+            if agent.field(call, "op") == "ping" { answer(c, "ok", agent.flag(true)) } else {
+                answer(c, "error", agent.text(why))
+            }
+        }
+        std.sys.Net.close_quiet(move c)
+    }
+}
+
+priv fn serve(listener: std.os.Fd, secret: str, mut p: Process, mut t: Talk, idle_ms: u64, gone: || -> ())
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let quiet = std.time.Timer.start()
+    while quiet.elapsed_ms() < idle_ms && p.alive() {
+        if !(readable(listener, 1000) ?? false) { continue }
+        let c = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => continue }
+        if read_call(c, secret) is .Some(call) {
+            let op = agent.field(call, "op")
+            let ms = agent.whole(call, "timeout_ms")
+            if ms == 0 { ms = TIMEOUT_MS }
+            if op == "ping" {
+                answer(c, "ok", agent.flag(p.alive()))
+            } else {
+                let what: Ask = if op == "tools" { .Tools } else {
+                    .Call { tool: agent.field(call, "tool"), arguments: agent.child(call, "arguments") }
+                }
+                let r = try { t.answer(what, { s => p.step(s, ms)? })? }
+                // The next call must find a new server at once.
+                if !p.alive() { gone() }
+                match r {
+                    .Ok(v) => answer(c, "result", v),
+                    .Err(why) => answer(c, "error", agent.text(why.message)),
+                }
+            }
+            quiet = std.time.Timer.start()
+        }
+        std.sys.Net.close_quiet(move c)
+    }
+}
+
+// ---- the calls
+
+/// Sends one call to the process that keeps the server.
+priv fn pass_on(place: str, move call: std.json.Value, timeout_ms: u64) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let at = read_json("$place.json")
+    let port = agent.whole(at, "port")
+    if port == 0 || port > 65535 { fail std.sys.io(.NotFound, "$place.json") }
+    agent.put(mut call, "secret", agent.child(at, "secret"))
+    agent.put(mut call, "timeout_ms", agent.count(timeout_ms))
+    let c = std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), .None)?
+    defer std.sys.Net.close_quiet(move c)
+    std.sys.Net.send(c, std.bytes.of_str("${call.encode()}\n"))?
+    let raw = read_until(c, "", timeout_ms)?
+    std.json.Value.parse(raw) ?? .Null
+}
+
+priv fn operation(op: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("op", agent.text(op))
+    o.finish()
+}
+
+/// Whether the server answers, or is busy or still starting.
+priv fn is_running(place: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    try { agent.truthy(agent.child(pass_on(place, operation("ping"), 2000)?, "ok")) } catch {
+        std.sys.IoError { kind, .. } => kind is .TimedOut,
+    }
+}
+
+priv fn ensure(place: str, name: str) needs { agent.Machine } fails { Problem } {
+    if is_running(place) { return }
+    let started = try {
+        let c = std.sys.command(std.sys.Process.self_path()?)
+        for a in ["mcp", "_keep", name.clone()] { std.sys.arg(mut c, a) }
+        release_quietly(c)?
+    }
+    if started is .Err(e) { fail Problem { message: "could not keep the server running (${e.kind.message()})" } }
+    let t = std.time.Timer.start()
+    while t.elapsed_ms() < APPEAR_MS {
+        if is_running(place) { return }
+        std.time.sleep(std.time.millis(50))
+    }
+    fail Problem { message: "the persistent server did not start in time" }
+}
+
+fn ask_running(home: str, server: Server, what: Ask, timeout_ms: u64) -> std.json.Value
+    needs { agent.Machine } fails { Problem } {
+    let folder = folder_of(server) catch {
+        std.sys.IoError { path, kind } => fail Problem { message: "${kind.message()}: $path" },
+    }
+    let place = place_of(home, server, folder)
+    ensure(place, server.name)?
+    let call = match what {
+        .Tools => operation("tools"),
+        .Call { tool, arguments } => {
+            let o = operation("call")
+            agent.put(mut o, "tool", agent.text(tool))
+            agent.put(mut o, "arguments", arguments)
+            o
+        },
+    }
+    let reply = pass_on(place, call, timeout_ms) catch {
+        std.sys.IoError { kind, .. } => fail Problem {
+            message: if kind is .TimedOut { "no answer from the server in ${seconds(timeout_ms)} seconds" } else {
+                "the persistent server could not be reached (${kind.message()})"
+            },
+        },
+    }
+    if agent.has(reply, "error") { fail Problem { message: agent.field(reply, "error") } }
+    if !agent.has(reply, "result") { fail Problem { message: "the persistent server closed without answering" } }
+    agent.child(reply, "result")
+}

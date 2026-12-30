@@ -1,0 +1,503 @@
+/// Signing in to a server at a URL. One that wants it answers 401 with `WWW-Authenticate: Bearer ...`. The sign-in
+/// follows the MCP authorization specification: find the server's authorization server (RFC 9728, then RFC 8414),
+/// register there (RFC 7591) unless the settings give a client_id, send the person's browser through the authorization
+/// code flow with PKCE (RFC 7636) and an address on this computer to come back to, and keep the tokens in
+/// mcp-oauth.json, which only this account can read. Later calls renew them.
+///
+/// A server that does not allow registering takes `"oauth": {"client_id": "...", "client_secret": "${SECRET}",
+/// "scope": "..."}` beside its url.
+namespace mcp
+
+/// A token is renewed this long before it expires.
+priv const EARLY_S: f64 = 60.0
+priv const FETCH_MS: u64 = 30000
+/// How long the person has to sign in.
+pub const SIGN_IN_MS: u64 = 300000
+
+// ---- the token file
+
+priv fn store(home: str) -> str { "$home/mcp-oauth.json" }
+
+priv fn load_tokens(home: str) -> std.json.Value needs { std.sys.Fs } {
+    let v = read_json(store(home))
+    if v.is_object() { v } else { std.json.object().finish() }
+}
+
+/// One process at a time renews or signs in: a refresh token can work only once, and two calls that both find no
+/// sign-in should open the browser once.
+priv fn lock_tokens(home: str) -> std.os.Fd needs { std.sys.Fs } fails { Problem } {
+    try {
+        std.sys.Fs.make_dir_all(home)?
+        let fd = std.sys.Fs.open(std.path.join(home, "mcp-oauth.lock"), .ReadWriteCreate)?
+        let locked = try std.sys.Fs.lock(fd, .Exclusive)
+        if locked is .Err(e) {
+            std.sys.Fs.close_quiet(move fd)
+            fail e
+        }
+        fd
+    } catch { std.sys.IoError { path, kind } => fail Problem { message: "${kind.message()}: $path" } }
+}
+
+/// The saved sign-in for this server, or null. One made for another address does not count.
+priv fn entry(home: str, name: str, url: str) -> std.json.Value needs { std.sys.Fs } {
+    let found = agent.child(load_tokens(home), name)
+    if agent.field(found, "url") == url && !agent.field(found, "access_token").is_empty() { found } else { .Null }
+}
+
+pub fn signed_in(home: str, server: Server) -> bool needs { std.sys.Fs } {
+    server.is_http() && entry(home, server.name, agent.field(server.spec, "url")).is_object()
+}
+
+/// Forgets a server's sign-in. Returns whether there was one.
+pub fn forget(home: str, name: str) -> bool needs { std.sys.Fs } fails { Problem } {
+    if !agent.has(load_tokens(home), name) { return false }
+    let lock = lock_tokens(home)?
+    defer std.sys.Fs.close_quiet(move lock)
+    save_private(store(home), agent.without(load_tokens(home), name))?
+    true
+}
+
+priv fn save_entry(home: str, name: str, v: std.json.Value) needs { std.sys.Fs } fails { Problem } {
+    let all = load_tokens(home)
+    agent.put(mut all, name, v)
+    save_private(store(home), all)?
+}
+
+/// Whether a token still works in `seconds`. One without an expiry does until the server says otherwise.
+priv fn lasts(saved: std.json.Value, seconds: f64) -> bool needs { std.sys.Clock } {
+    match agent.child(saved, "expires_at").as_f64() {
+        .Some(at) => at > agent.seconds_now() + seconds,
+        .None => true,
+    }
+}
+
+/// The fields to keep from a token answer. A renewal that brings no new refresh token keeps the old one.
+priv fn keep_tokens(mut saved: std.json.Value, token: std.json.Value) needs { std.sys.Clock } {
+    agent.put(mut saved, "access_token", agent.child(token, "access_token"))
+    if !agent.field(token, "refresh_token").is_empty() {
+        agent.put(mut saved, "refresh_token", agent.child(token, "refresh_token"))
+    }
+    let expires = match agent.child(token, "expires_in").as_f64() {
+        .Some(s) => agent.number(agent.seconds_now() + s),
+        .None => std.json.Value.Null,
+    }
+    agent.put(mut saved, "expires_at", expires)
+}
+
+// ---- requests
+
+/// Refuses an address that a sign-in must not use: only HTTPS, or HTTP on this computer.
+fn check_url(url: str) fails { Problem } {
+    for i in 0..url.len() {
+        let c = url.byte(i)
+        if c <= 32 || c == 127 || c == '\\' || c == '#' { fail Problem { message: "invalid OAuth URL" } }
+    }
+    let (scheme, host, _) = parts_of(url)
+    let port = ""
+    let name = host.clone()
+    let after = if host.starts_with("[") { host.find("]") ?? 0 } else { 0 }
+    if place_in(host, ":", after) is .Some(at) {
+        name = host[0..at].clone()
+        port = host[at + 1..host.len()].clone()
+    }
+    let bracketed = name.starts_with("[")
+    let number = if port.is_empty() { 1 } else { std.num.parse_u64(port) ?? 0 }
+    if name.is_empty() || host.contains("@") || number == 0 || number > 65535 || bracketed != name.ends_with("]") {
+        fail Problem { message: "OAuth URLs require a host without user information and a valid port" }
+    }
+    if scheme == "https" || (scheme == "http" && (name == "127.0.0.1" || name == "[::1]")) { return }
+    fail Problem { message: "OAuth requires HTTPS except on 127.0.0.1 or [::1]" }
+}
+
+/// An address as its scheme, its host with the port, and its path, without the query.
+priv fn parts_of(url: str) -> (str, str, str) {
+    let at = url.find("://") ?? return ("", "", "")
+    let rest = url[at + 3..url.len()].clone()
+    let end = rest.len()
+    for i in 0..rest.len() { if rest.byte(i) == '/' || rest.byte(i) == '?' { end = i; break } }
+    let path = rest[end..rest.len()].clone()
+    path = path[0..path.find("?") ?? path.len()].clone()
+    while path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    (std.text.ascii_lower_str(url[0..at].clone()), rest[0..end].clone(), path)
+}
+
+struct Answer { status: u64, body: std.json.Value, challenges: Vec<str> = [] }
+
+/// One request; an error status or a redirect is returned as it is.
+priv fn fetch(url: str, body: str, form: bool) -> Answer needs { agent.Machine } fails { Problem } {
+    check_url(url)?
+    let time = http.ClientTimeout { connect_ms: FETCH_MS, headers_ms: FETCH_MS, total_ms: FETCH_MS, idle_ms: FETCH_MS }
+    let req = if body.is_empty() { http.ClientRequest.get(url) } else if form {
+        http.ClientRequest.post(url).with_text_body(body)
+    } else { http.ClientRequest.post(url).with_json_body(body) }
+    let ready = try {
+        let r = (move req).with_timeout(time).with_header("User-Agent", "$CLIENT/$VERSION")?
+        r = (move r).with_header("Accept", "application/json, text/event-stream")?
+        if form { r = (move r).with_header("Content-Type", "application/x-www-form-urlencoded")? }
+        r
+    } catch { _ => fail Problem { message: "invalid OAuth request" } }
+    let options = http.StreamConfig { allow_http: true, allow_private_ips: true, max_body_bytes: .Some(4000000) }
+    let s = http.HttpStream.open(ready, options) catch { e => fail unreachable(url, FETCH_MS, e) }
+    defer http.HttpStream.close(move s)
+    let status = s.status().to_u64()
+    let challenges = s.headers().get_all("WWW-Authenticate")
+    // The answer to a 401 says all in its headers, and may be a stream that stays open.
+    if status == 401 { return Answer { status, body: .Null, challenges } }
+    let text = s.read_all_text() catch { e => fail unreachable(url, FETCH_MS, e) }
+    Answer { status, body: std.json.Value.parse(text) ?? .Null, challenges }
+}
+
+priv fn encoded(fields: Vec<(str, str)>) -> str {
+    let out = ""
+    for (k, v) in fields {
+        if !out.is_empty() { out.push("&") }
+        out.push("$k=")
+        std.enc.push_percent(mut out, v, .Component)
+    }
+    out
+}
+
+priv fn refused(what: str, a: Answer) -> Problem {
+    let said = [agent.field(a.body, k) for k in ["error", "error_description"] if !agent.field(a.body, k).is_empty()]
+    let detail = if said.is_empty() { "" } else { ": ${std.text.join(said, " - ")}" }
+    Problem { message: "$what answered HTTP ${a.status}$detail" }
+}
+
+// ---- finding where to sign in
+
+/// Splits a header at the commas outside quotes.
+priv fn items_of(header: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let quoted = false
+    let skip = false
+    for i in 0..header.len() {
+        let c = header.byte(i)
+        if skip { skip = false; continue }
+        if quoted && c == '\\' { skip = true }
+        if c == '"' { quoted = !quoted }
+        if c == ',' && !quoted {
+            out.push(header[from..i].trim())
+            from = i + 1
+        }
+    }
+    out.push(header[from..header.len()].trim())
+    out
+}
+
+/// Whether an item is `name = value`, rather than the start of another scheme.
+priv fn is_parameter(item: str) -> bool {
+    let at = item.find("=") ?? return false
+    let name = item[0..at].trim()
+    !name.is_empty() && !name.contains(" ")
+}
+
+/// The Bearer part of a 401's WWW-Authenticate headers, or "".
+fn bearer_challenge(headers: Vec<str>) -> str {
+    for h in headers {
+        let kept: Vec<str> = []
+        for item in items_of(h) {
+            if !kept.is_empty() && !is_parameter(item) { break }
+            let low = std.text.ascii_lower_str(item)
+            if !kept.is_empty() || low == "bearer" || low.starts_with("bearer ") { kept.push(item.clone()) }
+        }
+        if !kept.is_empty() { return std.text.join(kept, ", ") }
+    }
+    ""
+}
+
+fn parameter(challenge: str, key: str) -> str {
+    if challenge.len() < 6 { return "" }
+    for item in items_of(challenge[6..challenge.len()].trim()) {
+        let at = item.find("=") ?? continue
+        if std.text.ascii_lower_str(item[0..at].trim()) == key { return item[at + 1..item.len()].trim().replace("\"", "") }
+    }
+    ""
+}
+
+/// The challenge, from a request that carries no credentials.
+priv fn challenge_of(url: str) -> str needs { agent.Machine } fails { Problem } {
+    let a = fetch(url, rpc("initialize", hello(), .Some(1)).encode(), false)?
+    if a.status != 401 {
+        fail Problem {
+            message: "the server answered HTTP ${a.status} without credentials, so it does not ask for a sign-in",
+        }
+    }
+    bearer_challenge(a.challenges)
+}
+
+struct Place { authorize: str, token: str, register: str, scope: str }
+
+/// Where to sign in. `get` fetches one address.
+fn discover(url: str, challenge: str, get: |str| -> Answer fails E) -> Place fails { Problem, E } {
+    check_url(url)?
+    let (scheme, host, path) = parts_of(url)
+    let root = "$scheme://$host"
+    let resources: Vec<str> = []
+    if !parameter(challenge, "resource_metadata").is_empty() { resources.push(parameter(challenge, "resource_metadata")) }
+    if !path.is_empty() { resources.push("$root/.well-known/oauth-protected-resource$path") }
+    resources.push("$root/.well-known/oauth-protected-resource")
+    // A server without this description is its own authorization server.
+    let issuer = root
+    let scope = parameter(challenge, "scope")
+    for r in resources {
+        check_url(r)?
+        let a = get(r)?
+        let named = agent.child(a.body, "authorization_servers")
+        if a.status != 200 || !agent.truthy(named) { continue }
+        issuer = if named.at_view(0) is .Some(first) { first.as_str() ?? "" } else { "" }
+        check_url(issuer)?
+        if issuer.contains("?") { fail Problem { message: "the OAuth issuer cannot contain a query" } }
+        if scope.is_empty() {
+            scope = std.text.join([plain(x) for x in agent.elements(agent.child(a.body, "scopes_supported"))], " ")
+        }
+        break
+    }
+    let (ischeme, ihost, ipath) = parts_of(issuer)
+    let iroot = "$ischeme://$ihost"
+    let tried: Vec<str> = []
+    for place in ["$iroot/.well-known/oauth-authorization-server$ipath", "$iroot/.well-known/openid-configuration$ipath",
+        "$iroot/.well-known/oauth-authorization-server", "$iroot$ipath/.well-known/openid-configuration"] {
+        if tried.contains(place) { continue }
+        tried.push(place.clone())
+        let a = get(place)?
+        let meta = a.body.clone()
+        let authorize = agent.field(meta, "authorization_endpoint")
+        let token = agent.field(meta, "token_endpoint")
+        if a.status != 200 || authorize.is_empty() || token.is_empty() { continue }
+        if agent.field(meta, "issuer") != issuer {
+            fail Problem { message: "the authorization server metadata does not match the discovered issuer" }
+        }
+        let register = agent.field(meta, "registration_endpoint")
+        check_url(authorize)?
+        check_url(token)?
+        if agent.has(meta, "registration_endpoint") { check_url(register)? }
+        let methods = agent.child(meta, "code_challenge_methods_supported")
+        if !methods.is_null() && !agent.elements(methods).any({ m => (m.as_str() ?? "") == "S256" }) {
+            fail Problem { message: "$issuer does not support PKCE with S256, which the sign-in needs" }
+        }
+        return Place { authorize, token, register, scope }
+    }
+    fail Problem { message: "found no OAuth server for $url; looked at $issuer" }
+}
+
+// ---- signing in
+
+/// Shows a page in the person's browser. The address is one that check_url accepted.
+priv fn open_browser(url: str) needs { std.sys.Process } {
+    let c = std.sys.command(match std.os.target() {
+        .Windows => "rundll32.exe", .MacOs => "open", _ => "xdg-open",
+    })
+    if std.os.target() is .Windows { std.sys.arg(mut c, "url.dll,FileProtocolHandler") }
+    std.sys.arg(mut c, url)
+    // The link is also printed, so a computer without a browser needs no other word.
+    let _ = try { release_quietly(c)? }
+}
+
+/// Starts a program that outlives this one, with no input or output.
+fn release_quietly(c: std.sys.Command) needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .MergeStdout, own_group: true, reset_sigpipe: true, detached: true,
+    })?
+    match move (move child).detach() {
+        .Ok(_) => (),
+        .Err(e) => {
+            let std.sys.IoDetachError { child: kept, error } = move e
+            (move kept).abort()
+            fail error
+        },
+    }
+}
+
+/// The fields of the browser's visit to the address it is sent back to, or none for any other visit.
+fn visit(request: str) -> Vec<(str, str)> {
+    let line = request[0..request.find("\r\n") ?? request.len()].clone()
+    let words = line.split(" ")
+    if words.len() < 2 || words[0] != "GET" || !words[1].starts_with("/callback?") { return [] }
+    let out: Vec<(str, str)> = []
+    let query = words[1][10..words[1].len()].clone()
+    for pair in query.split("&") {
+        let at = pair.find("=") ?? continue
+        let value = ""
+        std.enc.push_percent_decode_form_lossy(mut value, pair[at + 1..pair.len()])
+        out.push((pair[0..at].clone(), value))
+    }
+    if value_of(out, "code").is_empty() && value_of(out, "error").is_empty() { [] } else { out }
+}
+
+priv fn value_of(fields: Vec<(str, str)>, key: str) -> str {
+    for (k, v) in fields { if k == key { return v.clone() } }
+    ""
+}
+
+/// Waits for the browser to come back.
+priv fn wait_for_browser(listener: std.os.Fd, timeout_ms: u64) -> Vec<(str, str)>
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Problem } {
+    let t = std.time.Timer.start()
+    while t.elapsed_ms() < timeout_ms {
+        if !(readable(listener, 500) ?? false) { continue }
+        let c = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => continue }
+        // A browser may open a connection ahead of time and say nothing on it.
+        let fields = match try read_until(c, "\r\n\r\n", 1000, 65536) { .Ok(request) => visit(request), .Err(_) => [] }
+        let text = "BloodyHands: sign-in finished. You can close this tab."
+        let _ = try { std.sys.Net.send(c, std.bytes.of_str(agent.joined([
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${text.len()}\r\n",
+            "Connection: close\r\n\r\n$text",
+        ])))? }
+        std.sys.Net.close_quiet(move c)
+        if !fields.is_empty() { return fields }
+    }
+    fail Problem { message: "no sign-in came back within ${seconds(timeout_ms)} seconds" }
+}
+
+priv fn secret_bytes(n: u64) -> str needs { std.sys.Random } fails { Problem } {
+    let raw = std.sys.Random.bytes(n) catch { std.os.Errno { .. } => fail Problem { message: "no random numbers" } }
+    std.enc.base64_str(raw, .UrlNoPad)
+}
+
+/// Signs in through the person's browser and returns what to save.
+priv fn sign_in(name: str, url: str, spec: std.json.Value, challenge: str, timeout_ms: u64) -> std.json.Value
+    needs { agent.Machine } fails { Problem } {
+    let conf = agent.child(spec, "oauth")
+    let place = discover(url, challenge, { u => fetch(u, "", false)? })?
+    let scope = agent.field(conf, "scope")
+    if scope.is_empty() { scope = place.scope.clone() }
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {}) catch {
+        std.sys.IoError { kind, .. } => fail Problem {
+            message: "could not listen on 127.0.0.1 for the sign-in (${kind.message()})",
+        },
+    }
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener) catch {
+        std.sys.IoError { kind, .. } => fail Problem { message: kind.message() },
+    }
+    let back = "http://127.0.0.1:$port/callback"
+    let id = agent.field(conf, "client_id")
+    let secret = expand(agent.field(conf, "client_secret"))
+    let registered = id.is_empty()
+    if registered {
+        if place.register.is_empty() {
+            fail Problem { message: agent.joined([
+                "the server does not allow registering a client; put a client_id under \"oauth\" for $name in ",
+                "settings.json",
+            ]) }
+        }
+        let o = std.json.object()
+        o.push("client_name", agent.text("BloodyHands"))
+        o.push("redirect_uris", agent.list([agent.text(back)]))
+        o.push("grant_types", agent.list([agent.text("authorization_code"), agent.text("refresh_token")]))
+        o.push("response_types", agent.list([agent.text("code")]))
+        o.push("token_endpoint_auth_method", agent.text("none"))
+        if !scope.is_empty() { o.push("scope", agent.text(scope)) }
+        let a = fetch(place.register, o.finish().encode(), false)?
+        id = agent.field(a.body, "client_id")
+        if a.status >= 300 || id.is_empty() { fail refused("the client registration", a) }
+        secret = agent.field(a.body, "client_secret")
+    }
+    let verifier = secret_bytes(64)?
+    let state = secret_bytes(16)?
+    let query: Vec<(str, str)> = [
+        ("response_type", "code"), ("client_id", id.clone()), ("redirect_uri", back.clone()), ("state", state.clone()),
+        ("code_challenge", std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(verifier)), .UrlNoPad)),
+        ("code_challenge_method", "S256"), ("resource", url.clone()),
+    ]
+    if !scope.is_empty() { query.push(("scope", scope.clone())) }
+    let link = "${place.authorize}${if place.authorize.contains("?") { "&" } else { "?" }}${encoded(query)}"
+    std.sys.Stdio.eprintln("Sign in to $name in your browser. If it does not open, visit:\n$link")
+    open_browser(link)
+    let came = wait_for_browser(listener, timeout_ms)?
+    if value_of(came, "state") != state {
+        fail Problem { message: "the sign-in came back with the wrong state; try again" }
+    }
+    if !value_of(came, "error").is_empty() {
+        let why = "${value_of(came, "error")} ${value_of(came, "error_description")}".trim()
+        fail Problem { message: "the server refused the sign-in: $why" }
+    }
+    let form: Vec<(str, str)> = [
+        ("grant_type", "authorization_code"), ("code", value_of(came, "code")), ("redirect_uri", back),
+        ("client_id", id.clone()), ("code_verifier", verifier), ("resource", url.clone()),
+    ]
+    if !secret.is_empty() { form.push(("client_secret", secret.clone())) }
+    let a = fetch(place.token, encoded(form), true)?
+    if a.status >= 300 || agent.field(a.body, "access_token").is_empty() { fail refused("the token endpoint", a) }
+    let o = std.json.object()
+    o.push("url", agent.text(url))
+    o.push("client_id", agent.text(id))
+    o.push("token_endpoint", agent.text(place.token))
+    o.push("scope", agent.text(scope))
+    // One from the settings stays there only.
+    if registered && !secret.is_empty() { o.push("client_secret", agent.text(secret)) }
+    let saved = o.finish()
+    keep_tokens(mut saved, a.body)
+    saved
+}
+
+/// Signs in to a server on request. It can take as long as the person does.
+pub fn login(home: str, server: Server, timeout_ms: u64 = SIGN_IN_MS) needs { agent.Machine } fails { Problem } {
+    let url = agent.field(server.spec, "url")
+    if url.is_empty() {
+        fail Problem { message: "${server.name} is not reached over HTTP, so there is nothing to sign in to." }
+    }
+    if agent.keys_of(agent.child(server.spec, "headers")).any({ k => std.text.ascii_lower_str(k) == "authorization" }) {
+        fail Problem { message: "${server.name} has an Authorization header of its own, used instead of a sign-in." }
+    }
+    let saved = sign_in(server.name, url, server.spec, challenge_of(url)?, timeout_ms)?
+    let lock = lock_tokens(home)?
+    defer std.sys.Fs.close_quiet(move lock)
+    save_entry(home, server.name, saved)?
+}
+
+// ---- using the token
+
+/// Trades the refresh token for a new access token and saves it. "" when there is nothing to renew with or the server
+/// refuses. The caller holds the lock.
+priv fn refresh(home: str, name: str, url: str, spec: std.json.Value) -> str needs { agent.Machine } fails { Problem } {
+    let saved = agent.child(load_tokens(home), name)
+    if agent.field(saved, "url") != url || agent.field(saved, "refresh_token").is_empty() { return "" }
+    let secret = expand(agent.field(agent.child(spec, "oauth"), "client_secret"))
+    if secret.is_empty() { secret = agent.field(saved, "client_secret") }
+    let form: Vec<(str, str)> = [
+        ("grant_type", "refresh_token"), ("refresh_token", agent.field(saved, "refresh_token")),
+        ("client_id", agent.field(saved, "client_id")), ("resource", url.clone()),
+    ]
+    if !secret.is_empty() { form.push(("client_secret", secret)) }
+    let a = fetch(agent.field(saved, "token_endpoint"), encoded(form), true) catch { Problem { .. } => return "" }
+    let token = agent.field(a.body, "access_token")
+    if a.status >= 300 || token.is_empty() { return "" }
+    keep_tokens(mut saved, a.body)
+    save_entry(home, name, saved)?
+    token
+}
+
+/// A token that should still work, renewed first when it is about to expire, or "".
+fn access_token(home: str, name: str, url: str, spec: std.json.Value) -> str needs { agent.Machine } fails { Problem } {
+    let saved = entry(home, name, url)
+    if saved.is_null() { return "" }
+    if lasts(saved, EARLY_S) { return agent.field(saved, "access_token") }
+    let lock = lock_tokens(home)?
+    defer std.sys.Fs.close_quiet(move lock)
+    // Another call may have renewed it meanwhile.
+    saved = entry(home, name, url)
+    if !saved.is_null() && !lasts(saved, EARLY_S) {
+        let token = refresh(home, name, url, spec)?
+        if !token.is_empty() { return token }
+    }
+    if saved.is_null() || !lasts(saved, 0.0) { return "" }
+    agent.field(saved, "access_token")
+}
+
+/// A token to try again with after the server refused `stale` ("": none was sent): another call's newer one, else a
+/// renewed one, else, when allowed, one from a new sign-in. "" when nothing works.
+fn renew(home: str, name: str, url: str, spec: std.json.Value, stale: str, challenge: str, may_ask: bool) -> str
+    needs { agent.Machine } fails { Problem } {
+    let lock = lock_tokens(home)?
+    defer std.sys.Fs.close_quiet(move lock)
+    let saved = entry(home, name, url)
+    let known = agent.field(saved, "access_token")
+    if !known.is_empty() && known != stale && lasts(saved, 0.0) { return known }
+    let token = refresh(home, name, url, spec)?
+    if !token.is_empty() || !may_ask { return token }
+    let made = sign_in(name, url, spec, challenge, SIGN_IN_MS)?
+    save_entry(home, name, made)?
+    agent.field(made, "access_token")
+}

@@ -1,0 +1,195 @@
+/// The protocol: JSON-RPC messages that open a server, list its tools and call one. This client asks for tools and
+/// nothing else; a server's own requests (sampling, roots, elicitation) are answered "not supported".
+namespace mcp
+
+const PROTOCOL: str = "2025-06-18"
+const CLIENT: str = "bloodyhands"
+const VERSION: str = "0.0.1"
+pub const TIMEOUT_MS: u64 = 120000
+/// Pages of a tool list; no real server has this many.
+priv const PAGES: u64 = 50
+
+/// One step on a connection: send a message, or wait for the next one, which is then the answer.
+enum Step { Send { message: std.json.Value }, Receive }
+
+/// Counts the requests of one connection, whose number each answer repeats.
+struct Talk { n: u64 = 0 }
+
+fn hello() -> std.json.Value {
+    let who = std.json.object()
+    who.push("name", agent.text(CLIENT))
+    who.push("version", agent.text(VERSION))
+    let o = std.json.object()
+    o.push("protocolVersion", agent.text(PROTOCOL))
+    o.push("capabilities", std.json.object().finish())
+    o.push("clientInfo", who.finish())
+    o.finish()
+}
+
+fn rpc(method: str, params: std.json.Value, id: Option<u64>) -> std.json.Value {
+    let o = std.json.object()
+    o.push("jsonrpc", agent.text("2.0"))
+    if id is .Some(n) { o.push("id", agent.count(n)) }
+    o.push("method", agent.text(method))
+    if agent.truthy(params) { o.push("params", params) }
+    o.finish()
+}
+
+fn Talk.request(mut t: Talk, method: str, params: std.json.Value,
+    step: |Step| -> std.json.Value fails E) -> std.json.Value fails { Problem, E } {
+    t.n += 1
+    let wanted = t.n
+    let _ = step(.Send { message: rpc(method, params, .Some(wanted)) })?
+    loop {
+        let m = step(.Receive)?
+        if agent.has(m, "method") {
+            if agent.has(m, "id") { let _ = step(.Send { message: reply_to(m) })? }
+            continue
+        }
+        if agent.child(m, "id").as_u64() != .Some(wanted) { continue }
+        let error = agent.child(m, "error")
+        if agent.truthy(error) {
+            fail Problem { message: plain(if agent.has(error, "message") { agent.child(error, "message") } else { error }) }
+        }
+        let result = agent.child(m, "result")
+        return if result.is_object() { result } else { std.json.object().finish() }
+    }
+}
+
+priv fn reply_to(m: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    o.push("jsonrpc", agent.text("2.0"))
+    o.push("id", agent.child(m, "id"))
+    if agent.field(m, "method") == "ping" {
+        o.push("result", std.json.object().finish())
+    } else {
+        let e = std.json.object()
+        e.push("code", std.json.Value.from_i64(-32601))
+        e.push("message", agent.text("not supported by this client"))
+        o.push("error", e.finish())
+    }
+    o.finish()
+}
+
+fn Talk.tools(mut t: Talk, step: |Step| -> std.json.Value fails E) -> std.json.Value fails { Problem, E } {
+    let found: Vec<std.json.Value> = []
+    let seen: Vec<str> = []
+    let params: std.json.Value = .Null
+    for _page in 0..PAGES {
+        let page = t.request("tools/list", params, step)?
+        for tool in agent.elements(agent.child(page, "tools")) {
+            if !agent.field(tool, "name").is_empty() { found.push(tool.clone()) }
+        }
+        let next = agent.child(page, "nextCursor")
+        if !agent.truthy(next) { return agent.list(found) }
+        let cursor = next.as_str() ?? ""
+        if cursor.is_empty() || seen.contains(cursor) {
+            fail Problem { message: "the server returned an invalid or repeated tools/list cursor" }
+        }
+        seen.push(cursor.clone())
+        let o = std.json.object()
+        o.push("cursor", next)
+        params = o.finish()
+    }
+    fail Problem { message: "the server's tool list exceeded $PAGES pages; the list is incomplete" }
+}
+
+fn Talk.call(mut t: Talk, tool: str, arguments: std.json.Value,
+    step: |Step| -> std.json.Value fails E) -> std.json.Value fails { Problem, E } {
+    let o = std.json.object()
+    o.push("name", agent.text(tool))
+    o.push("arguments", arguments)
+    t.request("tools/call", o.finish(), step)?
+}
+
+/// What is asked of a server.
+pub enum Ask { Tools, Call { tool: str, arguments: std.json.Value } }
+
+fn Talk.answer(mut t: Talk, ask: Ask, step: |Step| -> std.json.Value fails E) -> std.json.Value
+    fails { Problem, E } {
+    match ask {
+        .Tools => t.tools(step)?,
+        .Call { tool, arguments } => t.call(tool, arguments, step)?,
+    }
+}
+
+/// A time in seconds, as a person writes it.
+fn seconds(ms: u64) -> str {
+    let s = agent.fixed(ms.to_f64() / 1000.0, 3)
+    while s.ends_with("0") { s = s[0..s.len() - 1].clone() }
+    if s.ends_with(".") { s[0..s.len() - 1].clone() } else { s }
+}
+
+/// Asks a server for its tools, or to run one. A list of tools is a JSON list; a call's result is an object.
+pub fn ask(home: str, server: Server, what: Ask, timeout_ms: u64 = TIMEOUT_MS) -> std.json.Value
+    needs { agent.Machine } fails { Problem } {
+    if server.is_http() { return ask_http(home, server, what, timeout_ms)? }
+    if server.is_persistent() { return ask_running(home, server, what, timeout_ms)? }
+    ask_process(server, what, timeout_ms)?
+}
+
+/// A tool's result as text: its text parts, and for anything else where it was saved or what it is.
+pub fn result_text(result: std.json.Value, folder: str = "") -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let out: Vec<str> = []
+    let place = folder.clone()
+    for part in agent.elements(agent.child(result, "content")) {
+        if !part.is_object() { continue }
+        let kind = agent.field(part, "type")
+        let resource = agent.child(part, "resource")
+        if kind == "text" {
+            out.push(agent.field(part, "text"))
+        } else if (kind == "image" || kind == "audio") && !agent.field(part, "data").is_empty() {
+            let mime = agent.field(part, "mimeType")
+            if mime.is_empty() { mime = "application/octet-stream" }
+            let saved = try {
+                if place.is_empty() { place = new_folder()? }
+                let path = std.path.join(place, "$kind-${out.len() + 1}.${extension(mime)}")
+                let raw = agent.field(part, "data").replace("\n", "").replace("\r", "")
+                std.sys.Fs.write(path, std.enc.base64_decode_vec(std.bytes.of_str(raw), .Standard)?)?
+                "saved to $path"
+            } catch {
+                std.sys.IoError { path, kind: why } => "could not be saved: ${why.message()}: $path",
+                std.Malformed { .. } => "could not be saved: its data is not valid base64",
+            }
+            out.push("[$kind ($mime) $saved]")
+        } else if kind == "resource" && resource.is_object() {
+            let text = agent.child(resource, "text")
+            out.push(if text.is_null() { "[resource ${agent.field(resource, "uri")}]" } else { plain(text) })
+        } else if kind == "resource_link" {
+            out.push("[resource ${agent.field(part, "uri")}]")
+        } else { out.push(agent.python_json(part, false)) }
+    }
+    let data = agent.child(result, "structuredContent")
+    if out.is_empty() && !data.is_null() { out.push(pretty(data)) }
+    std.text.join(out, "\n")
+}
+
+fn pretty(v: std.json.Value) -> str { std.json.format_pretty_with(v.encode(), .{ indent: 1 }) ?? v.encode() }
+
+/// The ending of a file of this type, when it is a plain word.
+fn extension(mime: str) -> str {
+    let at = mime.find("/") ?? return "bin"
+    let name = std.text.ascii_lower_str(mime[at + 1..mime.len()].clone())
+    for cut in ["+", ";"] { if place_in(name, cut) is .Some(i) { name = name[0..i].trim() } }
+    if name.is_empty() || name.len() > 10 { return "bin" }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) { return "bin" }
+    }
+    name
+}
+
+/// Random letters and digits, for names and secrets.
+fn random_hex(bytes: u64) -> str needs { std.sys.Random } fails { std.sys.IoError } {
+    let raw = std.sys.Random.bytes(bytes) catch { std.os.Errno { code } => fail std.sys.io_of(code, "random") }
+    let out = std.bytes.Bytes.new()
+    for b in raw { out.push_hex(b.to_u64(), 2, .Lower) }
+    out.into_str_lossy()
+}
+
+priv fn new_folder() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let path = std.path.join(std.sys.temp_dir(), "bloodyhands-mcp-${random_hex(6)?}")
+    std.sys.Fs.make_dir_all(path)?
+    path
+}

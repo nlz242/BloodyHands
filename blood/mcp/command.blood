@@ -1,0 +1,163 @@
+/// What the model runs in bash: `mcp tools SERVER [TOOL]` and `mcp call SERVER TOOL JSON`. The window uses `check` and
+/// `login` in the same way, as processes of their own, since both can take long.
+namespace mcp
+
+priv fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$text\n") }
+
+priv fn refuse(text: str, code: u8) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+    code
+}
+
+/// Runs `args`, the words after `mcp`, with the settings in `home`. Returns the exit status.
+pub fn command(args: Vec<str>, home: str) -> u8 needs { agent.Machine } {
+    let words: Vec<str> = []
+    let timeout_ms: u64 = 0
+    let json = false
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--timeout" {
+            let s = if i + 1 < args.len() { std.num.parse_f64(args[i + 1]) ?? 0.0 } else { 0.0 }
+            if !(s > 0.0 && s < 1000000.0) { return refuse("--timeout takes a number of seconds.", 2) }
+            timeout_ms = std.num.max((s * 1000.0).to_u64(), 1)
+            i += 2
+            continue
+        }
+        // A tool's arguments may be anything, so only the options before them count.
+        if args[i] == "--json" { json = true } else { words.push(args[i].clone()) }
+        i += 1
+    }
+    let action = if words.is_empty() { "list" } else { words[0].clone() }
+    if action == "list" { return list_servers(home) }
+    let most: u64 = if action == "call" { 4 } else if action == "tools" { 3 } else { 2 }
+    let least: u64 = if action == "call" { 3 } else { 2 }
+    let known = action == "tools" || action == "call" || action == "login" || action == "_check" || action == "_keep"
+    if !known || words.len() < least || words.len() > most {
+        let c = own_command()
+        return refuse("usage: $c tools SERVER [TOOL] | $c call SERVER TOOL '{\"key\": \"value\"}' | $c login SERVER", 2)
+    }
+    let name = words[1].clone()
+    let .Some(server) = find(home, name) else {
+        let names = std.text.join([s.name.clone() for s in servers(home)], ", ")
+        let others = if names.is_empty() { "none is set up." } else { "there are: $names." }
+        return refuse("No MCP server is called '$name'; $others", 2)
+    }
+    if action == "_keep" { return keep_running(home, server) }
+    if action == "_check" { return check(home, server) }
+    let done = try {
+        if action == "login" {
+            login(home, server, if timeout_ms > 0 { timeout_ms } else { SIGN_IN_MS })?
+            say("Signed in to $name.\n`${own_command()} tools $name` checks that it answers.")
+            return 0
+        }
+        if timeout_ms == 0 { timeout_ms = TIMEOUT_MS }
+        if action == "call" {
+            let given = if words.len() == 4 { words[3].clone() } else { "{}" }
+            return call(home, server, words[2], given, timeout_ms)?
+        }
+        show_tools(home, server, if words.len() == 3 { words[2].clone() } else { "" }, json, timeout_ms)?
+    }
+    match done { .Ok(code) => code, .Err(why) => refuse("$name: ${why.message}", 1) }
+}
+
+priv fn list_servers(home: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let all = servers(home)
+    for s in all {
+        let kept = if s.is_persistent() { " (persistent)" } else { "" }
+        let signed = if signed_in(home, s) { " (signed in)" } else { "" }
+        say("${s.name}  ${s.target()}$kept$signed")
+    }
+    if all.is_empty() { say("No MCP servers. The person can add one in BloodyHands' settings.") }
+    0
+}
+
+priv fn call(home: str, server: Server, tool: str, given: str, timeout_ms: u64) -> u8
+    needs { agent.Machine } fails { Problem } {
+    let text = given.clone()
+    if given == "-" {
+        let raw = std.sys.Stdio.read_all_bytes(std.u64.MAX) catch {
+            std.sys.IoError { .. } => return refuse("The arguments could not be read from standard input.", 2),
+        }
+        text = raw.into_str_lossy()
+    }
+    if text.trim().is_empty() { text = "{}" }
+    let arguments = std.json.Value.parse(text) catch {
+        e => return refuse("The arguments are not valid JSON (${e.format()}).", 2),
+    }
+    if !arguments.is_object() {
+        return refuse("The arguments must be a JSON object, e.g. '{\"path\": \"README.md\"}'.", 2)
+    }
+    let result = ask(home, server, .Call { tool: tool.clone(), arguments }, timeout_ms)?
+    say(result_text(result))
+    if agent.truthy(agent.child(result, "isError")) { 1 } else { 0 }
+}
+
+priv fn first_line(tool: std.json.Value) -> str {
+    let lines = agent.field(tool, "description").trim().lines()
+    if lines.is_empty() { "" } else { lines[0].clone() }
+}
+
+priv fn show_tools(home: str, server: Server, wanted: str, json: bool, timeout_ms: u64) -> u8
+    needs { agent.Machine } fails { Problem } {
+    let found = ask(home, server, .Tools, timeout_ms)?
+    if json {
+        say(pretty(found))
+        return 0
+    }
+    let tools = agent.elements(found)
+    if !wanted.is_empty() {
+        for t in tools {
+            if agent.field(t, "name") != wanted { continue }
+            let schema = agent.child(t, "inputSchema")
+            if schema.is_null() { schema = std.json.object().finish() }
+            say("$wanted\n${agent.field(t, "description").trim()}\n\nInput schema:\n${pretty(schema)}")
+            return 0
+        }
+        let names = std.text.join([agent.field(t, "name") for t in tools], ", ")
+        return refuse("${server.name} has no tool '$wanted'; it has: $names.", 1)
+    }
+    for t in tools { say("${agent.field(t, "name")}  ${agent.head(first_line(t), 160)}") }
+    if tools.is_empty() { say("${server.name} offers no tools.") }
+    0
+}
+
+// ---- for the settings page
+
+/// How a server answered when the person asked to check it: a line for each tool, or what went wrong.
+pub struct Checked { pub tools: Vec<str> = [], pub problem: str = "" }
+
+priv fn check_file(home: str, name: str) -> str { "$home/mcp/$name.check.json" }
+
+/// Asks a server for its tools in a process of its own. `checked` has the answer once it is there. The server may ask
+/// the person to sign in, in the browser.
+pub fn start_check(home: str, name: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let path = check_file(home, name)
+    if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+    let c = std.sys.command(std.sys.Process.self_path()?)
+    for a in ["mcp", "_check", name.clone()] { std.sys.arg(mut c, a) }
+    release_quietly(c)?
+}
+
+/// The answer to `start_check`, or None while there is none.
+pub fn checked(home: str, name: str) -> Option<Checked> needs { std.sys.Fs } {
+    let v = read_json(check_file(home, name))
+    if !v.is_object() { return .None }
+    .Some(Checked {
+        tools: [plain(t) for t in agent.elements(agent.child(v, "tools"))], problem: agent.field(v, "problem"),
+    })
+}
+
+priv fn check(home: str, server: Server) -> u8 needs { agent.Machine } {
+    let o = std.json.object()
+    match try ask(home, server, .Tools, 30000) {
+        .Ok(found) => o.push("tools", agent.list([
+            agent.text("${agent.field(t, "name")}: ${first_line(t)}") for t in agent.elements(found)
+        ])),
+        .Err(why) => o.push("problem", agent.text(why.message)),
+    }
+    try {
+        std.sys.Fs.make_dir_all("$home/mcp") catch { std.sys.IoError { path, .. } => fail Problem { message: path } }
+        save_private(check_file(home, server.name), o.finish())?
+        0u8
+    } catch { Problem { message, .. } => refuse(message, 1) }
+}

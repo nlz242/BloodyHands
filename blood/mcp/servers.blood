@@ -1,0 +1,236 @@
+/// The MCP servers that the person has set up. They are under "mcp_servers" in the app's settings.json, in FreeHand's
+/// form:
+///
+///     {"mcp_servers": {"files": {"command": "npx", "args": ["-y", "some-server"], "env": {"TOKEN": "${MY_TOKEN}"}},
+///                      "docs": {"url": "https://example.com/mcp", "headers": {"X-Key": "${DOCS_KEY}"}}}}
+///
+/// `${NAME}` in env and headers comes from the environment, so no secret has to be in the file. A repository cannot
+/// add servers.
+namespace mcp
+
+/// What went wrong, in words for whoever asked.
+pub struct Problem {
+    pub message: str,
+    /// The HTTP status, when that is what went wrong.
+    pub status: u64 = 0,
+    /// What the server said about signing in, with status 401.
+    pub challenge: str = "",
+}
+
+pub struct Server { pub name: str, pub spec: std.json.Value }
+
+pub fn Server.is_http(s: Server) -> bool { !agent.field(s.spec, "url").is_empty() }
+
+/// Kept running between calls.
+pub fn Server.is_persistent(s: Server) -> bool { !s.is_http() && agent.truthy(agent.child(s.spec, "persistent")) }
+
+/// Its address, or the command that starts it.
+pub fn Server.target(s: Server) -> str {
+    if s.is_http() { return agent.field(s.spec, "url") }
+    let words: Vec<str> = [agent.field(s.spec, "command")]
+    for a in agent.elements(agent.child(s.spec, "args")) { words.push(plain(a)) }
+    std.text.join(words, " ")
+}
+
+/// A value as text: a string without its quotes.
+fn plain(v: std.json.Value) -> str { v.as_str() ?? v.encode() }
+
+fn read_json(path: str) -> std.json.Value needs { std.sys.Fs } {
+    let raw = agent.read_optional(path) catch { std.sys.IoError { .. } => return .Null }
+    std.json.Value.parse(raw ?? "") ?? .Null
+}
+
+/// The servers in settings, without the entries that name neither a command nor an address.
+pub fn servers_in(settings: std.json.Value) -> Vec<Server> {
+    let found = agent.child(settings, "mcp_servers")
+    let all = [Server { name: k.clone(), spec: agent.child(found, k) } for k in agent.keys_of(found)]
+    [Server { name: s.name.clone(), spec: s.spec.clone() } for s in all
+        if s.is_http() || !agent.field(s.spec, "command").is_empty()]
+}
+
+pub fn servers(home: str) -> Vec<Server> needs { std.sys.Fs } { servers_in(read_json("$home/settings.json")) }
+
+pub fn find(home: str, name: str) -> Option<Server> needs { std.sys.Fs } {
+    for s in servers(home) { if s.name == name { return .Some(Server { name: name.clone(), spec: s.spec.clone() }) } }
+    .None
+}
+
+/// Where `part` starts in `s`, at `from` or after it.
+fn place_in(s: str, part: str, from: u64 = 0) -> Option<u64> { (try s.find_from(part, from)).ok() }
+
+/// Whether a server can have this name: letters, digits, `_`, `.` and `-`, the first a letter or a digit.
+pub fn good_name(name: str) -> bool {
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let word = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        if !word && (i == 0 || !(c == '_' || c == '.' || c == '-')) { return false }
+    }
+    !name.is_empty()
+}
+
+/// A server from what the person typed: a command or an http(s) address, and NAME=VALUE pairs, which are its
+/// environment or, for an address, its headers.
+pub fn spec_of(target: str, pairs: str, persistent: bool = false) -> std.json.Value fails { Problem } {
+    let windows = std.os.target() is .Windows
+    let words = split_words(target, windows)?
+    let named = std.json.object()
+    let entries = split_words(pairs, windows)?
+    for e in entries {
+        let at = e.find("=") ?? 0
+        if at == 0 { fail Problem { message: "Use NAME=VALUE for each entry." } }
+        named.push(e[0..at].clone(), agent.text(e[at + 1..e.len()].clone()))
+    }
+    let o = std.json.object()
+    let address = target.trim()
+    if address.starts_with("http://") || address.starts_with("https://") {
+        o.push("url", agent.text(address))
+        if !entries.is_empty() { o.push("headers", named.finish()) }
+        return o.finish()
+    }
+    if words.is_empty() || words[0].is_empty() {
+        fail Problem { message: "Give the command that starts the server, or its http(s) address." }
+    }
+    o.push("command", agent.text(words[0]))
+    o.push("args", agent.list([agent.text(words[i]) for i in 1..words.len()]))
+    if !entries.is_empty() { o.push("env", named.finish()) }
+    if persistent { o.push("persistent", agent.flag(true)) }
+    o.finish()
+}
+
+/// Adds a server, or replaces the one of that name.
+pub fn add(home: str, name: str, spec: std.json.Value) needs { std.sys.Fs } fails { Problem } {
+    if !good_name(name) { fail Problem { message: "A server's name is letters, digits, `_`, `.` and `-`." } }
+    change(home, { mut all => agent.put(mut all, name, spec) })?
+}
+
+/// Removes a server and its sign-in.
+pub fn remove(home: str, name: str) needs { std.sys.Fs } fails { Problem } {
+    change(home, { mut all => all = agent.without(all, name) })?
+    let _ = forget(home, name)?
+}
+
+priv fn change(home: str, edit: |mut std.json.Value|) needs { std.sys.Fs } fails { Problem } {
+    let path = "$home/settings.json"
+    let settings = std.json.object().finish()
+    try {
+        std.sys.Fs.make_dir_all(home)?
+        if agent.read_optional(path)? is .Some(raw) { settings = std.json.Value.parse(raw) ?? .Null }
+    } catch { std.sys.IoError { path: at, kind } => fail Problem { message: "${kind.message()}: $at" } }
+    // Writing over a file that cannot be read would lose the person's other settings.
+    if !settings.is_object() { fail Problem { message: "$path is not valid JSON; correct it first." } }
+    let all = agent.child(settings, "mcp_servers")
+    if !all.is_object() { all = std.json.object().finish() }
+    edit(mut all)
+    agent.put(mut settings, "mcp_servers", all)
+    save_private(path, settings)?
+}
+
+/// Replaces a JSON file at once, so that no reader finds half of it. Only this account can read it.
+fn save_private(path: str, v: std.json.Value) needs { std.sys.Fs } fails { Problem } {
+    let encoded = v.encode()
+    let text = "${std.json.format_pretty_with(encoded, .{ indent: 1 }) ?? encoded}\n"
+    let temporary = "$path.new"
+    try {
+        if std.sys.Fs.exists(temporary)? { std.sys.Fs.remove(temporary)? }
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temporary), .CreateNew, 0o600u32)?
+        let written = try { std.sys.Fs.write_all(fd, std.bytes.of_str(text))? }
+        std.sys.Fs.close(move fd)?
+        if written is .Err(e) { fail e }
+        std.sys.Fs.rename(temporary, path)?
+    } catch { std.sys.IoError { path: at, kind } => fail Problem { message: "${kind.message()}: $at" } }
+}
+
+/// `${NAME}` from the environment; a name that is not set becomes nothing.
+pub fn expand(s: str) -> str needs { std.sys.Env } {
+    let out = ""
+    let from: u64 = 0
+    loop {
+        let at = s.find_from("$${", from) ?? break
+        let end = at + 2
+        while end < s.len() && is_name_byte(s.byte(end), end == at + 2) { end += 1 }
+        if end > at + 2 && end < s.len() && s.byte(end) == '}' {
+            out.push(s[from..at])
+            let name = s[at + 2..end].clone()
+            out.push(std.sys.Env.var(name) ?? "")
+            from = end + 1
+        } else {
+            out.push(s[from..at + 2])
+            from = at + 2
+        }
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+priv fn is_name_byte(c: u8, first: bool) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || (!first && c >= '0' && c <= '9')
+}
+
+/// A command line as words. Quotes group; a backslash protects the next character, except on Windows, where it is part
+/// of a path and only double quotes group.
+pub fn split_words(line: str, windows: bool) -> Vec<str> fails { Problem } {
+    let out: Vec<str> = []
+    let word = std.bytes.Bytes.new()
+    let open = false
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < line.len() {
+        let c = line.byte(i)
+        i += 1
+        if quote != 0 && c == quote {
+            quote = 0
+        } else if c == '\\' && !windows && quote != '\'' {
+            if i == line.len() { fail Problem { message: "Check the quotes: nothing follows the last backslash." } }
+            // Between double quotes it protects only a quote or another backslash.
+            if quote == '"' && line.byte(i) != '"' && line.byte(i) != '\\' { word.push_byte(c) }
+            word.push_byte(line.byte(i))
+            open = true
+            i += 1
+        } else if quote != 0 {
+            word.push_byte(c)
+        } else if c == '"' || (c == '\'' && !windows) {
+            quote = c
+            open = true
+        } else if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+            if open { out.push(std.text.from_utf8_lossy(word.view_of())) }
+            word.clear()
+            open = false
+        } else {
+            word.push_byte(c)
+            open = true
+        }
+    }
+    if quote != 0 { fail Problem { message: "Check the quotes: one is not closed." } }
+    if open { out.push(std.text.from_utf8_lossy(word.view_of())) }
+    out
+}
+
+/// How a command that the model runs in bash reaches this program.
+pub fn own_command() -> str needs { std.sys.Process } {
+    let path = (std.sys.Process.self_path() ?? "bloodyhands").replace("\\", "/")
+    // Git Bash would rewrite what looks like a path in a tool's arguments.
+    let exact = if std.os.target() is .Windows { "MSYS_NO_PATHCONV=1 " } else { "" }
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if !is_name_byte(c, false) && !(c == '/' || c == '.' || c == '-' || c == ':') {
+            return "$exact'${path.replace("'", "'\\''")}' mcp"
+        }
+    }
+    "$exact$path mcp"
+}
+
+/// What a conversation's first message says about the servers: their names, and how bash reaches them. "" when there
+/// are none.
+pub fn note(home: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let names = [s.name.clone() for s in servers(home)]
+    if names.is_empty() { "" } else { note_of(names, own_command()) }
+}
+
+fn note_of(names: Vec<str>, command: str) -> str {
+    let rows = std.text.join(["- $n" for n in names], "\n")
+    agent.joined([
+        "<mcp_servers>\nMCP servers the person has set up, reached from bash: `$command tools <server>` lists a ",
+        "server's tools, `$command tools <server> <tool>` shows one with its input schema, and `$command call ",
+        "<server> <tool> '<JSON arguments>'` calls it.\n$rows\n</mcp_servers>",
+    ])
+}

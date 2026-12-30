@@ -7,6 +7,8 @@ pub fn main() -> u8 needs { std.sys.Env } {
         // The window starts this program again for each turn and for each list of models.
         if args.len() == 2 && args[0] == "--turn" { return work(args[1]) }
         if args.len() == 2 && args[0] == "--models" { return look_up(args[1]) }
+        // The model reaches MCP servers with this.
+        if args.len() >= 1 && args[0] == "mcp" { return mcp.command(args.slice(1, args.len()), app_home()) }
         window()
     }
 }

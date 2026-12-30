@@ -236,7 +236,7 @@ priv fn environment(folder: str) -> str needs { std.sys.Clock, std.sys.Env, std.
 /// What the model is told once, in front of the first message. Without `project`, the folder's own instructions and
 /// skills are left out. Nothing is added for what is not there.
 pub fn context_block(home: str, folder: str, project: bool) -> str
-    needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let files: Vec<(str, str)> = [("$home/AGENTS.md", "user_instructions")]
     if project { for f in project_files(folder) { files.push((f.clone(), "project_instructions")) } }
     let all: Vec<str> = [environment(folder)]
@@ -252,6 +252,7 @@ pub fn context_block(home: str, folder: str, project: bool) -> str
             "task matches its description.\n", std.text.join(rows, "\n"), "\n</skills>",
         ]))
     }
+    if !mcp.note(home).is_empty() { all.push(mcp.note(home)) }
     "<context>\n${std.text.join(all, "\n")}\n</context>\n\n"
 }
 

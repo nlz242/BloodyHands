@@ -1,0 +1,150 @@
+/// A server at a URL (the streamable HTTP transport): each message is a POST, and its answer is one JSON message or an
+/// event stream of them.
+namespace mcp
+
+struct Web {
+    home: str,
+    name: str,
+    url: str,
+    spec: std.json.Value,
+    headers: Vec<(str, str)>,
+    /// Whether the saved sign-in is used. A header of the person's own wins over it.
+    signs_in: bool,
+    /// The token that the last message went with.
+    sent: str = "",
+    session: str = "",
+    version: str = "",
+    inbox: Vec<std.json.Value> = [],
+    timeout_ms: u64,
+}
+
+fn Web.open(home: str, server: Server, timeout_ms: u64) -> Web needs { std.sys.Env } {
+    let given = agent.child(server.spec, "headers")
+    let headers = [(k.clone(), expand(plain(agent.child(given, k)))) for k in agent.keys_of(given)]
+    Web {
+        home: home.clone(), name: server.name.clone(), url: agent.field(server.spec, "url"),
+        spec: server.spec.clone(), timeout_ms,
+        signs_in: !headers.any({ h => std.text.ascii_lower_str(h.0) == "authorization" }),
+        headers,
+    }
+}
+
+fn Web.send(mut w: Web, message: std.json.Value) needs { agent.Machine } fails { Problem } {
+    let refused = try { w.post(message)? }
+    let .Err(why) = refused else { return }
+    if why.status != 401 || !w.signs_in { fail why }
+    // No sign-in yet, or the token is refused: use another call's new token, renew it, or sign in. Then the message
+    // goes once more.
+    let may_ask = !why.challenge.is_empty() && (std.sys.Env.var("FREEHAND_MCP_AUTOLOGIN") ?? "") != "0"
+    let token = renew(w.home, w.name, w.url, w.spec, w.sent, why.challenge, may_ask) catch {
+        Problem { message: text, .. } => fail Problem { message: "${why.message}\nSigning in failed: $text", status: 401 },
+    }
+    if token.is_empty() {
+        fail Problem {
+            message: "${why.message}\nThe server asks for a sign-in; run `${own_command()} login ${w.name}`.",
+            status: 401,
+        }
+    }
+    w.post(message)?
+}
+
+priv fn Web.post(mut w: Web, message: std.json.Value) needs { agent.Machine } fails { Problem } {
+    let req = http.ClientRequest.post(w.url).with_json_body(message.encode()).with_timeout(http.ClientTimeout {
+        connect_ms: w.timeout_ms, headers_ms: w.timeout_ms, total_ms: 0, idle_ms: w.timeout_ms,
+    })
+    w.sent = if w.signs_in { access_token(w.home, w.name, w.url, w.spec)? } else { "" }
+    let ready = try {
+        let r = (move req).with_header("Accept", "application/json, text/event-stream")?
+        r = (move r).with_header("User-Agent", "$CLIENT/$VERSION")?
+        for (k, v) in w.headers { r = (move r).with_header(k, v)? }
+        if !w.sent.is_empty() { r = (move r).with_header("Authorization", "Bearer ${w.sent}")? }
+        if !w.session.is_empty() { r = (move r).with_header("Mcp-Session-Id", w.session)? }
+        if !w.version.is_empty() { r = (move r).with_header("MCP-Protocol-Version", w.version)? }
+        r
+    } catch { _ => fail Problem { message: "a header for this server is not valid" } }
+    let s = http.HttpStream.open(ready, http.StreamConfig { allow_http: true, allow_private_ips: true }) catch {
+        e => fail unreachable(w.url, w.timeout_ms, e),
+    }
+    defer http.HttpStream.close(move s)
+    if s.is_redirect() {
+        // Following it would send the configured headers to an address that the person did not give.
+        fail Problem { message: agent.joined([
+            "the server redirected (HTTP ${s.status()}) to ${s.header("Location") ?? "another address"}; redirects are ",
+            "not followed, because the configured headers are for this address only. Check the complete endpoint with ",
+            "the service provider before changing the server's address",
+        ]) }
+    }
+    if !s.is_ok() {
+        let said = match try s.read_all_text() {
+            .Ok(body) => if body.trim().is_empty() { "" } else { ": ${agent.head(body, 500).trim()}" },
+            // The status says enough when the rest is lost.
+            .Err(_) => "",
+        }
+        fail Problem {
+            message: "the server answered HTTP ${s.status()}$said", status: s.status().to_u64(),
+            challenge: bearer_challenge(s.headers().get_all("WWW-Authenticate")),
+        }
+    }
+    if s.header("Mcp-Session-Id") is .Some(id) { w.session = id.clone() }
+    if !(s.header("Content-Type") ?? "").contains("text/event-stream") {
+        w.take(s.read_all_text() catch { e => fail unreachable(w.url, w.timeout_ms, e) })
+        return
+    }
+    let events = agent.Events {}
+    let wanted: Option<u64> = if agent.has(message, "method") { agent.child(message, "id").as_u64() } else { .None }
+    loop {
+        let next = s.next_chunk() catch { e => fail unreachable(w.url, w.timeout_ms, e) }
+        // The last event may come without the empty line that ends it.
+        let chunk = next ?? std.bytes.of_str("\n\n")
+        for (_name, data) in events.feed(chunk.view_of()) { w.take(data) }
+        // The stream may stay open after the answer.
+        if next.is_none() || (wanted.is_some() && w.inbox.any({ m => answers(m, wanted) })) { return }
+    }
+}
+
+priv fn answers(m: std.json.Value, wanted: Option<u64>) -> bool {
+    agent.child(m, "id").as_u64() == wanted && !agent.has(m, "method") && (agent.has(m, "result") || agent.has(m, "error"))
+}
+
+priv fn Web.take(mut w: Web, text: str) {
+    let v = std.json.Value.parse(text) ?? .Null
+    if v.is_object() { w.inbox.push(v.clone()) }
+    if v.is_array() { for m in agent.elements(v) { if m.is_object() { w.inbox.push(m.clone()) } } }
+}
+
+fn unreachable(url: str, timeout_ms: u64, e: http.ClientError) -> Problem {
+    let detail = match e {
+        .Request { kind, .. } => {
+            if kind is .Timeout { .. } {
+                return Problem { message: "no answer from the server in ${seconds(timeout_ms)} seconds" }
+            }
+            std.text.show(kind)
+        },
+        .Response { kind, .. } => std.text.show(kind),
+    }
+    Problem { message: "could not reach $url ($detail)" }
+}
+
+priv fn Web.step(mut w: Web, s: Step) -> std.json.Value needs { agent.Machine } fails { Problem } {
+    if s is .Send { message } {
+        w.send(message)?
+        return .Null
+    }
+    if w.inbox.is_empty() {
+        fail Problem { message: "the server's answer did not hold the reply that was asked for" }
+    }
+    let first = w.inbox[0].clone()
+    w.inbox = w.inbox.slice(1, w.inbox.len())
+    first
+}
+
+fn ask_http(home: str, server: Server, what: Ask, timeout_ms: u64) -> std.json.Value
+    needs { agent.Machine } fails { Problem } {
+    let w = Web.open(home, server, timeout_ms)
+    let t = Talk {}
+    let told = t.request("initialize", hello(), { s => w.step(s)? })?
+    let version = agent.field(told, "protocolVersion")
+    w.version = if version.is_empty() { PROTOCOL } else { version }
+    w.send(rpc("notifications/initialized", .Null, .None))?
+    t.answer(what, { s => w.step(s)? })?
+}
