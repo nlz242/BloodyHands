@@ -162,6 +162,8 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
         .Inside => read_inside(mut s),
         .ReadSummaries => read_summaries(mut s),
         .SaveSummaries(v) => save_summaries(mut s, v)?,
+        .ReadNetwork => read_network(mut s),
+        .SaveNetwork(v) => save_network(mut s, v)?,
         .Server(t) => do_servers(mut s, t, w.clock.elapsed_ms()),
         .Skills => s.skills.all = own_skills(s.home),
         .SaveSkill { name, text } => {

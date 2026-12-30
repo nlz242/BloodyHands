@@ -164,6 +164,7 @@ priv fn general(s: State, k: Look, mut v: ui.View<Msg>) {
             switch(mut v, "on", "When a reply is ready", s.settings.notify, k, .Notify(!s.settings.notify))
         }
     }
+    network_form(s, k, mut v)
 }
 
 /// The languages, four in a row, after the system's own.

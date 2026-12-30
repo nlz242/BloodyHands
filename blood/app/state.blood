@@ -51,6 +51,7 @@ pub enum Msg {
     /// Lists more of what the model has in view.
     MoreInside
     Summary(SummaryMsg)
+    Network(NetworkMsg)
     TogglePanel
     Files(FileMsg)
     /// Opens a file in the Files page.
@@ -172,6 +173,8 @@ pub enum Task {
     Inside
     ReadSummaries
     SaveSummaries(std.json.Value)
+    ReadNetwork
+    SaveNetwork(std.json.Value)
     Server(ServerTask)
     Link(LinkTask)
     Manage(ManageTask)
@@ -193,6 +196,7 @@ pub struct State {
     pub tab: Panel = .Files,
     pub inside: Inside = Inside {},
     pub summaries: SummaryPage = SummaryPage {},
+    pub network: NetworkPage = NetworkPage {},
     /// How full the open conversation's context is, such as "12.3K of 200K tokens in context".
     pub room: str = "",
     pub files: Browser = Browser {},
@@ -436,6 +440,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.doomed = ""
             s.todo.push(.Refresh)
             if section is .Skills { s.todo.push(.Skills) }
+            if section is .General && s.network.open { s.todo.push(.ReadNetwork) }
             if section is .Context {
                 s.summaries.said = ""
                 s.todo.push(.ReadSummaries)
@@ -565,6 +570,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Panel(page) => s.show_panel(page),
         .MoreInside => s.inside.shown += PIECES,
         .Summary(m) => s.on_summaries(move m),
+        .Network(m) => s.on_network(move m),
         .TogglePanel => s.show_panel(if s.has_panel() { .None } else { s.tab }),
         .Files(m) => s.on_files(move m),
         .Terminal(m) => {

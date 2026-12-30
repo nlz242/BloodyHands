@@ -1,0 +1,170 @@
+/// "Commands and network", at the end of the General page: how long commands may run, and what happens when a request
+/// fails or a reply breaks off.
+namespace bloodyhands
+
+pub struct NetworkPage {
+    pub open: bool = false,
+    pub timeout: ui.TextField = ui.TextField {},
+    pub requests: ui.TextField = ui.TextField {},
+    pub streams: ui.TextField = ui.TextField {},
+    pub silence: ui.TextField = ui.TextField {},
+    pub budget: ui.TextField = ui.TextField {},
+    /// Keep trying while there is no connection.
+    pub waits: bool = true,
+    /// Which variables commands see, as JSON.
+    pub policy: ui.TextField = ui.TextField {},
+    pub said: str = "",
+}
+
+@derive(Copy, Eq)
+pub enum NetworkBox { Timeout, Requests, Streams, Silence, Budget, Policy }
+
+pub enum NetworkMsg {
+    Open
+    Type(NetworkBox, ui.FieldChange)
+    Waits(bool)
+    Save
+}
+
+/// The settings of this page, as settings.json and a conversation's config.json name them.
+pub fn network_settings() -> Vec<str> {
+    agent.joined([
+        "bash_timeout_s request_max_retries stream_max_retries stream_idle_timeout_ms retry_budget_s ",
+        "unbounded_connection_retries shell_environment_policy",
+    ]).split(" ")
+}
+
+pub fn NetworkPage.fill(mut p: NetworkPage, v: std.json.Value) {
+    p.timeout.set(as_typed(v, "bash_timeout_s"))
+    p.requests.set(as_typed(v, "request_max_retries"))
+    p.streams.set(as_typed(v, "stream_max_retries"))
+    p.silence.set(as_typed(v, "stream_idle_timeout_ms"))
+    p.budget.set(as_typed(v, "retry_budget_s"))
+    p.policy.set(as_typed(v, "shell_environment_policy"))
+    p.waits = agent.child(v, "unbounded_connection_retries").as_bool() ?? true
+}
+
+/// The settings as they are written on the page. An empty box is null, which stands for the usual value.
+pub fn NetworkPage.values(p: NetworkPage) -> std.json.Value fails { providers.Refused } {
+    let o = std.json.object()
+    for (name, typed) in [("bash_timeout_s", p.timeout.value.clone()), ("request_max_retries", p.requests.value.clone()),
+        ("stream_max_retries", p.streams.value.clone()), ("stream_idle_timeout_ms", p.silence.value.clone()),
+        ("retry_budget_s", p.budget.value.clone())] {
+        let said = typed.trim()
+        // What is not a number is kept as text, which is refused with the reason.
+        o.push(name, if said.is_empty() { .Null } else { std.json.Value.parse(said) ?? agent.text(said) })
+    }
+    o.push("unbounded_connection_retries", agent.flag(p.waits))
+    let policy = p.policy.value.trim()
+    let read: std.json.Value = if policy.is_empty() { .Null } else { std.json.Value.parse(policy) ?? agent.text(policy) }
+    if !policy.is_empty() && !read.is_object() {
+        fail .Invalid { reason: "The shell environment policy must be JSON." }
+    }
+    o.push("shell_environment_policy", read)
+    let out = o.finish()
+    providers.check_advanced(out)?
+    out
+}
+
+pub fn State.on_network(mut s: State, move m: NetworkMsg) {
+    s.network.said = ""
+    s.notice = ""
+    match move m {
+        .Open => {
+            s.network.open = !s.network.open
+            if s.network.open { s.todo.push(.ReadNetwork) }
+        },
+        .Type(b, change) => match b {
+            .Timeout => { let _ = s.network.timeout.apply_change(change) },
+            .Requests => { let _ = s.network.requests.apply_change(change) },
+            .Streams => { let _ = s.network.streams.apply_change(change) },
+            .Silence => { let _ = s.network.silence.apply_change(change) },
+            .Budget => { let _ = s.network.budget.apply_change(change) },
+            .Policy => { let _ = s.network.policy.apply_change(change) },
+        },
+        .Waits(on) => s.network.waits = on,
+        .Save => {
+            let v = try { s.network.values()? } catch {
+                providers.Refused.Invalid { reason } => { s.notice = reason; return },
+            }
+            s.todo.push(.SaveNetwork(v))
+        },
+    }
+}
+
+pub fn read_network(mut s: State) needs { std.sys.Fs } { s.network.fill(json_at("${s.home}/settings.json")) }
+
+pub fn save_network(mut s: State, v: std.json.Value) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all = settings_file(s.home)?
+    for k in network_settings() {
+        let x = agent.child(v, k)
+        if x.is_null() { all = agent.without(all, k) } else { agent.put(mut all, k, x) }
+    }
+    let _ = agent.write_json("${s.home}/settings.json", all)?
+    s.network.said = "Saved for new conversations"
+}
+
+/// Gives a new conversation what was saved on this page. A value that could not be saved here is left out.
+pub fn with_network(mut cfg: std.json.Value, saved: std.json.Value) {
+    for k in network_settings() {
+        let x = agent.child(saved, k)
+        if x.is_null() { continue }
+        let one = std.json.object()
+        one.push(k, x.clone())
+        let fits = try { providers.check_advanced(one.finish())?; true } catch { providers.Refused.Invalid { .. } => false }
+        if fits { agent.put(mut cfg, k, x) }
+    }
+}
+
+pub fn network_form(s: State, k: Look, mut v: ui.View<Msg>) {
+    let p = s.network
+    v.row("net-open", ui.Box { pad: ui.Insets { left: 0.0, top: 18.0, right: 0.0, bottom: 0.0, specified: true } }) {
+        mut v =>
+        let st = v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(0.0, 0.0) })
+        v.row("in", ui.Box { h: .Fixed(32.0), gap: 8.0, align: .Center, style: st }) { mut v =>
+            v.on_click(.Network(.Open))
+            one_line(mut v, "text", k.say("Commands and network"), k.t16_strong)
+            icon(mut v, "icon", if p.open { "up" } else { "down" }, 15.0, k.p.muted)
+        }
+    }
+    if !p.open { return }
+    card(mut v, "net", k) { mut v =>
+        let boxes: Vec<(NetworkBox, str, str, str, ui.TextField, str)> = [
+            (.Timeout, "Command timeout", "How long one shell command may run", "s", p.timeout.clone(), "120"),
+            (.Requests, "Request retries", "When a request fails", "", p.requests.clone(), "4"),
+            (.Streams, "Reconnects", "When a reply's stream breaks", "", p.streams.clone(), "5"),
+            (.Silence, "Silence before reconnecting", "", "ms", p.silence.clone(), "300000"),
+            (.Budget, "Retry wait budget", "Optional; excludes request time", "s", p.budget.clone(), ""),
+        ]
+        for i in 0..boxes.len() {
+            let (which, title, note, unit, field, usual) = boxes[i].clone()
+            setting(mut v, "box-$i", title, note, k) { mut v =>
+                let st = field_style(mut v, field.value.is_empty(), k)
+                v.text_field("box", usual, field, ui.FieldSpec { w: .Fixed(100.0), style: st }) { move c =>
+                    Msg.Network(.Type(which, move c))
+                }
+                v.on_key(.Enter, ui.Mods {}, .Network(.Save))
+                v.on_key(.Escape, ui.Mods {}, .Close)
+                v.text_box("unit", unit, .Fixed(22.0), .Hug, k.t13_muted)
+            }
+            line(mut v, "line-$i", k)
+        }
+        let title = "Wait for the network"
+        setting(mut v, "waits", title, "Keep retrying while the connection is down", k) { mut v =>
+            switch(mut v, "on", title, p.waits, k, .Network(.Waits(!p.waits)))
+        }
+    }
+    v.text("policy-name", k.say("Shell environment policy"), k.t14_strong)
+    let st = field_style(mut v, p.policy.value.is_empty(), k)
+    v.text_field("policy", "{\"inherit\": \"core\"}", p.policy, ui.FieldSpec { style: st }) { move c =>
+        Msg.Network(.Type(.Policy, move c))
+    }
+    v.on_key(.Enter, ui.Mods {}, .Network(.Save))
+    v.on_key(.Escape, ui.Mods {}, .Close)
+    v.text("policy-note", k.say("Which variables commands see (JSON)"), k.t13_muted)
+    v.row("net-end", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        v.text_box("said", k.say(if p.said.is_empty() { "New conversations use these." } else { p.said }), .Fill, .Hug,
+            k.t13_muted)
+        push_button(mut v, "save", "Save", .Primary, k, .Network(.Save))
+    }
+}

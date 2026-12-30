@@ -126,12 +126,13 @@ blood = [
 ]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
-# The Models, Workspaces and About pages. Gateways and the retry settings are not ported. A model's own settings are
+# The Models, Workspaces and About pages. Gateways are not ported. A model's own settings are
 # edited one model at a time, and its limits are not filled in from the catalog: the conversation finds them by itself
 # when the box is empty.
 [[port]]
 upstream = "src/freehand/web/workbench.js"
-blood = ["app/connections.blood", "app/picks.blood", "app/logos.blood", "app/storage.blood", "app/about.blood"]
+blood = ["app/connections.blood", "app/picks.blood", "app/logos.blood", "app/storage.blood", "app/about.blood",
+         "app/network.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 [[port]]
