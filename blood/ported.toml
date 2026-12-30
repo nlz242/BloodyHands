@@ -109,8 +109,8 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 upstream = "src/freehand/web/app.js"
 blood = [
     "app/icons.blood", "app/view.blood", "app/chat.blood", "app/conversation.blood", "app/review.blood",
-    "app/ask.blood", "app/diff.blood", "app/connections.blood", "app/picks.blood", "app/manage.blood", "app/usage.blood",
-    "app/keys.blood", "app/notify.blood",
+    "app/ask.blood", "app/diff.blood", "app/connections.blood", "app/picks.blood", "app/manage.blood",
+    "app/usage.blood", "app/keys.blood", "app/notify.blood",
 ]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
