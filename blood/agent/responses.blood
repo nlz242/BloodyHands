@@ -433,8 +433,8 @@ fn Agent.route(a: Agent, key: str, body: std.json.Value) -> (str, Vec<(str, str)
     let id = dashed(field(a.meta, "session_id"))
     let kind = api_of(a.cfg)
     if kind is .Claude && field(a.cfg, "auth") == GOOGLE {
+        // The version goes in the body here.
         headers.push(("Authorization", "Bearer $key"))
-        headers.push(("anthropic-version", CLAUDE_VERSION))
         let (root, place) = vertex_parts(claude_base(a.cfg)) ?? ("", "")
         let how = if truthy(child(body, "stream")) { "streamRawPredict" } else { "rawPredict" }
         return ("$root$place/publishers/anthropic/models/${percent(field(body, "model"))}:$how", headers)

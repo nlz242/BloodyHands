@@ -109,7 +109,7 @@ test "what cannot work is refused" {
 
 test "services fill in their region, and only with a region" {
     let all = keyed_services()
-    assert all.len() == 21
+    assert all.len() == 23
     let bedrock = service_of("anthropic", "https://bedrock-runtime.eu-west-3.amazonaws.com/anthropic")
     assert bedrock.is_some() && service_of(RESPONSES, "https://api.openai.com/v1").is_some()
     assert service_of("anthropic", "https://bedrock-runtime.x.evil.example/anthropic").is_none()
@@ -117,6 +117,61 @@ test "services fill in their region, and only with a region" {
         assert s.fill("eu-west-3")? == "https://bedrock-runtime.eu-west-3.amazonaws.com/anthropic"
         let moved = try { let _ = s.fill("evil.example/x-1")?; false } catch { Refused.Invalid { .. } => true }
         assert moved
+    }
+    for s in all {
+        if !s.id.starts_with("vertex") { continue }
+        assert s.auth == agent.GOOGLE && s.key_name.is_empty()
+        let at = s.fill("my-project")?
+        assert service_of(s.provider, at) is .Some(x) && x.id == s.id
+        assert (try s.fill("my/project")) is .Err(_) && (try s.fill("")) is .Err(_)
+    }
+}
+
+test "a gateway sends each model where it is spoken, with one key" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("gateway")?
+        defer dir.close_quiet()
+        let home = dir.path().clone()
+        std.sys.write_text("$home/settings.json", "{}")?
+        let own = "{\"provider\":\"openai-chat\",\"api_base\":\"https://old.example/v1\",\"model\":\"m\"}"
+        let id = save(home, Draft { name: "Work", config: parse(own), key: "old", activate: true })?
+        let g = "{\"api_base\":\"https://g.example/v1/\",\"api_key_env\":\"WORK_KEY\",\"accounts\":{\"gw-\":\"team\"}}"
+        let first = connections(home)?.find(id) ?? Connection { id: "", name: "", config: .Null }
+        let config = with_setting(first.config, "", "gateway", parse(g))
+        let _ = save(home, Draft { id: id.clone(), name: "Work", config, key: "new" })?
+        let c = connections(home)?.find(id) ?? first
+        assert c.key_name == "WORK_KEY" && c.signed_by == "saved" && agent.saved_key(home, "WORK_KEY") == "new"
+        assert c.address() == "https://g.example/v1" && c.provider() == RESPONSES
+        for (model, api, base) in [("gpt-6-astra", RESPONSES, "https://g.example/v1"),
+            ("gw-claude-opus-5-5", agent.ANTHROPIC, "https://g.example"),
+            ("gemini-4-neon", agent.CHAT, "https://g.example/v1")] {
+            let set = session_settings(c, model)
+            assert agent.field(set, "provider") == api && agent.field(set, "api_base") == base
+            assert agent.field(set, "api_key_env") == "WORK_KEY" && agent.field(set, "auth") == "api_key"
+            assert agent.field(agent.child(set, "accounts"), "gw-") == "team"
+        }
+        // Without the gateway, its address does not get the key of the one before.
+        let _ = save(home, Draft { id: id.clone(), name: "Work", config: agent.without(c.config, "gateway") })?
+        let left = connections(home)?.find(id) ?? first
+        assert left.signed_by.is_empty() && gateway_of(left.config).is_null()
+        assert agent.child(session_settings(left, "m"), "accounts").is_null()
+        assert refused(home, draft("Name", "{\"auth\":\"google\",\"provider\":\"openai-chat\",\"gateway\":$g}", ""))?
+    }
+}
+
+test "Google's sign-in is only for Vertex AI" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vertex")?
+        defer dir.close_quiet()
+        let home = dir.path().clone()
+        let place = "https://aiplatform.googleapis.com/v1/projects/my-project"
+        for (api, at, works) in [(RESPONSES, "$place/locations/global", false),
+            (agent.ANTHROPIC, "$place/locations/global", true), (agent.ANTHROPIC, place.clone(), false)] {
+            let config = "{\"auth\":\"google\",\"provider\":\"$api\",\"api_base\":\"$at\"}"
+            assert refused(home, draft("Name", config, ""))? != works
+        }
+        // No key is asked for, so none is named.
+        assert !agent.has(connections(home)?.items[1].config, "api_key_env")
     }
 }
 

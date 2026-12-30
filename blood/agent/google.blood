@@ -6,6 +6,7 @@ namespace agent
 /// The setting `auth` of a connection that uses this sign-in.
 pub const GOOGLE: str = "google"
 pub const GOOGLE_LOGIN: str = "Not signed in to Google Cloud. Run `gcloud auth application-default login`."
+/// Where tokens come from, which is also whom a claim is for, wherever it is sent.
 priv const GOOGLE_TOKENS: str = "https://oauth2.googleapis.com/token"
 priv const GOOGLE_SCOPE: str = "https://www.googleapis.com/auth/cloud-platform"
 pub const VERTEX_EXAMPLE: str = "https://aiplatform.googleapis.com/v1/projects/<project>/locations/global"
@@ -58,7 +59,7 @@ pub fn google_token() -> GoogleToken
         [("grant_type", "refresh_token"), ("client_id", field(who, "client_id")),
             ("client_secret", field(who, "client_secret")), ("refresh_token", field(who, "refresh_token"))]
     } else if kind == "service_account" {
-        let signed = signed_claim(who, url, seconds_now().to_u64()) catch { BadKey {} => fail .NeedLogin {
+        let signed = signed_claim(who, seconds_now().to_u64()) catch { BadKey {} => fail .NeedLogin {
             reason: "The service account's key in $path cannot be read.",
         } }
         [("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"), ("assertion", signed)]
@@ -115,7 +116,7 @@ pub struct BadKey {}
 priv fn jwt_part(v: std.json.Value) -> str { std.enc.base64_str(std.bytes.of_str(v.encode()), .UrlNoPad) }
 
 /// What a service account asks for a token with: who it is and for how long, signed with its key (RFC 7523).
-fn signed_claim(who: std.json.Value, url: str, now: u64) -> str fails { BadKey } {
+fn signed_claim(who: std.json.Value, now: u64) -> str fails { BadKey } {
     let head = std.json.object()
     head.push("alg", text("RS256"))
     head.push("typ", text("JWT"))
@@ -123,7 +124,7 @@ fn signed_claim(who: std.json.Value, url: str, now: u64) -> str fails { BadKey }
     let claim = std.json.object()
     claim.push("iss", child(who, "client_email"))
     claim.push("scope", text(GOOGLE_SCOPE))
-    claim.push("aud", text(url))
+    claim.push("aud", text(GOOGLE_TOKENS))
     claim.push("iat", count(now))
     claim.push("exp", count(now + 3600))
     let said = "${jwt_part(head.finish())}.${jwt_part(claim.finish())}"
@@ -148,6 +149,26 @@ priv fn der_at(raw: [u8], at: u64) -> Der fails { BadKey } {
     }
     if size > raw.len() - from { fail BadKey {} }
     Der { tag: raw[at], from, to: from + size }
+}
+
+priv fn natural(raw: [u8]) -> std.bigint.BigInt {
+    std.bigint.BigInt.parse_radix(std.enc.hex_str(raw), 16) ?? std.bigint.BigInt.zero()
+}
+
+/// base^exp mod n, as many bytes as `n`. The time it takes depends on the key, which stays on this computer: a claim
+/// is signed about once an hour, and only Google sees when.
+priv fn raised(base: [u8], exp: [u8], n: [u8]) -> Vec<u8> {
+    let (m, x) = (natural(n), natural(base))
+    let acc = std.bigint.BigInt.one()
+    for b in exp {
+        for i in 0..8 {
+            acc = acc.mul(acc).rem(m) ?? std.bigint.BigInt.zero()
+            if (b.to_u64() >> (7 - i)) & 1 == 1 { acc = acc.mul(x).rem(m) ?? std.bigint.BigInt.zero() }
+        }
+    }
+    let digits = acc.to_str_radix(16)
+    while digits.len() < n.len * 2 { digits = "0$digits" }
+    std.enc.hex_decode_vec(digits) ?? []
 }
 
 /// Signs with RSASSA-PKCS1-v1_5 and SHA-256. The key is a PKCS #8 file, as Google gives it.
@@ -184,8 +205,7 @@ fn rsa_sign(pem: str, said: str) -> Vec<u8> fails { BadKey } {
     for b in [0x30u8, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04,
         0x20] { block.push_byte(b) }
     for i in 0..32 { block.push_byte(digest[i]) }
-    let out = std.bytes.Bytes.new()
-    tls.rsa_modpow(block.view_of(), d, n, mut out)
+    let out = raised(block.view_of(), d, n)
     // A damaged key gives a signature that nobody accepts.
     tls.rsa_pkcs1_verify(n, e, .Sha256, digest, out.view_of()) catch { tls.BadSignature {} => fail BadKey {} }
     out.view_of().to_vec()

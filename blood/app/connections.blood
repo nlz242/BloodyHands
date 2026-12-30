@@ -337,12 +337,13 @@ priv fn Links.with_boxes(l: Links) -> std.json.Value fails { providers.Refused }
     for (name, typed) in [("context_window", l.window.value.clone()),
         ("max_output_tokens", l.most.value.clone()), ("request_extra", l.extra.value.clone()),
         ("gateway", l.gateway.value.clone())] {
-        let about = if name == "gateway" { "" } else { l.about.clone() }
         let said = typed.trim()
         // What is not JSON is kept as text, which is refused with the reason.
         let value: std.json.Value = if said.is_empty() { .Null } else { std.json.Value.parse(said) ?? agent.text(said) }
         if value.is_null() && !said.is_empty() { value = agent.text(said) }
-        out = providers.with_setting(out, about, name, value)
+        out = if name == "gateway" { providers.with_setting(out, "", name, value) } else {
+            providers.with_setting(out, l.about, name, value)
+        }
     }
     let tier = l.tier.value.trim()
     out = providers.with_setting(out, l.about, "service_tier", if tier.is_empty() { .Null } else { agent.text(tier) })

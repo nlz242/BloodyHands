@@ -15,7 +15,7 @@ blood = ["agent/loop.blood", "agent/model.blood", "agent/session.blood", "agent/
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 # The Responses, Chat Completions and Messages APIs. Every transcript is kept as Responses items, and other APIs get a
-# translation. Not ported yet: Vertex AI and WebSocket steering.
+# translation. Not ported yet: WebSocket steering.
 [[port]]
 upstream = "src/freehand/runtime/providers.py"
 blood = ["agent/responses.blood", "agent/chat.blood", "agent/claude.blood"]
@@ -37,11 +37,12 @@ upstream = "src/freehand/runtime/osutil.py"
 blood = ["agent/shell.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
-# Saved connections and the services known by name. Not ported: Vertex AI, Cloudflare's gateway, and the
+# Saved connections and the services known by name. Not ported: Cloudflare's gateway and the
 # questions of the command line.
 [[port]]
 upstream = "src/freehand/connections.py"
-blood = ["providers/connections.blood", "providers/services.blood", "providers/advanced.blood"]
+blood = ["providers/connections.blood", "providers/services.blood", "providers/advanced.blood",
+         "providers/gateway.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 [[port]]
@@ -56,11 +57,11 @@ upstream = "src/freehand/session.py"
 blood = ["app/store.blood", "app/context.blood", "app/skills.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
-# Saved keys, the ChatGPT sign-in and its renewal, and the list of models of a service. Not ported: Google's sign-in for
-# Vertex AI.
+# Saved keys, the ChatGPT sign-in and its renewal, Google Cloud's sign-in, and the list of models of a service. Google's
+# library is not used, so the metadata server of a Google machine and federated sign-ins are not ported.
 [[port]]
 upstream = "src/freehand/runtime/auth.py"
-blood = ["agent/models.blood", "agent/signin.blood", "providers/login.blood"]
+blood = ["agent/models.blood", "agent/signin.blood", "agent/google.blood", "providers/login.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 # What is known about models offline: their windows and the efforts they take. agent/model_data.py writes
@@ -127,7 +128,7 @@ blood = [
 ]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
-# The Models, Workspaces and About pages. Gateways are not ported. A model's own settings are
+# The Models, Workspaces and About pages. A model's own settings are
 # edited one model at a time, and its limits are not filled in from the catalog: the conversation finds them by itself
 # when the box is empty.
 [[port]]
