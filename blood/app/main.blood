@@ -40,10 +40,14 @@ priv fn window() -> u8 needs { Files, pty.PtySys, std.os.Libc, std.sys.Net, std.
             }
             if !s.greeted { sh.every("greet", std.time.millis(1), .Greet) }
             if s.toast is .Some(t) { sh.every("toast-${t.n}", std.time.seconds(6), .Manage(.Untoast)) }
+            if s.unsaved { sh.every("drafts", std.time.seconds(2), .KeepDrafts) }
             sh.every("minute", std.time.seconds(60), .Minute)
         },
         { _w, s, mut v => draw(s, mut v) },
-        { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) },
+        { mut s, move msg, mut cmds =>
+            if !(msg is .Tick | .Minute | .Greet | .KeepDrafts) { s.unsaved = true }
+            update(mut s, move msg, mut cmds)
+        },
     ) {
         if !r.is_open(ui.app.MAIN) {
             if !opened { return 2 }
@@ -74,6 +78,9 @@ priv fn window() -> u8 needs { Files, pty.PtySys, std.os.Libc, std.sys.Net, std.
         if s.over is .Row && s.menu_y.is_none() { place_row_menu(mut r, mut s) }
         if s.finder.reveal > 0 { reveal_hit(mut r, mut s) }
         if s.links.reveal { show_picked(mut r, mut s) }
+    }
+    try { save_drafts(mut s)? } catch {
+        std.sys.IoError { path, kind } => std.sys.Stdio.eprintln("${kind.message()}: $path"),
     }
     // Without a window nobody can see or stop what the agent does.
     for id in s.working {
@@ -149,7 +156,13 @@ priv fn follow(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, last: f32) 
     if slot.session.scene.scroll_range_of(id) is .Some(range) {
         most = range.most
         let at = slot.session.scene.scroll_of(id)
-        if most == last { s.follow = at >= most - 4.0 }
+        let was = s.follow
+        if most == last { s.follow = at >= most - 4.0 } else if !s.follow && most > last { s.fresh = true }
+        if s.to_end { s.follow = true }
+        s.to_end = false
+        if s.follow { s.fresh = false }
+        // The way back to the end comes or goes.
+        if s.follow != was { slot.session.invalidate(); r.wake_now() }
         if s.follow && at < most {
             let now = slot.session.scene.now_ns
             let _ = slot.session.scene.eph.scroll_by(id, most - at, most, now)

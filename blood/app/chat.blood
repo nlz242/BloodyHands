@@ -59,7 +59,7 @@ priv fn start(s: State, k: Look, mut v: ui.View<Msg>) {
             v.on_click(.Places)
             icon(mut v, "icon", "folder", 16.0, k.p.muted)
             let name = if s.place.is_empty() { "Conversation" } else { s.project_name(s.place) }
-            v.text_box("name", k.say(name), .Hug, .Hug, k.t14_strong)
+            v.text_box("name", if s.place.is_empty() { k.say(name) } else { name }, .Hug, .Hug, k.t14_strong)
             icon(mut v, "open", "down", 14.0, k.p.muted)
         }
         v.spacer("s2", .Fixed(1.0), .Fixed(16.0))
@@ -159,6 +159,7 @@ priv fn composer_box(s: State, k: Look, mut v: ui.View<Msg>) {
                 "Enter sends at the model's next step · Ctrl+Enter sends when it is done · Shift+Enter new line"
             } else { "Enter sends · Shift+Enter new line · Commands run on this computer without asking first" }
             one_line(mut v, "text", k.say(hint), k.t12_faint)
+            branch_chip(s, k, mut v)
         }
     }
 }

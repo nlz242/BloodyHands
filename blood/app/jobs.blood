@@ -32,6 +32,8 @@ pub enum Chore {
     Health, Repair,
     /// Looks for the words in `path` in what was said in every conversation.
     Seek,
+    /// Copies the conversation's own `folder` to the new folder `path`.
+    Promote,
 }
 
 @derive(std.Json)
@@ -141,7 +143,7 @@ pub fn do_job(name: str) -> u8 needs { agent.Machine } {
 pub fn carry_out(home: str, j: Job) -> Answer needs { agent.Machine } {
     try {
         let apart = j.chore is .Status | .Summary | .FilePatch | .CommitPatch | .Act | .Title | .Suggest
-            | .Limits | .Codex | .Storage | .Clean | .Health | .Repair | .Seek
+            | .Limits | .Codex | .Storage | .Clean | .Health | .Repair | .Seek | .Promote
         if !apart { settle(session_dir(home, j.session))? }
         match j.chore {
             .Status => Answer { status: .Some(gitflow.git_status(j.folder)?) },
@@ -162,6 +164,10 @@ pub fn carry_out(home: str, j: Job) -> Answer needs { agent.Machine } {
             .Limits => { let _ = providers.read_limits(home)?; Answer {} },
             .Codex => Answer { problem: providers.install_codex() },
             .Seek => Answer { said: said(home, j.path) },
+            .Promote => {
+                let (text, problem) = promote(home, j.folder, j.path)?
+                Answer { text, problem }
+            },
             .Storage => Answer { storage: .Some(measure(home)) },
             .Health => Answer { health: .Some(health(home)) },
             .Repair => {

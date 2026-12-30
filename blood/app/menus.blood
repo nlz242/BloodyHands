@@ -104,6 +104,10 @@ priv fn place_menu(s: State, k: Look, mut v: ui.View<Msg>) {
             let sign = if on { "check" } else { "folder" }
             own_row(mut v, i + 1, sign, folder_name(all[i]), path_end(all[i]), on, k, .NewIn(all[i].clone()))
         }
+        if !s.place.is_empty() && s.git.status.is_some() && s.git.folder == s.place {
+            choice_row(mut v, 7, "branch", "New isolated worktree…", "", false, k,
+                .Git(.Do { action: "worktree-add", name: "" }))
+        }
         line(mut v, "line", k)
         v.row("typed", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets.all(6.0) }) { mut v =>
             let field = field_style(mut v, s.folder.value.is_empty(), k)

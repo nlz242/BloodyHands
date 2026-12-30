@@ -303,3 +303,10 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 upstream = "src/freehand/web/i18n.js"
 blood = ["words/words.blood", "words/build.py", "app/language.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# Drafts that outlive the app, back to the latest reply, the branch below the box, and copying a workspace to a project.
+# Moving its files, which empties the workspace, is not ported.
+[[port]]
+upstream = "src/freehand/workbench.py"
+blood = ["app/keep.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"

@@ -197,9 +197,8 @@ priv fn appearance(s: State, k: Look, mut v: ui.View<Msg>) {
     heading(mut v, "h1", "Theme and spacing", k)
     card(mut v, "theme", k) { mut v =>
         setting(mut v, "colours", "Theme", "", k) { mut v =>
-            segments(mut v, "pick", ["Light", "Dark"], if s.settings.light { 0 } else { 1 }, false, k) { i =>
-                .Light(i == 0)
-            }
+            segments(mut v, "pick", ["Light", "Dark", "System"],
+                if s.settings.auto { 2 } else if s.settings.light { 0 } else { 1 }, false, k) { i => .Theme(i) }
         }
         line(mut v, "l1", k)
         setting(mut v, "density", "Density", "Room between the lines of lists", k) { mut v =>

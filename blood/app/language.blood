@@ -12,16 +12,8 @@ pub fn Settings.said(s: Settings, text: str) -> str { words.translated(words.pla
 pub fn system_language() -> str needs { std.sys.Env, std.sys.Process } {
     if std.os.target() is .Windows {
         // The language of Windows itself, which only stands here once more than one is installed, then that of its dates.
-        let at = "HKCU\\Control Panel"
-        for (key, name) in [("$at\\Desktop", "PreferredUILanguages"), ("$at\\International", "LocaleName")] {
-            let c = std.sys.command("reg.exe")
-            for x in ["query", key.clone(), "/v", name.clone()] { std.sys.arg(mut c, x) }
-            std.sys.timeout(mut c, 3_000_000_000)
-            let out = std.sys.Process.run_status(c) catch { std.sys.IoError { .. } => continue }
-            let tag = tag_in(out.stdout)
-            if !tag.is_empty() { return tag }
-        }
-        return ""
+        let own = registry("Control Panel\\Desktop", "PreferredUILanguages")
+        return if own.is_empty() { registry("Control Panel\\International", "LocaleName") } else { own }
     }
     for name in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         let tag = std.sys.Env.var(name) ?? ""
@@ -39,4 +31,26 @@ pub fn tag_in(said: str) -> str {
         return rest[rest.len() - 1].split("\\0")[0].trim().clone()
     }
     ""
+}
+
+/// Whether the system's own windows are light.
+pub fn system_light() -> bool needs { std.sys.Process } {
+    if std.os.target() is .Windows {
+        let at = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
+        return registry(at, "AppsUseLightTheme") == "0x1"
+    }
+    let c = std.sys.command("gsettings")
+    for x in ["get", "org.gnome.desktop.interface", "color-scheme"] { std.sys.arg(mut c, x) }
+    std.sys.timeout(mut c, 3_000_000_000)
+    let out = std.sys.Process.run_status(c) catch { std.sys.IoError { .. } => return false }
+    out.stdout.contains("prefer-light")
+}
+
+/// A value of this person's part of the Windows registry, or "".
+priv fn registry(key: str, name: str) -> str needs { std.sys.Process } {
+    let c = std.sys.command("reg.exe")
+    for x in ["query", "HKCU\\$key", "/v", name.clone()] { std.sys.arg(mut c, x) }
+    std.sys.timeout(mut c, 3_000_000_000)
+    let out = std.sys.Process.run_status(c) catch { std.sys.IoError { .. } => return "" }
+    tag_in(out.stdout)
 }

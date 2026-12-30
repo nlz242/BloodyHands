@@ -104,12 +104,14 @@ pub fn read_attached(home: str, path: str, limit: u64) -> Attached
     Attached { name, kind: .Text, path: path.clone(), text: agent.unix_lines(text) }
 }
 
-/// Removes the pictures of messages that were never sent, a day after they were attached.
-pub fn sweep_attached(home: str, now: i64) needs { std.sys.Fs } {
+/// Removes the pictures of messages that were never sent, a day after they were attached. Those in `keep` are in a message that
+/// is still being written.
+pub fn sweep_attached(home: str, now: i64, keep: Vec<str>) needs { std.sys.Fs } {
     for folder in [kept_folder(home), agent.native("$home/attached/image-blobs")] {
         let found = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => continue }
         for e in found {
             let path = agent.native("$folder/${e.name}")
+            if keep.contains(path) { continue }
             // One that cannot be removed now is removed another time.
             let _ = try {
                 let x = std.sys.Fs.stat(path)?
@@ -182,6 +184,7 @@ pub fn State.give_back(mut s: State, text: str, pictures: Vec<str>) {
     for p in pictures { files.push(Attached { name: "image", kind: .Picture, path: p.clone() }) }
     for x in s.attached { files.push(x.clone()) }
     s.attached = files
+    s.unsaved = true
 }
 
 /// What a message without words says.
@@ -266,6 +269,7 @@ pub fn attach(mut s: State, paths: Vec<str>) needs { std.sys.Fs } {
                 why = "a message takes at most $MOST_PICTURES pictures"
             } else if !(x.kind is .Local && s.attached.contains(x)) {
                 s.attached.push(Attached { name: name.clone(), ..x.clone() })
+                s.unsaved = true
             }
         }
         if !why.is_empty() { problems.push("$name: $why") }

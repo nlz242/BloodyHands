@@ -633,6 +633,7 @@ priv fn take_settings(mut s: State) needs { Files } fails { std.sys.IoError, pro
     let on = s.links.active.clone()
     let new = load_settings(s.home)
     new.system = s.settings.system.clone()
+    if new.auto { new.light = s.settings.light }
     let offered = if s.links.answer(on) is .Some(x) { x.models.clone() } else { [] }
     new.found = if offered.contains(new.model) { new.model.clone() } else { "" }
     s.settings = new

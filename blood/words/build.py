@@ -166,8 +166,8 @@ def main() -> int:
     what = sys.argv[1] if len(sys.argv) > 1 else ""
     if what == "missing":
         known = catalogs()[sys.argv[2]]
-        skip = set((HERE / "own" / "not_words.txt").read_text(encoding="utf-8").splitlines())
-        gone = [t for t in texts() if t not in known and t.replace("\n", "\\n") not in skip]
+        # Commands, names of settings and the like are among them too: only a person can tell.
+        gone = [t for t in texts() if t not in known and (" " in t or t[:1].isupper())]
         print(json.dumps(dict.fromkeys(gone, ""), ensure_ascii=False, indent=1))
         return 0
     new = lists()

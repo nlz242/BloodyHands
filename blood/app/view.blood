@@ -16,7 +16,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             if s.has_panel() { side_panel(s, k, mut v) }
         }
         match s.over {
-            .None => if !s.hints.shown.is_empty() { hint_list(s, k, mut v) } else { limits_hint(s, k, mut v) },
+            .None => if !s.hints.shown.is_empty() { hint_list(s, k, mut v) } else {
+                latest_button(s, k, mut v)
+                limits_hint(s, k, mut v)
+            },
             .Search => search_box(s, k, mut v),
             .Models => model_menu(s, k, mut v),
             .Places => place_menu(s, k, mut v),
@@ -212,6 +215,9 @@ pub fn activity_page(s: State, k: Look, mut v: ui.View<Msg>) {
             .Running => s.working.contains(x.id), .Unread => s.is_unread(x.id),
             .Failed => x.failed && !s.working.contains(x.id), .All => true,
         }]
+        if s.showing is .Unread && shown.len() > 1 {
+            quiet_link(mut v, "all-read", "Mark all as read", k, .Manage(.ReadAll))
+        }
         if shown.is_empty() { nothing(s, k, mut v) }
         for x in shown { activity_row(s, x, k, mut v) }
     }

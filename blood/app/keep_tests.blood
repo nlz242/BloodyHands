@@ -1,0 +1,82 @@
+namespace bloodyhands
+
+test "a message that was not sent is there after a restart" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("drafts")?
+        defer std.test.TempDir.close_quiet(move t)
+        let home = agent.native("${t.path()}/home")
+        std.sys.Fs.make_dir_all(home)?
+        let file = agent.native("$home/notes.png")
+        std.sys.write_text(file, "x")?
+        let s = sample()
+        s.home = home.clone()
+        s.turn_to("b")
+        s.draft.set("half a\nsentence")
+        s.attached = [Attached { name: "notes.png", kind: .Picture, path: file.clone() },
+            Attached { name: "gone.png", kind: .Picture, path: "$file.gone" }]
+        s.turn_to("")
+        s.draft.set("a new one")
+        s.drafts.push(Draft { id: "deleted", text: "lost", attached: [] })
+        save_drafts(mut s)?
+        let next = sample()
+        next.home = home.clone()
+        next.current = ""
+        load_drafts(mut next)
+        assert next.draft.text == "a new one" && next.kept_pictures() == [file.clone()]
+        next.turn_to("b")
+        assert next.draft.text == "half a\nsentence" && next.attached.len() == 1
+        // Nothing is left behind once all is sent.
+        next.draft.set("")
+        next.attached = []
+        next.drafts = []
+        next.saved = "x"
+        save_drafts(mut next)?
+        assert !std.sys.Fs.exists(agent.native("$home/drafts.json"))?
+    }
+}
+
+test "the files of a conversation become a project, and nothing is overwritten" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("promote")?
+        defer std.test.TempDir.close_quiet(move t)
+        let home = agent.native("${t.path()}/home")
+        let from = agent.native("$home/workspaces/20261230-101010-abcdef")
+        std.sys.Fs.make_dir_all(agent.native("$from/src"))?
+        std.sys.Fs.make_dir_all(agent.native("$from/.git"))?
+        std.sys.write_text(agent.native("$from/src/a.txt"), "a")?
+        std.sys.write_text(agent.native("$from/.git/HEAD"), "x")?
+        let to = agent.native("${t.path()}/project")
+        assert promote(home, from, to)? == (to.clone(), "")
+        assert agent.read_optional(agent.native("$to/src/a.txt"))? == Option<str>.Some("a")
+        assert !std.sys.Fs.exists(agent.native("$to/.git"))? && std.sys.Fs.exists(agent.native("$from/src/a.txt"))?
+        assert promote(home, from, to)?.1.contains("already")
+        assert promote(home, to, "$to-2")?.1.contains("without a project")
+        assert promote(home, from, agent.native("$from/src/inner"))?.1.contains("outside")
+        assert promote(home, from, agent.native("$to/none/inner"))?.1.contains("does not exist")
+        assert promote(home, from, "inner")?.1 == "Give the whole path."
+    }
+}
+
+test "the way back to the end is there while the person reads further up" {
+    let s = sample()
+    s.current = "b"
+    s.entries.push(.Note { text: "Hello" })
+    s.follow = true
+    let go = ui.key("root").child("latest").child("across").child("middle").child("go")
+    assert scene(s).rect_of(go).is_none()
+    s.follow = false
+    let w = scene(s)
+    assert w.rect_of(go).is_some()
+    w.input_with(mut s, .Activate { id: go }, draw, on)
+    assert s.to_end
+}
+
+test "the theme can follow the system" {
+    let s = sample()
+    let cmds = ui.Cmds.new<Msg>()
+    s.settings.light = false
+    update(mut s, .Theme(2), mut cmds)
+    assert s.settings.auto && s.todo.any({ t => t is .SeeTheme }) && s.todo.any({ t => t is .SaveLook })
+    update(mut s, .Theme(0), mut cmds)
+    assert !s.settings.auto && s.settings.light
+}

@@ -16,6 +16,8 @@ pub enum Then {
     Codex
     /// Deletes a workspace, or data that is no longer needed.
     Workspace(str), Leftovers(Vec<str>)
+    /// Copies the files of a conversation's own folder to a new project.
+    Promote(str)
     /// Starting over from damaged settings.
     Repair
 }
@@ -102,6 +104,7 @@ pub fn State.on_ask(mut s: State, move m: AskMsg) {
                 },
                 .Codex => s.install_codex(),
                 .Repair => s.reset(),
+                .Promote(folder) => s.todo.push(.Job(Job { chore: .Promote, folder, path: typed })),
                 .Workspace(name) => s.clean(name, []),
                 .Leftovers(agreed) => s.clean("", agreed),
                 .Git(asked) => {

@@ -26,6 +26,7 @@ pub fn Worker.open(mut w: Worker, mut s: State, home: str) needs { Files } {
     s.home = home.clone()
     s.settings = load_settings(home)
     s.settings.system = words.language_for(system_language())
+    if s.settings.auto { s.settings.light = system_light() }
     s.scripts.saved = saved_scripts(s.home)
     s.terms.height = s.settings.drawer.to_f64().to_f32()
     s.now = std.time.wall_ns() / 1000000000
@@ -35,7 +36,8 @@ pub fn Worker.open(mut w: Worker, mut s: State, home: str) needs { Files } {
     s.keys = load_keys(home)
     s.zone = clock_offset()
     s.sessions = sessions(home)
-    sweep_attached(home, s.now)
+    load_drafts(mut s)
+    sweep_attached(home, s.now, s.kept_pictures())
     // Old checkpoints. Without this, only disk space is lost.
     let _ = try start_self(["--sweep"])
     do_links(mut s, .Read, 0)
@@ -114,6 +116,8 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
         },
         .Link(t) => do_links(mut s, t, w.clock.elapsed_ms()),
         .SaveLook => save_settings(s.home, s.settings)?,
+        .SeeTheme => if s.settings.auto { s.settings.light = system_light() },
+        .SaveDrafts => save_drafts(mut s)?,
         .SaveKeys => save_keys(s.home, s.keys)?,
         .Use { model, effort } => {
             if s.current.is_empty() {
@@ -263,6 +267,7 @@ priv fn Worker.start(mut w: Worker, mut s: State, message: str, folder: str) nee
     s.working.push(s.current.clone())
     s.draft.set("")
     s.attached = []
+    s.unsaved = true
     if s.panel is .Files { s.list_files() }
     // Shown at once; the journal has it a moment later.
     s.entries.push(.User { text: sent, pictures: [agent.picture_path(dir, p) for p in pictures] })
@@ -343,6 +348,7 @@ priv fn leave(mut s: State, message: str, after: bool) needs { Files } fails { s
     agent.leave_message(dir, agent.Waiting { after, text, pictures })?
     s.draft.set("")
     s.attached = []
+    s.unsaved = true
     s.waiting = agent.waiting(dir)
 }
 
@@ -411,7 +417,7 @@ priv fn Worker.poll(mut w: Worker, mut s: State) needs { Files } fails { std.sys
         refresh(mut s)
         // The turn may have changed the files in view.
         if s.panel is .Files { s.list_files() }
-        if s.panel is .Git { s.read_git() }
+        s.read_git()
         s.read_changes()
     }
     w.running = left
@@ -479,6 +485,7 @@ pub fn State.take_answer(mut s: State, j: Job, move a: Answer) {
         .Storage | .Clean => s.took_storage(j, a),
         .Health | .Repair => s.took_health(j, a),
         .Seek => s.took_seek(j, a),
+        .Promote => if a.problem.is_empty() { s.moved_in(a.text) } else { s.notice = a.problem.clone() },
         // Without a title, the conversation keeps its first line.
         .Title => for x in mut s.sessions {
             if x.id == j.session && !a.text.is_empty() { x.title = a.text.clone() }

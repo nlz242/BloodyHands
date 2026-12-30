@@ -20,6 +20,8 @@ pub struct Settings {
     pub language: str = "",
     pub system: str = "en",
     pub light: bool = false,
+    /// `light` follows the system.
+    pub auto: bool = false,
     pub compact: bool = false,
     /// The size of conversation text, in pixels.
     pub size: u64 = 14,
@@ -69,6 +71,7 @@ pub fn load_settings(home: str) -> Settings needs { std.sys.Fs } {
     let language = agent.field(v, "language")
     if words.is_language(language) { s.language = language }
     s.light = agent.field(v, "theme") == "light"
+    s.auto = agent.field(v, "theme") == "system"
     s.compact = agent.field(v, "density") == "compact"
     s.notify = agent.child(v, "notify").as_bool() ?? true
     s.updates = agent.child(v, "progress_updates").as_bool() ?? true
@@ -95,7 +98,7 @@ pub fn save_settings(home: str, s: Settings) needs { std.sys.Fs } fails { std.sy
     agent.put(mut v, "api_base", agent.text(s.api_base))
     agent.put(mut v, "model_found", agent.text(s.found))
     agent.put(mut v, "language", agent.text(s.language))
-    agent.put(mut v, "theme", agent.text(if s.light { "light" } else { "dark" }))
+    agent.put(mut v, "theme", agent.text(if s.auto { "system" } else if s.light { "light" } else { "dark" }))
     agent.put(mut v, "density", agent.text(if s.compact { "compact" } else { "comfortable" }))
     agent.put(mut v, "notify", agent.flag(s.notify))
     agent.put(mut v, "progress_updates", agent.flag(s.updates))

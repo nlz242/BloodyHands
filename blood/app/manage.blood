@@ -25,6 +25,8 @@ pub enum ManageMsg {
     RemoveProject(str)
     Stop(str)
     Untoast
+    Promote
+    ReadAll
 }
 
 pub enum ManageTask {
@@ -135,6 +137,8 @@ pub fn State.on_manage(mut s: State, move m: ManageMsg, mut cmds: ui.Cmds<Msg>) 
             s.set_unread(id, true)
         },
         .Read(id) => s.set_unread(id, false),
+        .ReadAll => for id in s.side.unread.clone() { s.set_unread(id, false) },
+        .Promote => s.ask_project(),
         .AskTrash(id) => {
             let .Some(x) = s.session(id) else { return }
             if s.cannot_leave(id) { return }
@@ -265,6 +269,7 @@ pub fn session_menu(s: State, x: Session, header: bool, k: Look, mut v: ui.View<
         }
         choice_row(mut v, 13, "", "Open folder", "", false, k, .OpenFolder(x.folder.clone()))
         choice_row(mut v, 14, "", "Copy folder path", "", false, k, .Copy(x.folder.clone()))
+        if header && x.own { choice_row(mut v, 18, "", "Copy the files to a new project…", "", false, k, .Manage(.Promote)) }
         choice_row(mut v, 16, "", "Export as Markdown", "", false, k, .Manage(.Export { id: id.clone(), page: false }))
         choice_row(mut v, 15, "", "Export as a web page", "", false, k, .Manage(.Export { id: id.clone(), page: true }))
         return

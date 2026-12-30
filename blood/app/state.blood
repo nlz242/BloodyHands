@@ -79,7 +79,11 @@ pub enum Msg {
     Use { model: str, effort: str }
     Copy(str)
     Copied
-    Light(bool)
+    /// Light, dark or as the system.
+    Theme(u64)
+    /// Goes to the end of the conversation, and to the list of branches.
+    Latest, Branches
+    KeepDrafts
     Compact(bool)
     Size(u64)
     OpenFolder(str)
@@ -138,6 +142,9 @@ pub enum Task {
     PasteFiles
     Stop(str)
     SaveLook
+    /// Asks the system whether it is light.
+    SeeTheme
+    SaveDrafts
     SaveKeys
     Use { model: str, effort: str }
     OpenFolder(str)
@@ -251,6 +258,13 @@ pub struct State {
     pub attached: Vec<Attached> = [],
     /// The messages being written in the other conversations.
     pub drafts: Vec<Draft> = [],
+    /// Whether they may have changed since they were written to disk, and what was written.
+    pub unsaved: bool = false,
+    pub saved: str = "",
+    /// More came below while the person reads further up.
+    pub fresh: bool = false,
+    /// The person wants to be at the end again.
+    pub to_end: bool = false,
     /// Those sent in this conversation that the model has not read yet.
     pub waiting: Vec<agent.Waiting> = [],
     pub gallery: Gallery = Gallery {},
@@ -391,7 +405,19 @@ pub fn skill_name_id() -> ui.Id {
 pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Tick => s.todo.push(.Poll),
-        .Minute => s.todo.push(.Refresh),
+        .Minute => {
+            s.todo.push(.Refresh)
+            if s.settings.auto { s.todo.push(.SeeTheme) }
+        },
+        .KeepDrafts => s.todo.push(.SaveDrafts),
+        .Latest => {
+            s.to_end = true
+            s.fresh = false
+        },
+        .Branches => {
+            s.git.tab = 2
+            s.show_panel(.Git)
+        },
         .NewIn(folder) => s.start_new(folder, mut cmds),
         .Open(id) => {
             s.over = .None
@@ -586,8 +612,9 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.after(std.time.millis(1500), .Copied)
         },
         .Copied => s.copied = "",
-        .Light(on) => {
-            s.settings.light = on
+        .Theme(i) => {
+            s.settings.auto = i == 2
+            if i < 2 { s.settings.light = i == 0 } else { s.todo.push(.SeeTheme) }
             s.todo.push(.SaveLook)
         },
         .Compact(on) => {
@@ -782,9 +809,11 @@ pub fn State.reset_view(mut s: State) {
     s.opened = []
     s.shown = PAGE
     s.follow = true
+    s.fresh = false
     s.review = Review {}
     if s.panel is .Files { s.list_files() }
-    if s.panel is .Git { s.read_git() }
+    // The branch is also below the box.
+    s.read_git()
     if s.panel is .Context { s.todo.push(.Inside) }
     s.read_changes()
 }
