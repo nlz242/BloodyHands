@@ -35,7 +35,7 @@ pub fn translated(place: Option<u64>, text: str) -> str {
     let .Some(at) = place else { return text.clone() }
     let key = text.trim()
     if key.is_empty() { return text.clone() }
-    let said = whole(at, key) ?? filled(at, key) ?? apart(at, key) ?? return text.clone()
+    let said = whole(at, key) ?? apart(at, key) ?? filled(at, key) ?? return text.clone()
     // Spaces around it are for what it stands next to.
     if key.len() == text.len() { return said }
     let from = text.find(key) ?? 0
@@ -59,7 +59,7 @@ priv fn whole(at: u64, key: str) -> Option<str> {
 priv fn filled(at: u64, key: str) -> Option<str> {
     for n in FILLED {
         let args = matched(KEYS[n], key)
-        if args.is_empty() { continue }
+        if args.is_empty() || is_far(KEYS[n], args[0]) { continue }
         let said = said_at(at, n)
         if said.is_empty() { continue }
         let out = std.text.Builder.new()
@@ -68,7 +68,7 @@ priv fn filled(at: u64, key: str) -> Option<str> {
             // In one pass, because a title can have a "$2" of its own.
             if said.byte(i) == '$' && i + 1 < said.len() && said.byte(i + 1) >= '1' && said.byte(i + 1) <= '9' {
                 let arg = (said.byte(i + 1) - '1').to_u64()
-                if arg < args.len() { out.push_str(whole(at, args[arg]) ?? args[arg].clone()) }
+                if arg < args.len() { out.push_str(part(at, args[arg])) }
                 i += 2
             } else {
                 let next = std.text.next_grapheme(said, i)
@@ -81,21 +81,37 @@ priv fn filled(at: u64, key: str) -> Option<str> {
     .None
 }
 
+/// Whether a pattern with few words, such as "$1 models", only happens to end like a sentence that is not in the lists.
+priv fn is_far(pattern: str, first: str) -> bool {
+    pattern.len() < 14 && pattern.starts_with("$$1") && first.split(" ").len() > 2
+}
+
+/// What stands at a place: a text of its own, or an amount such as "2.1 GB". Titles and names stay as they are.
+priv fn part(at: u64, arg: str) -> str {
+    if whole(at, arg) is .Some(said) { return said }
+    let first = arg.byte(0)
+    if first >= '0' && first <= '9' { filled(at, arg) ?? arg.clone() } else { arg.clone() }
+}
+
 /// Several texts in a row, such as "3 files · 2 minutes ago".
 priv fn apart(at: u64, key: str) -> Option<str> {
     if !key.contains(" · ") { return .None }
+    for n in FILLED {
+        // Unless one text has them all.
+        if KEYS[n].contains(" · ") && !matched(KEYS[n], key).is_empty() { return .None }
+    }
     let out: Vec<str> = [whole(at, p) ?? filled(at, p) ?? p.clone() for p in key.split(" · ")]
     .Some(std.text.join(out, " · "))
 }
 
 /// What stands at the places of a pattern, or nothing when the text is not made from it. Places come in order.
 pub fn matched(pattern: str, text: str) -> Vec<str> {
-    let parts = pattern.split("$")
+    let parts = pieces(pattern)
     let out: Vec<str> = []
     if !text.starts_with(parts[0]) { return out }
     let at = parts[0].len()
     for i in 1..parts.len() {
-        let after = parts[i][1..].clone()
+        let after = parts[i].clone()
         let last = i + 1 == parts.len()
         let end = if last {
             if text.len() < at + after.len() || !text.ends_with(after) { return [] }
@@ -106,4 +122,28 @@ pub fn matched(pattern: str, text: str) -> Vec<str> {
         at = end + after.len()
     }
     out
+}
+
+/// What a pattern has around its places. A "$" without a number after it, as before a price, is only itself.
+priv fn pieces(pattern: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from = 0u64
+    for i in 0..pattern.len() {
+        if pattern.byte(i) != '$' || i + 1 == pattern.len() { continue }
+        let n = pattern.byte(i + 1)
+        if n < '1' || n > '9' { continue }
+        out.push(pattern[from..i].clone())
+        from = i + 2
+    }
+    out.push(pattern[from..].clone())
+    out
+}
+
+/// A time such as "10:02 PM" as the language writes it. All of ours but English count to 24.
+pub fn clock(place: Option<u64>, at: str) -> str {
+    let parts = at.split(" ")
+    if place.is_none() || parts.len() != 2 { return at.clone() }
+    let mark = parts[0].find(":") ?? return at.clone()
+    let hour = (std.num.parse_u64(parts[0][0..mark]) ?? return at.clone()) % 12 + (if parts[1] == "PM" { 12 } else { 0 })
+    "${if hour < 10 { "0" } else { "" }}$hour${parts[0][mark..]}"
 }

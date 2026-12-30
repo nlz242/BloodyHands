@@ -284,10 +284,11 @@ pub fn storage_page(s: State, k: Look, mut v: ui.View<Msg>) {
         let about = if n == 0 { "Nothing to clean up." } else {
             "${file_size(total_of(x.leftovers))} in $n ${if n == 1 { "place" } else { "places" }}."
         }
-        setting(mut v, "row", "Data you no longer need", agent.joined([
-            about, " That is what has been in the Trash, or what commands printed in conversations that were not used, ",
+        let what = agent.joined([
+            "That is what has been in the Trash, or what commands printed in conversations that were not used, ",
             "for over $OLD_DAYS days, and old checkpoints of folders that are gone.",
-        ]), k) { mut v =>
+        ])
+        setting(mut v, "row", "Data you no longer need", "${k.say(about)} ${k.say(what)}", k) { mut v =>
             if n > 0 && !s.storage.asking { push_button(mut v, "clean", "Clean up…", .Quiet, k, .Storage(.Leftovers)) }
         }
     }

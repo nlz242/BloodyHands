@@ -23,6 +23,10 @@ import web_locales  # noqa: E402
 LANGUAGES = ["zh", "zh-TW", "ja", "ko", "es", "fr", "de", "pt-BR", "ru", "it", "tr", "vi", "id", "pl", "uk"]
 
 
+# Texts that the app puts together from the names of values.
+MADE = ["Asked", "$1 B", "Minimal", "Low", "Medium", "High", "Extra high", "Max"]
+
+
 def scan(code: str) -> list[str]:
     """The string literals, with $1, $2 and so on where a value goes, those of agent.joined and `+` as one."""
     out: list[str] = []
@@ -105,7 +109,7 @@ def literal(code: str, i: int) -> tuple[str, list[str], int]:
 
 
 def texts() -> list[str]:
-    found: dict[str, None] = {}
+    found: dict[str, None] = dict.fromkeys(MADE)
     for path in sorted(APP.glob("*.blood")):
         if path.name.endswith(("_tests.blood", "_data.blood")) or path.name in ("prompt.blood", "asides.blood"):
             continue

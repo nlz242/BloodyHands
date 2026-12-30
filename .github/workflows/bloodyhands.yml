@@ -54,6 +54,7 @@ jobs:
           blood check
           blood lint
           blood test
+          python3 words/build.py check
       - name: Compare the agent with the Python version
         working-directory: blood
         run: |

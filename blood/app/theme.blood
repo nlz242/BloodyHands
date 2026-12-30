@@ -137,16 +137,22 @@ pub fn push_button(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, k: Loo
 /// A choice between a few values, shown side by side.
 pub fn segments(mut v: ui.View<Msg>, key: str, labels: Vec<str>, picked: u64, wide: bool, k: Look, send: u64 -> Msg) {
     let tray = v.style(ui.Style { radius: 8.0, bg: .Some(k.p.fill), pad: ui.Insets.all(3.0) })
-    v.row(key, ui.Box { w: if wide { .Fill } else { .Hug }, gap: 2.0, align: .Center, style: tray }) { mut v =>
+    let said = [k.say(l) for l in labels]
+    let long = 0u64
+    for l in said { long += agent.char_count(l) }
+    // Many words do not fit in equal parts, only each in its own room.
+    let equal = wide && long < 40
+    let apart: ui.Justify = if wide && !equal { .SpaceBetween } else { .Start }
+    v.row(key, ui.Box { w: if wide { .Fill } else { .Hug }, gap: 2.0, align: .Center, justify: apart, style: tray }) { mut v =>
         for i in 0..labels.len() {
             let on = i == picked
-            let st = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(if wide { 4.0 } else { 12.0 }, 0.0),
+            let st = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(if equal { 4.0 } else if wide { 7.0 } else { 12.0 }, 0.0),
                 bg: if on { .Some(k.p.thumb) } else { .None }, hover_bg: if on { .None } else { .Some(k.p.hover) } })
-            let b = ui.Box { w: if wide { .Fill } else { .Hug }, h: .Fixed(26.0), align: .Center, justify: .Center,
+            let b = ui.Box { w: if equal { .Fill } else { .Hug }, h: .Fixed(26.0), align: .Center, justify: .Center,
                 style: st }
             v.row_ix(i, b) { mut v =>
                 v.on_click(send(i))
-                v.text_box("label", k.say(labels[i]), .Hug, .Hug, if on { k.t12 } else { k.t12_muted })
+                v.text_box("label", said[i], .Hug, .Hug, if on { k.t12 } else { k.t12_muted })
             }
         }
     }

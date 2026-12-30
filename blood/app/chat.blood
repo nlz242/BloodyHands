@@ -215,7 +215,7 @@ priv fn entry(s: State, e: Entry, i: u64, inside: Option<u64>, k: Look, mut v: u
                     if s.message_at(i) is .Some(n) && !s.is_working() {
                         icon_button(mut v, "branch", "branch", 26.0, "Branch from here", false, k, .Manage(.Branch(n)))
                     }
-                    v.text_box("at", k.say(at), .Hug, .Hug, k.t12_faint)
+                    v.text_box("at", words.clock(k.place, at), .Hug, .Hug, k.t12_faint)
                 }
             }
         },

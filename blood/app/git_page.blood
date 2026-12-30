@@ -356,7 +356,7 @@ pub fn git_page(s: State, k: Look, mut v: ui.View<Msg>) {
     }
     if g.tab == 0 && !st.files.is_empty() {
         line(mut v, "above-commit", k)
-        v.row("commit", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+        v.col("commit", ui.Box { gap: 8.0, align: .End, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
             let look_of = field_style(mut v, g.message.value.is_empty(), k)
             v.text_field("message", k.say("Commit message"), g.message, ui.FieldSpec { h: .Fixed(34.0), style: look_of }) {
                 move c => Msg.Git(.Type(move c))

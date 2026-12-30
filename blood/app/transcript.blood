@@ -37,8 +37,8 @@ pub fn image_count(n: u64) -> str { if n == 1 { "1 image" } else { "$n images" }
 /// "12.3K of 200K tokens in context", or "" before the first answer.
 pub fn context_note(tokens: u64, window: u64) -> str {
     if tokens == 0 { return "" }
-    let of = if window > 0 { " of ${short_count(window)}" } else { "" }
-    "${short_count(tokens)}$of tokens in context"
+    if window > 0 { return "${short_count(tokens)} of ${short_count(window)} tokens in context" }
+    "${short_count(tokens)} tokens in context"
 }
 
 priv fn piece_of(item: std.json.Value) -> Piece {

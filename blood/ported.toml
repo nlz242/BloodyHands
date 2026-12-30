@@ -296,3 +296,10 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 upstream = "src/freehand/session_search.py"
 blood = ["app/seek.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# The texts of the interface. words/build.py takes the translations from the catalogs, so run it after an update. Only
+# French has all of this app's own texts (words/own); other languages show those in English.
+[[port]]
+upstream = "src/freehand/web/i18n.js"
+blood = ["words/words.blood", "words/build.py", "app/language.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"

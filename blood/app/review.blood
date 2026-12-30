@@ -211,7 +211,7 @@ pub fn review_page(s: State, k: Look, mut v: ui.View<Msg>) {
     for f in files { added += f.added; removed += f.deleted }
     let since = if one { "in that turn" } else { "since “${r.label}”" }
     v.row("sum", ui.Box { h: .Fixed(48.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
-        v.text_box("files", k.say("${files_word(files.len())} ·"), .Hug, .Hug, k.t12)
+        v.text_box("files", "${k.say(files_word(files.len()))} ·", .Hug, .Hug, k.t12)
         counts_of(mut v, added, removed, k)
         one_line(mut v, "since", k.say(since), k.t12_muted)
         icon_button(mut v, "split", "columns", 28.0, "Side by side", s.settings.split, k, .Review(.Split))
