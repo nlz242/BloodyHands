@@ -234,10 +234,10 @@ upstream = "src/freehand/web/workbench.js"
 blood = ["app/git_page.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
-# As Markdown only, not as a web page.
+# As Markdown and as a web page.
 [[port]]
 upstream = "src/freehand/export.py"
-blood = ["app/export.blood"]
+blood = ["app/export.blood", "app/page.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 # Reminders to say how the work goes.
@@ -262,4 +262,11 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 [[port]]
 upstream = "src/freehand/session.py"
 blood = ["app/asides.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# Replies as rich text. Code is coloured by Blood's own `syntax` package, which knows fewer languages, and formulas are
+# written on one line of Unicode. Left out: the preview of a ```markdown block.
+[[port]]
+upstream = "src/freehand/web/md.js"
+blood = ["app/markdown.blood", "app/formulas.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"

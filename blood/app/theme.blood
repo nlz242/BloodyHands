@@ -7,6 +7,9 @@ pub struct Palette {
     pub muted: ui.Color, pub faint: ui.Color, pub edge: ui.Color, pub hair: ui.Color, pub hover: ui.Color,
     pub press: ui.Color, pub fill: ui.Color, pub strong: ui.Color, pub thumb: ui.Color, pub accent: ui.Color,
     pub red: ui.Color, pub ok: ui.Color, pub amber: ui.Color, pub codebg: ui.Color, pub scrim: ui.Color,
+    /// Links, and in code: words of the language, strings, numbers, functions and types.
+    pub link: ui.Color, pub kw: ui.Color, pub quoted: ui.Color, pub number: ui.Color, pub called: ui.Color,
+    pub typed: ui.Color,
 }
 
 priv fn rgb(x: u32) -> ui.Color { ui.Color.from_rgb(x, 1.0) }
@@ -20,7 +23,8 @@ pub fn palette_of(light: bool) -> Palette {
             hover: ui.Color.over_srgb(white, shade, 0.05), press: ui.Color.over_srgb(white, shade, 0.09),
             fill: ui.Color.over_srgb(white, shade, 0.05), strong: ui.Color.over_srgb(white, shade, 0.09),
             thumb: rgb(0xffffff), accent: rgb(0x2f6fed), red: rgb(0xdc2626), ok: rgb(0x16803c), amber: rgb(0xa16207),
-            codebg: rgb(0xf6f6f7), scrim: ui.Color.from_rgb(0x08080c, 0.35),
+            codebg: rgb(0xf6f6f7), scrim: ui.Color.from_rgb(0x08080c, 0.35), link: rgb(0x007387),
+            kw: rgb(0xa33b75), quoted: rgb(0x26734d), number: rgb(0x956218), called: rgb(0x6550ad), typed: rgb(0x28618b),
         }
     }
     let white = rgb(0xffffff)
@@ -31,7 +35,8 @@ pub fn palette_of(light: bool) -> Palette {
         hover: ui.Color.over_srgb(rgb(0x141417), white, 0.06), press: ui.Color.over_srgb(rgb(0x141417), white, 0.10),
         fill: ui.Color.over_srgb(rgb(0x141417), white, 0.07), strong: ui.Color.over_srgb(rgb(0x141417), white, 0.12),
         thumb: rgb(0x3b3b42), accent: rgb(0x4f8cff), red: rgb(0xf87171), ok: rgb(0x4ade80), amber: rgb(0xeab308),
-        codebg: rgb(0x151518), scrim: ui.Color.from_rgb(0x08080c, 0.80),
+        codebg: rgb(0x151518), scrim: ui.Color.from_rgb(0x08080c, 0.80), link: rgb(0x0096af),
+        kw: rgb(0xe5a0cb), quoted: rgb(0x8bc7a3), number: rgb(0xd7b87a), called: rgb(0xbaa7ed), typed: rgb(0x89bddd),
     }
 }
 

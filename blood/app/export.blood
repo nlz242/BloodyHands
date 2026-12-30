@@ -138,7 +138,9 @@ pub fn file_name(title: str) -> str {
 /// Writes the conversation to the person's downloads, or to their own folder without one, and returns the file's path.
 pub fn export_session(home: str, x: Session, page: bool) -> str needs { Files } fails { std.sys.IoError } {
     let dir = session_dir(home, x.id)
-    let text = as_markdown(dir, x)
+    let text = if page {
+        as_page(dir, x, std.time.format_civil(std.time.local(std.sys.Clock.wall())?, "%Y-%m-%d %H:%M"))
+    } else { as_markdown(dir, x) }
     let base = std.sys.home_dir() ?? home
     let downloads = agent.join(base, "Downloads")
     let to = if std.sys.Fs.exists(downloads)? { downloads } else { base }

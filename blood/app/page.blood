@@ -1,0 +1,281 @@
+/// A conversation as one web page that reads as the window does, for sending to somebody. After FreeHand's export.py.
+namespace bloodyhands
+
+/// At most this many lines of a command's output are written, from its start and its end.
+const PAGE_LINES: u64 = 400
+const PAGE_PICTURE_MAX: u64 = 8000000
+
+pub fn escaped(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+priv fn runs_html(runs: Vec<Run>) -> str {
+    let out = std.text.Builder.new()
+    for r in runs {
+        let said = escaped(r.text).replace("\n", "<br>")
+        if r.code { said = "<code>$said</code>" }
+        if r.strong { said = "<strong>$said</strong>" }
+        if r.soft { said = "<em>$said</em>" }
+        if r.gone { said = "<del>$said</del>" }
+        // A file of the project is not where the page is read, so that only its words are kept.
+        if is_web(r.link) { said = "<a href=\"${escaped(r.link)}\" rel=\"noopener noreferrer\">$said</a>" }
+        out.push_str(said)
+    }
+    out.to_str()
+}
+
+const TINTS: [str; 7] = ["", "k", "s", "n", "f", "t", "c"]
+
+pub fn code_html(lang: str, text: str) -> str {
+    if syntax.lang_from_name(lang) is .Plain || text.len() > 60000 { return escaped(text) }
+    let out: Vec<str> = []
+    let lexer = syntax.start(lang)
+    for line in text.lines() {
+        let spans: Vec<syntax.Span> = []
+        syntax.lex_line(mut lexer, line, mut spans)
+        let row = std.text.Builder.new()
+        for x in spans {
+            let said = escaped(line[x.start..x.end].clone())
+            let tint = TINTS[ink_of(x.tone)]
+            row.push_str(if tint.is_empty() || x.tone is .Punctuation { said } else {
+                "<span class=\"t-$tint\">$said</span>"
+            })
+        }
+        out.push(row.to_str())
+    }
+    std.text.join(out, "\n")
+}
+
+/// Markdown as HTML. Nothing that the model writes becomes markup of its own.
+pub fn markdown_html(text: str) -> str { chunks_html(pieces(text)) }
+
+priv fn chunks_html(all: Vec<Chunk>) -> str {
+    let out = std.text.Builder.new()
+    // The lists that are open, by the tag that ends each.
+    let lists: Vec<str> = []
+    for i in 0..all.len() {
+        let x = all[i]
+        while lists.len() > x.depth { out.push_str("</li></${lists[lists.len() - 1]}>\n"); lists.truncate(lists.len() - 1) }
+        if !x.mark.is_empty() {
+            let count = x.mark.ends_with(".")
+            let tag = if count { "ol" } else { "ul" }
+            let start = if count { x.mark[0..x.mark.len() - 1].clone() } else { "" }
+            // A list that follows another one of its depth is a new one when its kind changes.
+            if lists.len() == x.depth && lists[lists.len() - 1] != tag {
+                out.push_str("</li></${lists[lists.len() - 1]}>\n")
+                lists.truncate(lists.len() - 1)
+            }
+            if lists.len() < x.depth {
+                out.push_str(if start.is_empty() || start == "1" { "<$tag>" } else { "<$tag start=\"$start\">" })
+                lists.push(tag.clone())
+            } else { out.push_str("</li>\n") }
+            out.push_str(match x.mark.clone() { "☑" | "☐" => "<li class=\"task\">${x.mark} ", _ => "<li>" })
+        }
+        out.push_str(match x.part {
+            .Text { runs, level } => {
+                let said = runs_html(runs)
+                if level > 0 { "<h$level>$said</h$level>\n" } else if x.tight { said } else { "<p>$said</p>\n" }
+            },
+            .Code { lang, text: code } => {
+                let label = if lang.is_empty() { "" } else { "<div class=\"lang\">${escaped(lang)}</div>" }
+                "<div class=\"code\">$label<pre><code>${code_html(lang, code)}</code></pre></div>\n"
+            },
+            .Table { head, rows, sides } => {
+                let t = std.text.Builder.new()
+                t.push_str("<table><thead><tr>")
+                for c in 0..head.len() { t.push_str("<th${side_html(sides, c)}>${runs_html(head[c])}</th>") }
+                t.push_str("</tr></thead><tbody>")
+                for r in rows {
+                    t.push_str("<tr>")
+                    for c in 0..head.len() {
+                        t.push_str("<td${side_html(sides, c)}>${if c < r.len() { runs_html(r[c]) } else { "" }}</td>")
+                    }
+                    t.push_str("</tr>")
+                }
+                t.push_str("</tbody></table>\n")
+                t.to_str()
+            },
+            .Quote(inside) => "<blockquote>${chunks_html(inside)}</blockquote>\n",
+            .Picture { path, label } => "<p>${escaped(if label.is_empty() { path } else { label })}</p>\n",
+            .Rule => "<hr>\n",
+        })
+    }
+    while !lists.is_empty() { out.push_str("</li></${lists[lists.len() - 1]}>\n"); lists.truncate(lists.len() - 1) }
+    out.to_str()
+}
+
+priv fn side_html(sides: Vec<md.Align>, c: u64) -> str {
+    if c >= sides.len() { return "" }
+    match sides[c] { .Right => " style=\"text-align:right\"", .Center => " style=\"text-align:center\"", _ => "" }
+}
+
+priv fn picture_html(path: str) -> str needs { std.sys.Fs } {
+    let data = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return "" }
+    let kind = agent.picture_type(data.view_of())
+    if kind.is_empty() || data.len() > PAGE_PICTURE_MAX { return "" }
+    let body = std.enc.base64_str(data.view_of(), .Standard)
+    "<img class=\"att\" alt=\"${escaped(folder_name(path))}\" src=\"data:$kind;base64,$body\">"
+}
+
+priv fn step_html(dir: str, c: Command) -> str needs { std.sys.Fs } {
+    let raw = agent.read_optional("$dir/log/outputs/${c.id}.txt") catch { std.sys.IoError { .. } => .None }
+    let said = agent.unix_lines(raw ?? "")
+    let prefix = "$$ ${c.command}\n"
+    if said.starts_with(prefix) { said = said[prefix.len()..].clone() }
+    let lines = [l.clone() for l in said.trim_end().lines()]
+    if lines.len() > PAGE_LINES {
+        let half = PAGE_LINES / 2
+        let some = lines.slice(0, half)
+        some.push("… ${lines.len() - PAGE_LINES} lines …")
+        for l in lines.slice(lines.len() - half, lines.len()) { some.push(l.clone()) }
+        lines = some
+    }
+    let first = if c.command.is_empty() { "" } else { c.command.lines()[0].clone() }
+    let took = "${agent.fixed(c.seconds, 1)}s"
+    let side = if c.failed { "${c.state} · $took" } else { took }
+    let output = if lines.is_empty() { "" } else { "<pre class=\"out\">${escaped(std.text.join(lines, "\n"))}</pre>" }
+    agent.joined([
+        "<div class=\"entry\"><details class=\"tool\"><summary><span class=\"name\"><code>", escaped(first),
+        "</code></span><span class=\"side${if c.failed { " bad" } else { "" }}\">", escaped(side),
+        "</span></summary><div class=\"body\"><pre class=\"out\"><code>$$ ", code_html("bash", c.command),
+        "</code></pre>", output, "</div></details></div>\n",
+    ])
+}
+
+priv fn entry_html(dir: str, e: Entry) -> str needs { std.sys.Fs } {
+    match e {
+        .User { text, pictures, n } => {
+            let shown = std.text.join([picture_html(p) for p in pictures], "")
+            let label = if n.is_some() { "" } else { "<div class=\"label\">Sent while the model worked</div>" }
+            "<div class=\"entry mine\">$label<div class=\"you\">${escaped(text)}</div>$shown</div>\n"
+        },
+        .Reply { text, .. } => "<div class=\"entry reply\">${markdown_html(text)}</div>\n",
+        .Command(c) => step_html(dir, c),
+        .Worked { inside, took, .. } => {
+            let steps = 0u64
+            for x in inside { if x is .Command(_) { steps += 1 } }
+            let (failed, _) = went_wrong(inside)
+            let more = if failed > 0 { "<span>$failed failed</span>" } else { "" }
+            let body = std.text.join([entry_html(dir, x) for x in inside], "")
+            agent.joined(["<details class=\"entry work\"><summary><span>", worked_line(took), "</span><span>$steps step",
+                if steps == 1 { "" } else { "s" }, "</span>$more</summary><div class=\"steps\">", body,
+                "</div></details>\n"])
+        },
+        .Answered { pairs } => {
+            let said = [if a.is_empty() { "${escaped(q)}\n<i>Skipped</i>" } else { "${escaped(q)}\n${escaped(a)}" }
+                for (q, a) in pairs]
+            "<div class=\"entry mine\"><div class=\"you\">${std.text.join(said, "\n\n")}</div></div>\n"
+        },
+        .Asked { titles, .. } => "<div class=\"note\">The model asked: ${escaped(std.text.join(titles, " · "))}</div>\n",
+        .Edited { what, note } => "<div class=\"note\">✂ ${escaped(what)}: ${escaped(note)}</div>\n",
+        .Note { text } => "<div class=\"note\">${escaped(text)}</div>\n",
+        .Problem { text } => "<div class=\"note bad\">${escaped(text)}</div>\n",
+        .Changed { files, .. } => {
+            let names = [f.path.clone() for f in files]
+            "<div class=\"note\">Changed ${escaped(std.text.join(names, ", "))}</div>\n"
+        },
+    }
+}
+
+pub fn as_page(dir: str, x: Session, at: str) -> str needs { std.sys.Clock, std.sys.Fs } {
+    let journal = agent.read_optional("$dir/log/journal.jsonl") catch { std.sys.IoError { .. } => .None }
+    let meta = json_at("$dir/.state/meta.json")
+    let title = escaped(x.label())
+    let body = std.text.join([entry_html(dir, e) for e in entries(dir, journal ?? "", false)], "")
+    agent.joined([
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">",
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
+        "<title>$title · BloodyHands</title><style>", PAGE_STYLE, "</style></head><body><main><header><h1>$title</h1>",
+        "<div class=\"meta\">${escaped("${x.model} · ${x.folder}")}</div>",
+        "<div class=\"meta\">${escaped(totals(meta, x))}</div></header>\n", body,
+        "<footer>Exported from BloodyHands on $at · session ${escaped(x.id)}</footer></main></body></html>\n",
+    ])
+}
+
+/// The colours and sizes of FreeHand's export, with its class names.
+const PAGE_STYLE: str = """
+    :root { color-scheme:light dark; --bg:#ffffff; --side:#f7f7f8; --ink:#18181b; --soft:#3f3f46; --muted:#5c5c65;
+      --faint:#6e6e77; --hair:#e4e4e7; --codebg:#f6f6f7; --red:#dc2626; --ok:#16803c; --link:#007387;
+      --syntax-keyword:#a33b75; --syntax-string:#26734d; --syntax-number:#956218; --syntax-function:#6550ad;
+      --syntax-type:#28618b; }
+    @media (prefers-color-scheme: dark) { :root { --bg:#0f0f11; --side:#141417; --ink:#ededef; --soft:#c9c9cf;
+      --muted:#a4a4ad; --faint:#84848f; --hair:#27272d; --codebg:#151518; --red:#f87171; --ok:#4ade80;
+      --link:#0096af; --syntax-keyword:#e5a0cb; --syntax-string:#8bc7a3; --syntax-number:#d7b87a;
+      --syntax-function:#baa7ed; --syntax-type:#89bddd; } }
+
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--ink); overflow-wrap:break-word; font:14px/1.65 -apple-system,
+      BlinkMacSystemFont,"Segoe UI","Helvetica Neue","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+      }
+    main { max-width:808px; margin:0 auto; padding:48px 24px 64px; }
+    a { color:var(--link); text-decoration:none; } a:hover { text-decoration:underline; text-underline-offset:2px; }
+    header { padding-bottom:20px; margin-bottom:32px; border-bottom:1px solid var(--hair); }
+    header h1 { font-size:20px; font-weight:600; line-height:1.35; letter-spacing:-.01em; margin:0 0 8px; }
+    .meta { color:var(--muted); font-size:13px; line-height:1.6; font-variant-numeric:tabular-nums; }
+    .meta + .meta { color:var(--faint); }
+    .entry { margin:16px 0; }
+    .mine { display:flex; flex-direction:column; align-items:flex-end; }
+    .entry:not(.mine) + .mine { margin-top:40px; }
+    .you { max-width:80%; background:color-mix(in srgb, var(--ink) 7%, var(--bg)); border-radius:16px;
+      padding:8px 14px;
+      white-space:pre-wrap; overflow-wrap:anywhere; }
+    .you:empty { display:none; }
+    .mine img.att { max-width:80%; }
+    @media (max-width:600px) { .you, .mine img.att { max-width:92%; } }
+    .label { font-size:12px; color:var(--faint); margin-bottom:4px; }
+    code, pre { font-family:ui-monospace,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace; }
+    .reply > :first-child { margin-top:0; } .reply > :last-child { margin-bottom:0; }
+    .reply :is(h1,h2,h3,h4) { font-weight:600; line-height:1.35; margin:20px 0 8px; }
+    .reply h1 { font-size:1.4em; } .reply h2 { font-size:1.2em; } .reply h3 { font-size:1.08em; }
+    .reply h4 { font-size:1em; }
+    .reply p { margin:10px 0; } .reply :is(ul,ol) { margin:10px 0; padding-left:24px; } .reply li { margin:4px 0; }
+    .reply blockquote { margin:10px 0; padding-left:14px; border-left:2px solid var(--hair); color:var(--muted); }
+    .reply hr { border:0; border-top:1px solid var(--hair); margin:18px 0; }
+    .reply :not(pre) > code { font-size:.88em; border-radius:6px; padding:1.5px 5px;
+      background:color-mix(in srgb, var(--ink) 6.5%, transparent); }
+    .reply table { display:block; overflow-x:auto; border-collapse:collapse; font-size:13px; margin:12px 0; }
+    .reply :is(th,td) { border-bottom:1px solid var(--hair); padding:6px 16px 6px 0; text-align:left;
+      vertical-align:top; }
+    .reply th { font-weight:600; color:var(--muted); font-size:12px; white-space:nowrap; }
+    .code { margin:12px 0; border:1px solid var(--hair); border-radius:12px; background:var(--codebg);
+      overflow:hidden; }
+    .code .lang { padding:7px 14px 0; font-size:12px; color:var(--muted); }
+    .code pre { margin:0; padding:10px 14px 12px; overflow-x:auto; font-size:13px; line-height:1.6; }
+    .code .lang + pre { padding-top:4px; }
+    summary { cursor:pointer; list-style:none; } summary::-webkit-details-marker { display:none; }
+    summary::after { content:"›"; color:var(--faint); transition:transform .12s; }
+    details[open] > summary::after { transform:rotate(90deg); }
+    summary:focus-visible { outline:2px solid var(--link); outline-offset:2px; border-radius:6px; }
+    .work > summary { display:inline-flex; gap:8px; font-size:13px; color:var(--muted); padding:2px 0; }
+    .work > summary span + span::before { content:"·"; margin-right:8px; color:var(--faint); }
+    .work > summary:hover, .tool > summary:hover { color:var(--ink); }
+    .work > .steps { margin:8px 0 24px; padding-left:16px; border-left:1px solid var(--hair); }
+    .work > .steps > .entry { margin:12px 0; } .work > .steps > .entry:has(> .tool) { margin:2px 0; }
+    .tool > summary { display:flex; gap:8px; align-items:baseline; padding:3px 0; font-size:13px; color:var(--soft);
+      }
+    .tool .name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+    .tool .name code { font-size:12px; }
+    .tool .side { color:var(--faint); font-size:12px; white-space:nowrap; font-variant-numeric:tabular-nums; }
+    .tool .side.bad { color:var(--red); }
+    .tool .body { padding:4px 0 10px; }
+    .tool .body pre.out:first-child { background:none; border-color:transparent; padding:0; color:var(--soft); }
+    pre.out { margin:8px 0 0; padding:9px 12px; background:var(--codebg); border:1px solid var(--hair);
+      border-radius:8px;
+      font-size:12px; line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--muted); }
+    .diff { font:12px/1.6 ui-monospace,"SF Mono",Menlo,Consolas,monospace; overflow-x:auto; margin-top:8px;
+      padding:6px 0;
+      border:1px solid var(--hair); border-radius:8px; }
+    .diff div { white-space:pre; padding:0 12px; min-width:max-content; }
+    .diff .a { background:color-mix(in srgb, var(--ok) 14%, transparent); }
+    .diff .d { background:color-mix(in srgb, var(--red) 14%, transparent); }
+    .diff .f { color:var(--faint); }
+    .t-k { color:var(--syntax-keyword); } .t-s { color:var(--syntax-string); } .t-n { color:var(--syntax-number); }
+    .t-f { color:var(--syntax-function); } .t-t { color:var(--syntax-type); }
+    .t-c { color:var(--muted); font-style:italic; }
+    .note { color:var(--faint); font-size:12px; margin:16px 0; }
+    .done { border-left:2px solid var(--ok); padding-left:14px; }
+    img.att { max-width:100%; border-radius:8px; border:1px solid var(--hair); margin-top:8px; display:block; }
+    footer { color:var(--faint); font-size:12px; margin-top:56px; padding-top:16px;
+      border-top:1px solid var(--hair); }
+    .note.bad { color:var(--red); } .reply li.task { list-style:none; margin-left:-20px; }
+    """

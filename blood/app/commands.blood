@@ -15,7 +15,7 @@ pub const APP_COMMANDS: [(str, str); 15] = [
     ("files", "the files of this conversation"), ("rename", "give this conversation a title"),
     ("pin", "pin this conversation to the top, or unpin it"),
     ("archive", "archive this conversation; search still finds it"),
-    ("export", "save this conversation as a file"), ("login", "sign in, or add an API key"),
+    ("export", "save this conversation as a web page"), ("login", "sign in, or add an API key"),
 ]
 
 priv fn init_text() -> str {

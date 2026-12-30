@@ -403,13 +403,14 @@ test "the journal becomes a conversation" {
     assert e[2] is .Command(c) && c.command == "ls" && c.output == "a\nb" && c.state == "Exit 0" && !c.failed
     assert e[3] is .Command(c) && c.state == "Running" && c.output == "waiting"
     let after = entries(dir, "$journal\n{\"turn\": 1, \"kind\": \"interrupt\"}", false)
-    assert after[3] is .Command(c) && c.state == "Not finished"
-    assert after[4] is .Note { text } && text == "Stopped"
+    assert after[1] is .Worked { inside, .. } && inside[2] is .Command(c) && c.state == "Not finished"
+    assert after[2] is .Note { text } && text == "Stopped"
     let ended = """
         {"turn": 1, "kind": "tool_result", "tool": "bash", "exit_code": -9, "killed": true, "duration_s": 2.0}
         {"turn": 1, "kind": "interrupt"}
     """
-    assert entries(dir, "$journal\n$ended", false)[3] is .Command(c) && c.state == "Stopped"
+    let stopped = entries(dir, "$journal\n$ended", false)
+    assert stopped[1] is .Worked { inside, .. } && inside[2] is .Command(c) && c.state == "Stopped"
     }
 }
 
@@ -477,13 +478,6 @@ priv fn object_with(key: str, x: std.json.Value) -> std.json.Value {
     let o = std.json.object()
     o.push(key, x)
     o.finish()
-}
-
-test "a reply is split into the parts that are drawn differently" {
-    let b = blocks("# Done\nI **fixed** `a.py`\nand more\n\n- one\n* two\n```py\nx = 1\n\ny = 2\n```\nBye\n```\nopen")
-    let texts = [x.text.clone() for x in b]
-    assert texts == ["Done", "I fixed a.py\nand more", "one", "two", "x = 1\n\ny = 2", "Bye", "open"]
-    assert b[0].kind is .Heading && b[2].kind is .Bullet && b[4].kind is .Code && b[6].kind is .Code
 }
 
 test "the folder dialog's answer goes in the folder box" {

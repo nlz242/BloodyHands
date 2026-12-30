@@ -476,10 +476,10 @@ pub fn file_page(s: State, wide: f32, k: Look, mut v: ui.View<Msg>) {
             .Problem => v.text("why", p.text, k.t13_muted),
             .Picture => picture_of(p, wide - 40.0, mut v),
             .Table => table_of(p, k, mut v),
-            .Markdown => if p.source { code_of(p, k, mut v) } else {
-                v.col("md", ui.Box { gap: 10.0 }) { mut v => markdown(p.text, k, mut v) }
+            .Markdown => if p.source { code_of(p, wide - 40.0, k, mut v) } else {
+                markdown(s, p.text, wide - 40.0, k, mut v)
             },
-            .Text => code_of(p, k, mut v),
+            .Text => code_of(p, wide - 40.0, k, mut v),
         }
     }
 }
@@ -491,17 +491,11 @@ priv fn picture_of(p: Page, room: f32, mut v: ui.View<Msg>) {
     v.describe_image(folder_name(p.path))
 }
 
-priv fn code_of(p: Page, k: Look, mut v: ui.View<Msg>) {
+priv fn code_of(p: Page, room: f32, k: Look, mut v: ui.View<Msg>) {
     let lines = p.text.lines()
     let end = if lines.len() < p.lines { lines.len() } else { p.lines }
     if lines.is_empty() { v.text("empty", "This file is empty.", k.t13_muted) }
-    // In parts, so that a long file is not laid out as one text.
-    let at = 0u64
-    while at < end {
-        let to = if at + 50 < end { at + 50 } else { end }
-        v.col_ix(at, ui.Box {}) { mut v => v.text("part", std.text.join(lines.slice(at, to), "\n"), k.code) }
-        at = to
-    }
+    coloured(extension(p.path), lines.slice(0, end), room, k, mut v)
     more_of(lines.len(), end, "lines", k, mut v)
 }
 

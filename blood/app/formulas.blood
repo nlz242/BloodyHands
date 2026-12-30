@@ -1,0 +1,217 @@
+/// Formulas in the model's text, written with the letters that there are: "\alpha^2" reads as "α²". FreeHand draws them
+/// with the browser's own layout for mathematics, which a window does not have.
+namespace bloodyhands
+
+/// The text with a number between two marks in the place of each formula, and the formulas.
+pub fn without_formulas(text: str) -> (str, Vec<str>) {
+    let clean = text.replace("\u{2}", "")
+    if !clean.contains("$$") && !clean.contains("\\(") && !clean.contains("\\[") { return (clean, []) }
+    let out = std.text.Builder.new()
+    let found: Vec<str> = []
+    let i = 0u64
+    while i < clean.len() {
+        let c = clean.byte(i)
+        if c == '`' {
+            let run = i
+            while run < clean.len() && clean.byte(run) == '`' { run += 1 }
+            let end = after(clean, run, clean[i..run].clone())
+            let to = if end == 0 { run } else { end }
+            out.push_str(clean[i..to])
+            i = to
+            continue
+        }
+        let (from, to, next) = formula_at(clean, i)
+        if next > 0 {
+            out.push_str("\u{2}${found.len()}\u{2}")
+            found.push(readable(clean[from..to]))
+            i = next
+            continue
+        }
+        // What is escaped is not the start of anything.
+        let step = if c == '\\' && i + 1 < clean.len() { std.text.next_grapheme(clean, i + 1) } else {
+            std.text.next_grapheme(clean, i)
+        }
+        out.push_str(clean[i..step])
+        i = step
+    }
+    (out.to_str(), found)
+}
+
+/// The offset after `close`, looked for from `at`, or 0.
+priv fn after(s: str, at: u64, close: str) -> u64 {
+    let n = s[at..].find(close) ?? s.len()
+    if n + at + close.len() <= s.len() && s[at + n..].starts_with(close) { at + n + close.len() } else { 0 }
+}
+
+/// Where the formula that begins at `i` has its text, and where it ends; an end of 0 is none.
+priv fn formula_at(s: str, i: u64) -> (u64, u64, u64) {
+    for (open, close) in [("\\(", "\\)"), ("\\[", "\\]"), ("$$$$", "$$$$")] {
+        if !s[i..].starts_with(open) { continue }
+        let end = after(s, i + 2, close)
+        return if end > i + 4 { (i + 2, end - 2, end) } else { (0, 0, 0) }
+    }
+    if s.byte(i) != '$' || i + 2 >= s.len() || (i > 0 && (is_word(s.byte(i - 1)) || s.byte(i - 1) == '$')) {
+        return (0, 0, 0)
+    }
+    let j = i + 1
+    if s.byte(j) == ' ' || s.byte(j) == '\n' { return (0, 0, 0) }
+    while j < s.len() && s.byte(j) != '$' && s.byte(j) != '\n' { j += if s.byte(j) == '\\' { 2 } else { 1 } }
+    if j >= s.len() || s.byte(j) != '$' || s.byte(j - 1) == ' ' { return (0, 0, 0) }
+    // "$5 and $10" and "$HOME/$NAME" are not formulas.
+    let next = if j + 1 < s.len() { s.byte(j + 1) } else { ' ' }
+    if is_word(next) || next == '$' || next == '(' || next == '{' || !is_formula(s[i + 1..j]) { return (0, 0, 0) }
+    (i + 1, j, j + 1)
+}
+
+priv fn is_formula(s: str) -> bool {
+    if s.len() == 1 { return std.text.is_ascii_alnum(s.byte(0)) }
+    let (letters, longest, digits) = (0u64, 0u64, 0u64)
+    let run = 0u64
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if "\\^_=+<>{}|".contains(s[i..i + (if c < 128 { 1 } else { 0 })]) && c < 128 { return true }
+        let letter = std.text.is_ascii_alnum(c) && !(c >= '0' && c <= '9')
+        if letter { letters += 1; run += 1 } else { run = 0 }
+        if c >= '0' && c <= '9' { digits += 1 }
+        if run > longest { longest = run }
+    }
+    longest < 3 && letters > 0
+}
+
+const TEX: [(str, str); 104] = [
+    ("alpha", "α"), ("beta", "β"), ("gamma", "γ"), ("delta", "δ"), ("epsilon", "ϵ"), ("varepsilon", "ε"),
+    ("zeta", "ζ"), ("eta", "η"), ("theta", "θ"), ("iota", "ι"), ("kappa", "κ"), ("lambda", "λ"), ("mu", "μ"),
+    ("nu", "ν"), ("xi", "ξ"), ("pi", "π"), ("rho", "ρ"), ("sigma", "σ"), ("tau", "τ"), ("upsilon", "υ"),
+    ("phi", "ϕ"), ("varphi", "φ"), ("chi", "χ"), ("psi", "ψ"), ("omega", "ω"), ("Gamma", "Γ"), ("Delta", "Δ"),
+    ("Theta", "Θ"), ("Lambda", "Λ"), ("Xi", "Ξ"), ("Pi", "Π"), ("Sigma", "Σ"), ("Phi", "Φ"), ("Psi", "Ψ"),
+    ("Omega", "Ω"), ("sum", "∑"), ("prod", "∏"), ("int", "∫"), ("oint", "∮"), ("partial", "∂"), ("nabla", "∇"),
+    ("infty", "∞"), ("pm", "±"), ("mp", "∓"), ("times", "×"), ("div", "÷"), ("cdot", "·"), ("ast", "∗"),
+    ("circ", "∘"), ("bullet", "•"), ("leq", "≤"), ("le", "≤"), ("geq", "≥"), ("ge", "≥"), ("neq", "≠"), ("ne", "≠"),
+    ("approx", "≈"), ("equiv", "≡"), ("sim", "∼"), ("simeq", "≃"), ("propto", "∝"), ("ll", "≪"), ("gg", "≫"),
+    ("in", "∈"), ("notin", "∉"), ("ni", "∋"), ("subset", "⊂"), ("subseteq", "⊆"), ("supset", "⊃"), ("supseteq", "⊇"),
+    ("cup", "∪"), ("cap", "∩"), ("setminus", "∖"), ("emptyset", "∅"), ("varnothing", "∅"), ("forall", "∀"),
+    ("exists", "∃"), ("neg", "¬"), ("land", "∧"), ("wedge", "∧"), ("lor", "∨"), ("vee", "∨"), ("oplus", "⊕"),
+    ("otimes", "⊗"), ("to", "→"), ("rightarrow", "→"), ("leftarrow", "←"), ("gets", "←"), ("Rightarrow", "⇒"),
+    ("implies", "⇒"), ("Leftarrow", "⇐"), ("Leftrightarrow", "⇔"), ("iff", "⇔"), ("mapsto", "↦"), ("ldots", "…"),
+    ("dots", "…"), ("cdots", "⋯"), ("langle", "⟨"), ("rangle", "⟩"), ("lfloor", "⌊"), ("rfloor", "⌋"), ("lceil", "⌈"),
+    ("rceil", "⌉"), ("prime", "′"),
+]
+
+const RAISED: str = "0⁰1¹2²3³4⁴5⁵6⁶7⁷8⁸9⁹+⁺-⁻=⁼(⁽)⁾nⁿiⁱTᵀaᵃbᵇcᶜdᵈeᵉkᵏmᵐpᵖtᵗxˣyʸ"
+const LOWERED: str = "0₀1₁2₂3₃4₄5₅6₆7₇8₈9₉+₊-₋=₌(₍)₎aₐeₑiᵢjⱼkₖlₗmₘnₙoₒpₚrᵣsₛtₜuᵤvᵥxₓ"
+
+/// A formula in one line of letters.
+pub fn readable(tex: str) -> str { std.text.join(tex_words(tex, 0).trim().split("  "), " ") }
+
+priv fn tex_words(s: str, deep: u64) -> str {
+    let out = std.text.Builder.new()
+    // Braces in braces come from the model, so that they have a limit.
+    if deep > 20 { return s.clone() }
+    let i = 0u64
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '^' || c == '_' {
+            let (body, next) = tex_group(s, i + 1)
+            let said = tex_words(body, deep + 1)
+            out.push_str(small_letters(said, c == '^'))
+            i = next
+            continue
+        }
+        if c == '\\' {
+            let j = i + 1
+            while j < s.len() && std.text.is_ascii_alnum(s.byte(j)) && !(s.byte(j) >= '0' && s.byte(j) <= '9') { j += 1 }
+            if j == i + 1 {
+                // "\\" ends a row, "\," is a thin space, and "\{" is a brace.
+                let one = if j < s.len() { s[j..std.text.next_grapheme(s, j)].clone() } else { "" }
+                out.push_str(match one.clone() { "\\" => "; ", "," | ";" | ":" | "!" | " " => " ", _ => one })
+                i = j + one.len()
+                continue
+            }
+            let name = s[i + 1..j].clone()
+            i = j
+            match name.clone() {
+                "frac" | "dfrac" | "tfrac" => {
+                    let (a, mid) = tex_group(s, i)
+                    let (b, next) = tex_group(s, mid)
+                    out.push_str("${wrapped(tex_words(a, deep + 1))}/${wrapped(tex_words(b, deep + 1))}")
+                    i = next
+                },
+                "sqrt" => {
+                    let (a, next) = tex_group(s, i)
+                    out.push_str("√${wrapped(tex_words(a, deep + 1))}")
+                    i = next
+                },
+                "text" | "mathrm" | "mathbf" | "mathit" | "operatorname" | "mathcal" | "mathbb" | "mathsf" | "textbf" => {
+                    let (a, next) = tex_group(s, i)
+                    out.push_str(tex_words(a, deep + 1))
+                    i = next
+                },
+                "begin" | "end" => { let (_, next) = tex_group(s, i); i = next },
+                "left" | "right" | "big" | "Big" | "bigg" | "displaystyle" | "limits" => (),
+                "quad" | "qquad" => out.push_str("  "),
+                _ => out.push_str(tex_sign(name)),
+            }
+            continue
+        }
+        let next = std.text.next_grapheme(s, i)
+        if c == '&' || c == '~' || c == '\n' { out.push_str(" ") } else if c != '{' && c != '}' { out.push_str(s[i..next]) }
+        i = next
+    }
+    out.to_str()
+}
+
+/// A sign by its name. The name itself stays for a function, such as "sin".
+priv fn tex_sign(name: str) -> str {
+    for (x, sign) in TEX { if x == name { return sign.clone() } }
+    name.clone()
+}
+
+/// What a command applies to: a group in braces, a command, or one letter. And the offset after it.
+priv fn tex_group(s: str, at: u64) -> (str, u64) {
+    let i = at
+    while i < s.len() && s.byte(i) == ' ' { i += 1 }
+    if i >= s.len() { return ("", s.len()) }
+    if s.byte(i) == '{' {
+        let (deep, j) = (0u64, i)
+        while j < s.len() {
+            if s.byte(j) == '\\' { j += 2; continue }
+            if s.byte(j) == '{' { deep += 1 }
+            if s.byte(j) == '}' { deep -= 1; if deep == 0 { return (s[i + 1..j].clone(), j + 1) } }
+            j += 1
+        }
+        return (s[i + 1..].clone(), s.len())
+    }
+    let j = std.text.next_grapheme(s, i)
+    if s.byte(i) == '\\' { while j < s.len() && s.byte(j) >= 'A' && s.byte(j) <= 'z' && s.byte(j) != '_'
+        && s.byte(j) != '^' && s.byte(j) != '\\' { j += 1 } }
+    (s[i..j].clone(), j)
+}
+
+priv fn wrapped(s: str) -> str { if agent.char_count(s) <= 1 || !s.contains(" ") && !has_sign(s) { s.clone() } else { "($s)" } }
+
+priv fn has_sign(s: str) -> bool { ["+", "-", "−", "·", "×", "/", "="].any({ x => s.contains(x) }) }
+
+/// Letters above or below the line, or with a sign before them when one of them has no such form.
+priv fn small_letters(s: str, up: bool) -> str {
+    let all = letters_of(if up { RAISED } else { LOWERED })
+    let out = std.text.Builder.new()
+    for c in letters_of(s) {
+        let found = false
+        let i = 0u64
+        while i + 1 < all.len() { if all[i] == c { out.push_str(all[i + 1]); found = true; break }; i += 2 }
+        if !found && c == "′" { out.push_str(c); found = true }
+        if !found { return "${if up { "^" } else { "_" }}${wrapped(s)}" }
+    }
+    out.to_str()
+}
+
+priv fn letters_of(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let next = 0u64
+    while next < s.len() {
+        let at = next
+        next = std.text.next_grapheme(s, at)
+        out.push(s[at..next].clone())
+    }
+    out
+}

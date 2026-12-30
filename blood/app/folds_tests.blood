@@ -1,0 +1,63 @@
+namespace bloodyhands
+
+test "a turn that is over folds its steps above the answer" {
+    provide { std.sys.Host } {
+        let journal = """
+            {"ts": 100, "kind": "user", "text": "go"}
+            {"ts": 101, "kind": "assistant", "text": "first"}
+            {"ts": 102, "kind": "tool_call", "tool": "bash", "args": "{\\"command\\": \\"ls\\"}"}
+            {"ts": 103, "kind": "tool_result", "tool": "bash", "exit_code": 1, "duration_s": 1}
+            {"ts": 110, "kind": "user", "queued": true, "text": "and this"}
+            {"ts": 111, "kind": "tool_call", "tool": "bash", "args": "{\\"command\\": \\"pwd\\"}"}
+            {"ts": 180, "kind": "tool_result", "tool": "bash", "exit_code": 0, "duration_s": 1}
+            {"ts": 185, "kind": "assistant", "text": "done"}
+            {"ts": 185, "kind": "turn_end", "status": "replied"}
+            {"ts": 900, "kind": "user", "text": "thanks"}
+            {"ts": 901, "kind": "assistant", "text": "welcome"}
+        """
+        let e = entries("/nowhere", journal, false)
+        assert e.len() == 7 && unfolded(e) == 8
+        assert e[1] is .Worked { inside, took, .. } && inside.len() == 2 && worked_line(took) == "Worked for 3s"
+            && went_wrong(inside).0 == 1
+        assert e[3] is .Worked { inside, took, id } && inside.len() == 1 && worked_line(took) == "Worked for 1m 15s"
+            && id == "work-2"
+        assert e[4] is .Reply { text, .. } && text == "done" && e[6] is .Reply { .. }
+        // While the model works, what it does now stays open.
+        let lines = journal.trim().lines()
+        let live = entries("/nowhere", std.text.join(lines.slice(0, 7), "\n"), true)
+        assert live.len() == 4 && live[1] is .Worked { .. } && live[3] is .Command(_)
+        let s = State { current: "one", entries: e }
+        s.opened.push("work-2")
+        let _ = scene(s)
+    }
+}
+
+test "a page holds the conversation, and nothing in it becomes markup" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("page")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        std.sys.Fs.make_dir_all("$dir/log/outputs")?
+        std.sys.write_text("$dir/log/outputs/t000_c1.txt", "$$ ls <x>\none & two\n")?
+        std.sys.write_text("$dir/log/journal.jsonl", """
+            {"ts": 1, "kind": "user", "text": "<b>go</b>"}
+            {"ts": 2, "kind": "tool_call", "tool": "bash", "args": "{\\"command\\": \\"ls <x>\\"}"}
+            {"ts": 3, "kind": "tool_result", "tool": "bash", "exit_code": 0, "duration_s": 1}
+            {"ts": 4, "kind": "assistant", "text": "**Done** <script>x</script> [f](a.py) [w](https://a.org/?a=1&b=2)"}
+            """)?
+        let page = as_page(dir, Session { id: "s", title: "A < B", folder: "/w", model: "m" }, "now")
+        assert page.contains("<title>A &lt; B · BloodyHands</title>") && page.contains("&lt;b&gt;go&lt;/b&gt;")
+        assert page.contains("Worked for 3s") && page.contains("one &amp; two") && !page.contains("<script")
+        assert page.contains("<strong>Done</strong>") && !page.contains("a.py\"")
+        assert page.contains("<a href=\"https://a.org/?a=1&amp;b=2\" rel=\"noopener noreferrer\">w</a>")
+    }
+}
+
+test "Markdown as HTML" {
+    let raw = "# T\n\n1. a\n   - b\n2. c\n\n- [x] d\n\n| A | B |\n|--|--:|\n| 1 | `2` |\n\n> q\n\n```py\nx = 1 # <y>\n```"
+    let h = markdown_html(raw)
+    assert h.contains("<h1>T</h1>") && h.contains("<ol><li>a<ul><li>b</li></ul>\n</li>\n<li>c</li></ol>")
+    assert h.contains("<ul><li class=\"task\">☑ d</li></ul>") && h.contains("<blockquote><p>q</p>\n</blockquote>")
+    assert h.contains("<td style=\"text-align:right\"><code>2</code></td>") && h.contains("<div class=\"lang\">py</div>")
+    assert h.contains("&lt;y&gt;") && h.contains("class=\"t-c\"")
+}

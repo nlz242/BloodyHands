@@ -1,0 +1,81 @@
+namespace bloodyhands
+
+priv fn told_runs(runs: Vec<Run>) -> str {
+    std.text.join([
+        "${if r.strong { "*" } else { "" }}${if r.soft { "_" } else { "" }}${if r.gone { "~" } else { "" }}${
+            if r.code { "`" } else { "" }}${r.text}${if r.link.is_empty() { "" } else { "<${r.link}>" }}" for r in runs
+    ], "|")
+}
+
+priv fn told(all: Vec<Chunk>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in all {
+        let said = match x.part {
+            .Text { runs, level } => "${if level > 0 { "h$level " } else { "" }}${told_runs(runs)}",
+            .Code { lang, text } => "code $lang: $text",
+            .Table { head, rows, .. } => {
+                let cells = [std.text.join([told_runs(c) for c in r], ", ") for r in rows]
+                "table ${std.text.join([told_runs(c) for c in head], ", ")} / ${std.text.join(cells, " / ")}"
+            },
+            .Quote(inside) => "quote (${std.text.join(told(inside), "; ")})",
+            .Picture { path, label } => "picture $path $label",
+            .Rule => "rule",
+        }
+        out.push("${if x.depth > 0 { "${x.depth}${x.mark} " } else { "" }}$said")
+    }
+    out
+}
+
+test "a reply is split into the parts that are drawn differently" {
+    let raw = "# Done\nI **fixed** `a.py`\nand *more*\n\n- one\n  - ~~two~~\n- [x] three\n```py\nx = 1\n\ny = 2\n```\nBye\n\n---\n```\nopen"
+    assert told(pieces(raw)) == [
+        "h1 Done", "I |*fixed| |`a.py|\nand |_more", "1• one", "2◦ ~two", "1☑ three", "code py: x = 1\n\ny = 2", "Bye",
+        "rule", "code : open",
+    ]
+    assert told(pieces("3. c\n4. d\n\n> a\n> > b\n\nend")) == ["13. c", "14. d", "quote (a; quote (b))", "end"]
+    assert told(pieces("| A | B |\n|---|--:|\n| `x|y` | **2** |\n| 3 |")).len() == 1
+    assert told(pieces("![Plot](out/plot.png)\n\nsee ![x](a.png)")) == ["picture out/plot.png Plot", "see |x<!a.png>"]
+}
+
+test "links lead to web pages and to files, and nowhere else" {
+    let raw = "[site](https://a.org/b_(c)) [notes](docs/a%20b.md#L3) [x](mailto:a@b.c) [w](C:/a.py:12) [y](javascript:z)"
+    let said = told(pieces(raw))[0].clone()
+    assert said.contains("site<https://a.org/b_(c)>") && said.contains("notes<docs/a b.md#L3>")
+    assert said.contains("w<C:/a.py:12>") && !said.contains("mailto") && !said.contains("javascript")
+    assert linked_file("/work", "docs/a b.md#L3") == "/work/docs/a b.md" && linked_file("/work", "./x.py:3-9") == "/work/x.py"
+    assert linked_file("/work", "/etc/hosts:2") == "/etc/hosts"
+    let bare = told(pieces("Look at https://example.org/a?b=1. Now."))[0].clone()
+    assert bare.contains("https://example.org/a?b=1<https://example.org/a?b=1>|. Now.")
+}
+
+test "formulas read in one line" {
+    assert readable("\\frac{a+b}{2} \\leq \\sqrt{x_1^2}") == "(a+b)/2 ≤ √x₁²"
+    assert readable("e^{i\\pi} + 1 = 0") == "e^(iπ) + 1 = 0" || readable("e^{i\\pi} + 1 = 0") == "e^iπ + 1 = 0"
+    let (text, found) = without_formulas("costs $$5 and $$10, `$$x$$`, but $$x^2$$ and \\(\\alpha\\)")
+    assert found == ["x²", "α"] && text.contains("costs $$5 and $$10, `$$x$$`")
+    assert told(pieces("so $$a_1 * b_2 * c$$ holds")) == ["so a₁ * b₂ * c holds"]
+}
+
+test "code is cut in rows and columns share what room there is" {
+    let spans: Vec<syntax.Span> = []
+    let lexer = syntax.start("py")
+    syntax.lex_line(mut lexer, "    return x  # é", mut spans)
+    let rows = code_rows("    return x  # é", spans, 12)
+    assert rows.len() == 2 && rows[0][0].gap == 4 && rows[0][0].text == "return" && rows[0][0].ink == 1
+    assert rows[1][rows[1].len() - 1].text == "# é"
+    assert fitted([50.0, 60.0], 200.0) == [50.0, 60.0]
+    assert fitted([50.0, 500.0, 500.0], 250.0) == [50.0, 100.0, 100.0]
+}
+
+test "a conversation with everything in it is drawn" {
+    let raw = "# T\nA **bold** [link](a.py) and `code`\n\n> q\n\n| A | B |\n|---|---|\n| a long cell here | 2 |\n\n```py\nx = \"1\"\n```\n- a\n- b"
+    let s = State { current: "one", entries: [.Reply { text: raw, at: "" }] }
+    let _ = scene(s)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Follow("https://a.org"), mut cmds)
+    assert s.todo[0] is .OpenSite(to) && to == "https://a.org"
+    s.place = "/work"
+    s.current = ""
+    update(mut s, .Follow("a.py:3"), mut cmds)
+    assert s.panel is .Files && s.files.pages[0].path == "/work/a.py"
+}

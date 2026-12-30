@@ -91,6 +91,8 @@ pub enum Msg {
     ToastAct
     Usage(UsageMsg)
     Limits(LimitMsg)
+    /// Opens what a link in a text leads to.
+    Follow(str)
     Keys(KeyMsg)
     Notify(bool)
     /// Changes how conversations talk.
@@ -561,6 +563,11 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Restore(id) => s.todo.push(.Restore(id)),
         .Usage(m) => s.on_usage(move m),
         .Limits(m) => s.on_limits(m),
+        .Follow(to) => if is_web(to) { s.todo.push(.OpenSite(to)) } else {
+            if !(s.panel is .Files) { s.list_files() }
+            s.panel = .Files
+            s.on_files(.Look(linked_file(s.work_folder(), to)))
+        },
         .Keys(m) => s.on_keys(move m, mut cmds),
         .Notify(on) => {
             s.settings.notify = on
@@ -651,7 +658,7 @@ priv fn State.own_command(mut s: State, message: str, mut cmds: ui.Cmds<Msg>) ->
                 "rename" => .Manage(.Rename(id)),
                 "pin" => .Manage(.Flag { id, name: "pinned", on: !x.pinned }),
                 "archive" => .Manage(.Flag { id, name: "archived", on: !x.archived }),
-                _ => .Manage(.Export { id, page: false }),
+                _ => .Manage(.Export { id, page: true }),
             }
         },
         _ => return false,

@@ -1,0 +1,106 @@
+/// A turn that is over keeps its answer in sight. Everything before its last step folds into one line above the answer.
+/// A message sent while the model worked, or an answer to its question, splits a turn into stretches, each with a fold.
+namespace bloodyhands
+
+/// When a stretch began and when the last thing in it happened, in seconds since 1970.
+@derive(Copy)
+pub struct Stretch { pub from: f64 = 0.0, pub to: f64 = 0.0 }
+
+priv fn begins_stretch(e: Entry) -> bool { e is .User { .. } | .Answered { .. } }
+
+pub fn stretches_in(all: Vec<Entry>) -> u64 {
+    let n = 0u64
+    for e in all { if begins_stretch(e) { n += 1 } }
+    n
+}
+
+/// How many entries there are with those in folds.
+pub fn unfolded(all: Vec<Entry>) -> u64 {
+    let n = all.len()
+    for e in all { if e is .Worked { inside, .. } { n += inside.len() - 1 } }
+    n
+}
+
+/// What a fold holds back; notes to the person, questions and changed files stay in sight.
+priv fn is_work(e: Entry) -> bool {
+    match e { .Command(_) | .Edited { .. } => true, .Note { text } => text.starts_with(LOOKED), _ => false }
+}
+
+/// Folds every stretch that is over. `times` are those of the stretches in order.
+pub fn folded(all: Vec<Entry>, times: Vec<Stretch>, working: bool) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    let stretch: Vec<Entry> = []
+    // What comes before the first message has no times.
+    let k = 0u64
+    for e in all {
+        if begins_stretch(e) {
+            fold_one(mut out, stretch, k, times)
+            stretch = []
+            k += 1
+            out.push(e.clone())
+        } else { stretch.push(e.clone()) }
+    }
+    if working { for e in stretch { out.push(e.clone()) } } else { fold_one(mut out, stretch, k, times) }
+    out
+}
+
+priv fn fold_one(mut out: Vec<Entry>, stretch: Vec<Entry>, k: u64, times: Vec<Stretch>) {
+    let (work, answer): (Option<u64>, Option<u64>) = (.None, .None)
+    for i in 0..stretch.len() {
+        if is_work(stretch[i]) { work = .Some(i) }
+        if stretch[i] is .Reply { .. } { answer = .Some(i) }
+    }
+    let .Some(last) = work else { for e in stretch { out.push(e.clone()) }; return }
+    let inside: Vec<Entry> = []
+    let outside: Vec<Entry> = []
+    let end = if answer is .Some(a) && a > last { a } else { last + 1 }
+    for i in 0..stretch.len() {
+        if i < end && (is_work(stretch[i]) || stretch[i] is .Reply { .. }) { inside.push(stretch[i].clone()) } else {
+            outside.push(stretch[i].clone())
+        }
+    }
+    let took = if k > 0 && k <= times.len() { times[k - 1].to - times[k - 1].from } else { 0.0 }
+    out.push(.Worked { id: "work-$k", inside, took })
+    for e in outside { out.push(e.clone()) }
+}
+
+/// "42s", "3m 05s", "1h 02m".
+pub fn duration(seconds: f64) -> str {
+    let s: u64 = if seconds > 0.0 { seconds.floor().to_u64() } else { 0 }
+    if s < 60 { "${s}s" } else if s < 3600 { "${s / 60}m ${two_digits(s % 60)}s" } else { "${s / 3600}h ${two_digits(s % 3600 / 60)}m" }
+}
+
+priv fn two_digits(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// How many commands in a fold failed, and how many were stopped.
+pub fn went_wrong(inside: Vec<Entry>) -> (u64, u64) {
+    let (failed, stopped) = (0u64, 0u64)
+    for e in inside {
+        if e is .Command(c) {
+            if c.state == "Stopped" || c.state == "Not finished" { stopped += 1 } else if c.failed { failed += 1 }
+        }
+    }
+    (failed, stopped)
+}
+
+pub fn worked_line(took: f64) -> str { if took >= 1.0 { "Worked for ${duration(took)}" } else { "Worked" } }
+
+priv fn work_fold(s: State, id: str, inside: Vec<Entry>, took: f64, i: u64, k: Look, mut v: ui.View<Msg>) {
+    let open = s.opened.contains(id)
+    v.col("work", ui.Box { gap: 14.0 }) { mut v =>
+        let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(k.p.hover), pad: ui.Insets.xy(6.0, 0.0) })
+        v.row("head", ui.Box { w: .Hug, h: .Fixed(26.0), gap: 8.0, align: .Center, style: st }) { mut v =>
+            v.on_click(.Toggle(id.clone()))
+            v.text_box("label", worked_line(took), .Hug, .Hug, k.t13_muted)
+            let (failed, stopped) = went_wrong(inside)
+            if failed > 0 { v.text_box("failed", "· $failed failed", .Hug, .Hug, k.t13_muted) }
+            if stopped > 0 { v.text_box("stopped", "· $stopped stopped", .Hug, .Hug, k.t13_muted) }
+            icon(mut v, "open", if open { "down" } else { "chev" }, 13.0, k.p.faint)
+        }
+        if open {
+            for j in 0..inside.len() {
+                v.col_ix(j, ui.Box {}) { mut v => entry(s, inside[j], i, k, mut v) }
+            }
+        }
+    }
+}

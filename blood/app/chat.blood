@@ -62,12 +62,13 @@ priv fn start(s: State, k: Look, mut v: ui.View<Msg>) {
 }
 
 priv fn talk(s: State, k: Look, mut v: ui.View<Msg>) {
+    let (_, wide) = column(s, v.width())
     let from = if s.entries.len() > s.shown { s.entries.len() - s.shown } else { 0 }
     if from > 0 { push_button(mut v, "earlier", "Show earlier ($from)", .Quiet, k, .Earlier) }
     for i in from..s.entries.len() {
         v.col_ix(i, ui.Box {}) { mut v => entry(s, s.entries[i], i, k, mut v) }
     }
-    if !s.live.is_empty() { v.col("live", ui.Box { gap: 10.0 }) { mut v => markdown(s.live, k, mut v) } }
+    if !s.live.is_empty() { v.col("live", ui.Box {}) { mut v => markdown(s, s.live, wide, k, mut v) } }
     if s.is_working() {
         v.row("working", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             ui.kit.spinner(mut v, "spin", 13.0, k.p.muted)
@@ -199,7 +200,7 @@ priv fn entry(s: State, e: Entry, i: u64, k: Look, mut v: ui.View<Msg>) {
             sent(s, text, pictures, i, k, mut v)
         },
         .Reply { text, at } => v.col("reply", ui.Box { gap: 10.0 }) { mut v =>
-            markdown(text, k, mut v)
+            markdown(s, text, column(s, v.width()).1, k, mut v)
             if !at.is_empty() {
                 v.row("foot", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                     let done = s.copied == text
@@ -221,6 +222,7 @@ priv fn entry(s: State, e: Entry, i: u64, k: Look, mut v: ui.View<Msg>) {
         .Edited { what, note } => edited_line(what, note, k, mut v),
         .Note { text } => v.text("note", text, k.t13_muted),
         .Problem { text } => v.text("problem", text, k.problem),
+        .Worked { id, inside, took } => work_fold(s, id, inside, took, i, k, mut v),
         .Command(c) => step(s.opened.contains(c.id), c, k, mut v),
     }
 }
@@ -261,22 +263,4 @@ pub fn last_lines(s: str, most: u64) -> str {
     let lines = s.lines()
     if lines.len() <= most { return s.clone() }
     std.text.join(lines.slice(lines.len() - most, lines.len()), "\n")
-}
-
-priv fn markdown(text: str, k: Look, mut v: ui.View<Msg>) {
-    let parts = blocks(text)
-    for i in 0..parts.len() {
-        let b = parts[i]
-        v.row_at("part", i, ui.Box { gap: 8.0 }) { mut v =>
-            match b.kind {
-                .Paragraph => v.text("p", b.text, k.body),
-                .Heading => v.text("h", b.text, k.body_strong),
-                .Bullet => {
-                    v.text_box("dot", "•", .Fixed(12.0), .Hug, k.body)
-                    v.text("li", b.text, k.body)
-                },
-                .Code => code_block(b.text, k, mut v),
-            }
-        }
-    }
 }

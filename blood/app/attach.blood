@@ -56,6 +56,14 @@ pub fn State.pictures_in_view(s: State) -> Vec<str> {
         if s.entries[i] is .User { pictures, .. } {
             for p in pictures { if !out.contains(p) { out.push(p.clone()) } }
         }
+        if s.entries[i] is .Reply { text, .. } && text.contains("![") {
+            for x in pieces(text) {
+                if x.part is .Picture { path, .. } {
+                    let file = linked_file(s.work_folder(), path)
+                    if !out.contains(file) { out.push(file) }
+                }
+            }
+        }
     }
     out
 }

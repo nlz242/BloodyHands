@@ -3,6 +3,7 @@ namespace bloodyhands
 
 /// Stands in the conversation until the summary is there.
 const SUMMARIZING: str = "Summarizing the context…"
+const LOOKED: str = "The model looked at"
 
 pub enum Entry {
     /// `pictures` are the paths of the session's copies. `n` counts the messages that began a turn; one that was added
@@ -13,6 +14,8 @@ pub enum Entry {
     /// `at` is the time of day, for the last reply of a turn.
     Reply { text: str, at: str }
     Command(Command)
+    /// The steps of a stretch that is over, and how many seconds it took.
+    Worked { id: str, inside: Vec<Entry>, took: f64 }
     /// Where the context was changed, by the model or by the person.
     Edited { what: str, note: str }
     /// Questions of the model, and what became of them.
@@ -75,12 +78,19 @@ pub fn entries(dir: str, journal: str, working: bool) -> Vec<Entry>
     // The questions of each request, for a reply that names it.
     let asks: Vec<(str, Vec<str>)> = []
     let asking = false
+    let times: Vec<Stretch> = []
+    let last = 0.0f64
     for line in journal.lines() {
         let r = std.json.Value.parse(line) ?? .Null
         let kind = agent.field(r, "kind")
         let here = agent.whole(r, "turn")
         if here != turn { turn = here; k = 0 }
-        match kind {
+        let ts = agent.real(r, "ts")
+        // The entries of the record before this one are there now.
+        time_stretches(mut times, out, last)
+        // What comes after a turn, such as a summary that the person asked for, is not a part of its work.
+        if ts > 0.0 && "user tool_call tool_result assistant turn_end".split(" ").contains(kind) { last = ts }
+        match kind.clone() {
             "user" => {
                 close(mut out, mut open)
                 let names = [p.as_str() ?? "" for p in agent.elements(agent.child(r, "pictures"))]
@@ -178,7 +188,7 @@ pub fn entries(dir: str, journal: str, working: bool) -> Vec<Entry>
                 close(mut out, mut open)
                 let seen = agent.whole(r, "viewed")
                 if seen > 0 {
-                    out.push(.Note { text: "The model looked at ${image_count(seen)}" })
+                    out.push(.Note { text: "$LOOKED ${image_count(seen)}" })
                 } else {
                     let own = agent.field(r, "when") == "between turns"
                     let what = if own { "You edited the context" } else { "The model edited its context" }
@@ -199,12 +209,21 @@ pub fn entries(dir: str, journal: str, working: bool) -> Vec<Entry>
         out.push(.Command(running))
     } else { close(mut out, mut open) }
     if !working { out = [e.clone() for e in out if !(e is .Note { text } && text == SUMMARIZING)] }
+    time_stretches(mut times, out, last)
     // The time belongs under a turn's last word, not under each remark on the way.
     for i in 0..out.len() {
         let last = if i + 1 < out.len() { !(out[i + 1] is .Reply { .. } | .Command(_)) } else { !working }
         if !last && out[i] is .Reply { text, .. } { out[i] = .Reply { text: text.clone(), at: "" } }
     }
-    out
+    folded(out, times, working)
+}
+
+/// Keeps the times of the stretches up to date: a new one begins at `now`, and the last one goes on until then.
+priv fn time_stretches(mut times: Vec<Stretch>, out: Vec<Entry>, now: f64) {
+    let n = stretches_in(out)
+    if times.len() > n { times.truncate(n) }
+    while times.len() < n { times.push(Stretch { from: now, to: now }) }
+    if n > 0 { times[n - 1].to = now }
 }
 
 priv fn titles_of(asks: Vec<(str, Vec<str>)>, id: str) -> Vec<str> {
@@ -262,54 +281,3 @@ priv fn close(mut out: Vec<Entry>, mut open: Option<Command>) {
         open = .None
     }
 }
-
-@derive(Copy, Eq)
-pub enum BlockKind { Paragraph, Heading, Bullet, Code }
-
-pub struct Block { pub kind: BlockKind, pub text: str }
-
-/// The parts of a Markdown reply that are drawn differently. Marks inside a line are left out, not drawn.
-pub fn blocks(text: str) -> Vec<Block> {
-    let out: Vec<Block> = []
-    let paragraph = ""
-    let code: Option<str> = .None
-    for line in text.lines() {
-        let t = line.trim()
-        if t.starts_with("```") {
-            if code is .Some(c) {
-                out.push(Block { kind: .Code, text: c.clone() })
-                code = .None
-            } else {
-                flush(mut out, mut paragraph)
-                code = .Some("")
-            }
-            continue
-        }
-        if code is .Some(c) {
-            code = .Some(if c.is_empty() { line.clone() } else { "$c\n$line" })
-            continue
-        }
-        let level: u64 = 0
-        while level < t.len() && t.byte(level) == '#' { level += 1 }
-        let bullet = t.starts_with("- ") || t.starts_with("* ")
-        if t.is_empty() { flush(mut out, mut paragraph) } else if level > 0 && t[level..t.len()].starts_with(" ") {
-            flush(mut out, mut paragraph)
-            out.push(Block { kind: .Heading, text: plain(t[level..t.len()].trim()) })
-        } else if bullet {
-            flush(mut out, mut paragraph)
-            out.push(Block { kind: .Bullet, text: plain(t[2..t.len()].trim()) })
-        } else { paragraph = if paragraph.is_empty() { t } else { "$paragraph\n$t" } }
-    }
-    // A reply that is still arriving can end inside a code block.
-    if code is .Some(c) { out.push(Block { kind: .Code, text: c.clone() }) }
-    flush(mut out, mut paragraph)
-    out
-}
-
-priv fn flush(mut out: Vec<Block>, mut paragraph: str) {
-    if !paragraph.is_empty() { out.push(Block { kind: .Paragraph, text: plain(paragraph) }) }
-    paragraph = ""
-}
-
-/// A line without the marks for bold and code.
-priv fn plain(s: str) -> str { s.replace("**", "").replace("`", "") }

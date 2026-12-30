@@ -263,6 +263,7 @@ pub fn session_menu(s: State, x: Session, header: bool, k: Look, mut v: ui.View<
         choice_row(mut v, 13, "", "Open folder", "", false, k, .OpenFolder(x.folder.clone()))
         choice_row(mut v, 14, "", "Copy folder path", "", false, k, .Copy(x.folder.clone()))
         choice_row(mut v, 16, "", "Export as Markdown", "", false, k, .Manage(.Export { id: id.clone(), page: false }))
+        choice_row(mut v, 15, "", "Export as a web page", "", false, k, .Manage(.Export { id: id.clone(), page: true }))
         return
     }
     choice_row(mut v, 0, "", "Rename", "", false, k, .Manage(.Rename(id.clone())))
