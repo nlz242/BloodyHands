@@ -42,8 +42,9 @@ test "links lead to web pages and to files, and nowhere else" {
     let said = told(pieces(raw))[0].clone()
     assert said.contains("site<https://a.org/b_(c)>") && said.contains("notes<docs/a b.md#L3>")
     assert said.contains("w<C:/a.py:12>") && !said.contains("mailto") && !said.contains("javascript")
-    assert linked_file("/work", "docs/a b.md#L3") == "/work/docs/a b.md" && linked_file("/work", "./x.py:3-9") == "/work/x.py"
-    assert linked_file("/work", "/etc/hosts:2") == "/etc/hosts"
+    assert linked_file("/work", "docs/a b.md#L3") == agent.native("/work/docs/a b.md")
+    assert linked_file("/work", "./x.py:3-9") == agent.native("/work/x.py")
+    assert linked_file("/work", "/etc/hosts:2") == agent.native("/etc/hosts")
     let bare = told(pieces("Look at https://example.org/a?b=1. Now."))[0].clone()
     assert bare.contains("https://example.org/a?b=1<https://example.org/a?b=1>|. Now.")
 }
@@ -77,5 +78,5 @@ test "a conversation with everything in it is drawn" {
     s.place = "/work"
     s.current = ""
     update(mut s, .Follow("a.py:3"), mut cmds)
-    assert s.panel is .Files && s.files.pages[0].path == "/work/a.py"
+    assert s.panel is .Files && s.files.pages[0].path == agent.native("/work/a.py")
 }

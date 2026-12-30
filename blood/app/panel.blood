@@ -6,7 +6,7 @@ pub enum Panel { None, Activity, Context, Changes, Files, Git, Preview }
 
 /// The pages with a tab, in FreeHand's order: Changes, Files, Git, Preview. Activity opens from the sidebar, and
 /// Context from the conversation's menu.
-pub const PAGES: [(str, Panel); 3] = [("Changes", .Changes), ("Files", .Files), ("Git", .Git)]
+pub const PAGES: [(str, Panel); 4] = [("Changes", .Changes), ("Files", .Files), ("Git", .Git), ("Preview", .Preview)]
 
 pub fn State.has_panel(s: State) -> bool { !(s.panel is .None) }
 
@@ -21,6 +21,7 @@ pub fn State.panel_room(s: State, window: f32) -> f32 {
         return EDGE + (if wide > most && most > 280.0 { most } else { wide })
     }
     let reading = s.panel is .Files && s.files.at.is_some() || s.panel is .Changes && s.settings.split
+        || s.panel is .Preview && !s.web.on.is_empty()
     EDGE + (if reading { window * (if narrow { 0.42 } else { 0.45 }) } else if narrow { 340.0 } else { 440.0 })
 }
 
@@ -51,6 +52,7 @@ pub fn State.show_panel(mut s: State, page: Panel) {
         .Changes => s.read_changes(),
         .Files => s.list_files(),
         .Git => s.read_git(),
+        .Preview => s.visit(),
         _ => (),
     }
 }
@@ -95,7 +97,8 @@ pub fn side_panel(s: State, k: Look, mut v: ui.View<Msg>) {
             .Changes => review_page(s, k, mut v),
             .Files => files_page(s, k, mut v),
             .Git => git_page(s, k, mut v),
-            _ => (),
+            .Preview => web_page(s, wide, k, mut v),
+            .None => (),
         }
     }
 }

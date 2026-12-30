@@ -277,3 +277,9 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 upstream = "src/freehand/web/panels.js"
 blood = ["app/tools.blood", "app/panel.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# The Preview page. Upstream shows a site in a frame of its own page; here a browser without a window draws it.
+[[port]]
+upstream = "src/freehand/web/workbench.js"
+blood = ["preview/site.blood", "preview/browser.blood", "app/web.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"

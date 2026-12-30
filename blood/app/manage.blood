@@ -45,6 +45,8 @@ pub struct Side {
     /// Projects that were taken off the list. Working in one brings it back.
     pub hidden: Vec<str> = [],
     pub names: Vec<Named> = [],
+    /// The local site that was last open in a conversation, by its id.
+    pub sites: Vec<Named> = [],
 }
 
 /// A project's name, where the person gave it one.

@@ -1,0 +1,429 @@
+/// The browser without a window: how it is found, started and spoken to. It has a profile of its own, so that no page
+/// sees the person's cookies, and it speaks the DevTools protocol on a port that only this computer reaches.
+namespace preview
+
+@derive(Copy, Eq)
+priv enum Stage { Off, Starting, Greeting, Finding, Joining, Live }
+
+pub struct Browser {
+    profile: str,
+    /// How many pixels a point of the window has. A page is told at any time, but the size of its pictures is settled
+    /// when the browser starts.
+    pub scale: f32 = 1.0,
+    stage: Stage = .Off,
+    fd: Option<std.os.Fd> = .None,
+    pid: u32 = 0,
+    /// Whether this window started the browser, and does not use one that is still there.
+    launched: bool = false,
+    since: u64 = 0,
+    got: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// A message that comes in several frames.
+    part: std.bytes.Bytes = std.bytes.Bytes.new(),
+    out: std.bytes.Bytes = std.bytes.Bytes.new(),
+    asked: u64 = 0,
+    /// The requests whose answers matter: opening a page, and reading what is selected.
+    opening: u64 = 0,
+    copying: u64 = 0,
+    session: str = "",
+    bounced: bool = false,
+    /// What to open once the browser is there, and the page's room.
+    want: str = "",
+    frame: Frame = Frame {},
+    shown: bool = false,
+    casting: bool = false,
+    held: u64 = 0,
+    last: u64 = 0,
+}
+
+pub fn Browser.new(home: str) -> Browser { Browser { profile: agent.native("$home/preview") } }
+
+const START_NS: u64 = 20000000000
+
+/// Where a browser of the Chrome family is, or "".
+pub fn find_browser() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.os.target() is .Windows {
+        for (place, file) in [("ProgramFiles(x86)", "Microsoft/Edge/Application/msedge.exe"),
+            ("ProgramFiles", "Microsoft/Edge/Application/msedge.exe"),
+            ("ProgramFiles", "Google/Chrome/Application/chrome.exe"),
+            ("ProgramFiles(x86)", "Google/Chrome/Application/chrome.exe"),
+            ("LOCALAPPDATA", "Google/Chrome/Application/chrome.exe")] {
+            let Some(root) = std.sys.Env.var(place) else { continue }
+            let path = agent.native("$root/$file")
+            if std.sys.Fs.exists(path) ?? false { return path }
+        }
+        return ""
+    }
+    for name in ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge"] {
+        if std.sys.which(name, .AllowScripts) is .Some(path) { return path }
+    }
+    ""
+}
+
+/// Does what was asked and takes what the browser sent. Returns whether the window should be drawn again.
+pub fn Browser.run(mut b: Browser, mut s: Site, now: u64) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random } {
+    let orders = move s.orders
+    s.orders = []
+    if b.stage is .Off && orders.is_empty() { return false }
+    let changed = !orders.is_empty()
+    for o in move orders { b.obey(mut s, o, now) }
+    if b.stage is .Off { return changed }
+    let failed = try { changed = b.turn(mut s, now)? || changed; "" } catch {
+        std.sys.IoError { kind, .. } => "The browser stopped: ${kind.message()}.",
+    }
+    // What an earlier window left behind may be gone, or be another program's port by now.
+    if !failed.is_empty() && !b.launched && !(b.stage is .Live) {
+        b.end()
+        b.launch(mut s, now)
+        return true
+    }
+    if failed.is_empty() && !(b.stage is .Live) && now > b.since + START_NS { failed = "The browser did not start." }
+    if !failed.is_empty() {
+        b.end()
+        s.loading = false
+        s.problem = failed
+        return true
+    }
+    changed
+}
+
+/// How long the window may wait before `run` is called again.
+pub fn Browser.wait_ms(b: Browser, now: u64) -> Option<u64> {
+    if b.stage is .Off { return .None }
+    if !(b.stage is .Live) { return .Some(30) }
+    if !b.shown { return .Some(500) }
+    .Some(if now < b.last + 1500000000 { 15 } else { 60 })
+}
+
+/// Ends the browser, because the window has closed.
+pub fn Browser.close(move b: Browser) needs { std.sys.Net, std.sys.Process } {
+    let last = move b
+    last.end()
+    let Browser { fd, .. } = move last
+    if move fd is .Some(x) { std.sys.Net.close_quiet(move x) }
+}
+
+priv fn Browser.end(mut b: Browser) needs { std.sys.Net, std.sys.Process } {
+    if b.fd.is_some() && b.stage is .Live {
+        b.session = ""
+        b.say("Browser.close", "{}")
+        let _ = try b.send()
+    }
+    let fd = move b.fd
+    b.fd = .None
+    if move fd is .Some(x) { std.sys.Net.close_quiet(move x) }
+    // It ends by itself when it can; this is for when it cannot.
+    if b.pid != 0 && !(b.stage is .Live) { let _ = try std.sys.Process.kill(b.pid.to_u64(), 9) }
+    b.pid = 0
+    b.stage = .Off
+    b.session = ""
+    b.casting = false
+    b.got.clear()
+    b.part.clear()
+    b.out.clear()
+}
+
+/// Uses the browser of a window that ended without ending it, if there is one: two cannot have the same profile.
+priv fn Browser.start(mut b: Browser, mut s: Site, now: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !(std.sys.Fs.exists(agent.native("${b.profile}/DevToolsActivePort")) ?? false) { b.launch(mut s, now); return }
+    b.launched = false
+    b.stage = .Starting
+    b.since = now
+    s.loading = true
+}
+
+priv fn Browser.launch(mut b: Browser, mut s: Site, now: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let program = find_browser()
+    if program.is_empty() {
+        s.problem = "No browser was found to draw the page. Install Microsoft Edge, Google Chrome or Chromium."
+        return
+    }
+    let failed = try {
+        std.sys.Fs.make_dir_all(b.profile)?
+        // An old one would lead to a browser that is gone.
+        let old = agent.native("${b.profile}/DevToolsActivePort")
+        if std.sys.Fs.exists(old)? { std.sys.Fs.remove(old)? }
+        let c = std.sys.command(program)
+        for x in ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=${b.profile}", "--no-first-run",
+            "--no-default-browser-check", "--disable-extensions", "--disable-sync", "--mute-audio",
+            "--disable-background-networking", "--disable-component-update",
+            "--force-device-scale-factor=${b.scale}", "about:blank"] { std.sys.arg(mut c, x) }
+        let child = std.sys.spawn_io(c, std.sys.SpawnOptions {
+            stdin: .Null, stdout: .Null, stderr: .MergeStdout, own_group: true, reset_sigpipe: true,
+        })?
+        b.pid = match (move child).detach() {
+            .Ok(pid) => pid,
+            .Err(e) => {
+                let std.sys.IoDetachError { child: kept, error } = move e
+                (move kept).abort()
+                fail error
+            },
+        }
+        ""
+    } catch { std.sys.IoError { kind, .. } => "The browser could not start: ${kind.message()}." }
+    if !failed.is_empty() { s.problem = failed; return }
+    b.launched = true
+    b.stage = .Starting
+    b.since = now
+    s.loading = true
+}
+
+priv fn Browser.obey(mut b: Browser, mut s: Site, o: Order, now: u64)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } {
+    match o {
+        .Open(url) => {
+            s.problem = ""
+            b.want = url.clone()
+            if b.stage is .Off { b.start(mut s, now) } else if b.stage is .Live { b.open(mut s) }
+        },
+        .Again => if b.stage is .Live && s.problem.is_empty() { b.say("Page.reload", "{}") } else {
+            s.problem = ""
+            if b.stage is .Off { b.start(mut s, now) } else if b.stage is .Live { b.open(mut s) }
+        },
+        .Size(f) => if f != b.frame {
+            b.frame = f
+            if b.stage is .Live { b.fit() }
+        },
+        .Show(on) => {
+            b.shown = on
+            if b.stage is .Live { b.cast(on) }
+        },
+        .Close => b.end(),
+        _ => if b.stage is .Live { b.input(o) },
+    }
+}
+
+/// What the browser is told for something that the person did.
+priv fn Browser.input(mut b: Browser, o: Order) {
+    match o {
+        .Mouse { kind, x, y, button, buttons, clicks, mods } => {
+            // While a button is held, a move is a drag.
+            if kind == "mousePressed" { b.held |= buttons } else if kind == "mouseReleased" { b.held &= ~buttons }
+            let name = if kind == "mouseMoved" && b.held & 1 == 1 { "left" } else { button }
+            b.say("Input.dispatchMouseEvent", agent.joined(["{\"type\":\"$kind\",\"x\":$x,\"y\":$y,",
+                "\"button\":\"$name\",\"buttons\":${b.held},\"clickCount\":$clicks,\"modifiers\":$mods}"]))
+        },
+        .Wheel { x, y, dx, dy, mods } => b.say("Input.dispatchMouseEvent", agent.joined([
+            "{\"type\":\"mouseWheel\",\"x\":$x,\"y\":$y,\"deltaX\":$dx,\"deltaY\":$dy,\"modifiers\":$mods}"])),
+        .Key { kind, key, mods, repeat } => b.say("Input.dispatchKeyEvent", key_json(kind, key, mods, repeat)),
+        // One character is a key press to the page. More at once come from an input method or the clipboard.
+        .Text(text) => if agent.char_count(text) == 1 {
+            b.say("Input.dispatchKeyEvent", "{\"type\":\"char\",\"text\":${agent.text(text).encode()}}")
+        } else { b.say("Input.insertText", "{\"text\":${agent.text(text).encode()}}") },
+        .Edit(name) => b.say("Input.dispatchKeyEvent",
+            "{\"type\":\"rawKeyDown\",\"commands\":[${agent.text(name).encode()}]}"),
+        .Copy => {
+            b.say("Runtime.evaluate", agent.joined(["{\"returnByValue\":true,\"expression\":\"(()=>{",
+                "const e=document.activeElement;return e&&typeof e.selectionStart==='number'",
+                "?e.value.slice(e.selectionStart,e.selectionEnd):String(getSelection())})()\"}"]))
+            b.copying = b.asked
+        },
+        _ => (),
+    }
+}
+
+pub fn key_json(kind: str, key: ui.KeyIn, mods: u64, repeat: bool) -> str {
+    let (name, code, types) = key_code(key)
+    let text = if types.is_empty() || kind == "keyUp" { "" } else { ",\"text\":${agent.text(types).encode()}" }
+    agent.joined(["{\"type\":\"$kind\",\"key\":${agent.text(name).encode()},\"windowsVirtualKeyCode\":$code,",
+        "\"modifiers\":$mods,\"autoRepeat\":$repeat$text}"])
+}
+
+/// Puts a request in the queue.
+priv fn Browser.say(mut b: Browser, method: str, params: str) {
+    b.asked += 1
+    let to = if b.session.is_empty() { "" } else { ",\"sessionId\":\"${b.session}\"" }
+    let said = "{\"id\":${b.asked},\"method\":\"$method\",\"params\":$params$to}"
+    put_frame(mut b.out, 1, std.bytes.of_str(said).view_of())
+}
+
+priv fn Browser.open(mut b: Browser, mut s: Site) {
+    if b.want.is_empty() { return }
+    s.loading = true
+    b.say("Page.navigate", "{\"url\":${agent.text(b.want).encode()}}")
+    b.opening = b.asked
+}
+
+priv fn Browser.fit(mut b: Browser) {
+    let f = b.frame
+    if f.w == 0 || f.h == 0 { return }
+    b.say("Emulation.setDeviceMetricsOverride", agent.joined(["{\"width\":${f.w},\"height\":${f.h},",
+        "\"deviceScaleFactor\":${f.scale},\"mobile\":${f.phone}}"]))
+    // The pictures keep the old size until they are asked for again.
+    if b.casting { b.cast(true) }
+}
+
+priv fn Browser.cast(mut b: Browser, on: bool) {
+    if b.casting { b.say("Page.stopScreencast", "{}") }
+    if on { b.say("Page.startScreencast", "{\"format\":\"jpeg\",\"quality\":88}") }
+    b.casting = on
+}
+
+/// Takes what has come and does the next step of the greeting.
+priv fn Browser.turn(mut b: Browser, mut s: Site, now: u64) -> bool
+    needs { std.sys.Fs, std.sys.Net, std.sys.Random } fails { std.sys.IoError } {
+    if b.stage is .Starting {
+        let raw = agent.read_optional(agent.native("${b.profile}/DevToolsActivePort"))? ?? return false
+        let lines = raw.lines()
+        if lines.len() < 2 { return false }
+        let port = std.num.parse_u64(lines[0]) ?? return false
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()),
+            .Some(std.os.Timespec { sec: 2, nsec: 0 }))?
+        let old = move b.fd
+        b.fd = .Some(move fd)
+        if move old is .Some(x) { std.sys.Net.close_quiet(move x) }
+        if b.fd is .Some(x) { std.sys.Net.set_nonblocking(x, true)? }
+        let raw = std.sys.Random.bytes(16) catch { std.os.Errno { code } => fail std.sys.io_of(code, "random") }
+        let key = std.enc.base64_str(raw.view_of(), .Standard)
+        b.out.push_str(agent.joined(["GET ${lines[1]} HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nUpgrade: websocket\r\n",
+            "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: $key\r\n\r\n"]))
+        b.stage = .Greeting
+    }
+    b.send()?
+    let came = b.receive()?
+    if came { b.last = now }
+    if b.stage is .Greeting {
+        let .Some(end) = header_end(b.got) else { return false }
+        let head = b.got.to_str_range(0, end) ?? ""
+        if !head.starts_with("HTTP/1.1 101") { fail std.sys.IoError { path: "", kind: .Invalid } }
+        b.got.consume(end)
+        // A page of its own, because the browser may be one that an earlier window left.
+        b.say("Target.createTarget", "{\"url\":\"about:blank\"}")
+        b.stage = .Finding
+    }
+    let changed = false
+    while take_frame(mut b.got) is .Some(f) {
+        let (kind, whole, body) = move f
+        match kind {
+            0 | 1 => {
+                b.part.push_bytes(body.view_of())
+                if !whole { continue }
+                let said = std.json.Value.parse(b.part.to_str() ?? "") ?? .Null
+                b.part.clear()
+                changed = b.hear(mut s, said) || changed
+            },
+            8 => fail std.sys.IoError { path: "", kind: .UnexpectedEof },
+            9 => put_frame(mut b.out, 10, body.view_of()),
+            _ => (),
+        }
+    }
+    b.send()?
+    changed
+}
+
+priv fn Browser.send(mut b: Browser) needs { std.sys.Net } fails { std.sys.IoError } {
+    let .Some(fd) = b.fd else { return }
+    while !b.out.is_empty() {
+        let n = std.sys.Net.send_from(fd, b.out, 0) catch {
+            std.sys.IoError { path, kind } => {
+                if kind is .WouldBlock { return }
+                fail std.sys.IoError { path, kind }
+            },
+        }
+        if n == 0 { return }
+        b.out.consume(n)
+    }
+}
+
+/// At most a few pictures' worth at a time, so that a busy page cannot freeze the window.
+priv const TURN_BYTES: u64 = 8000000
+
+priv fn Browser.receive(mut b: Browser) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    let .Some(fd) = b.fd else { return false }
+    let all = 0u64
+    while all < TURN_BYTES {
+        let n = std.sys.Net.recv_upto(fd, mut b.got, 262144) catch {
+            std.sys.IoError { path, kind } => {
+                if kind is .WouldBlock { return all > 0 }
+                fail std.sys.IoError { path, kind }
+            },
+        }
+        if n == 0 { fail std.sys.IoError { path: "", kind: .UnexpectedEof } }
+        all += n
+    }
+    true
+}
+
+/// Takes one message of the browser.
+fn Browser.hear(mut b: Browser, mut s: Site, m: std.json.Value) -> bool {
+    let id = agent.whole(m, "id")
+    let result = agent.child(m, "result")
+    if b.stage is .Finding && !agent.field(result, "targetId").is_empty() {
+        b.say("Target.attachToTarget", "{\"targetId\":\"${agent.field(result, "targetId")}\",\"flatten\":true}")
+        b.stage = .Joining
+        return false
+    }
+    if b.stage is .Joining && !agent.field(result, "sessionId").is_empty() {
+        b.session = agent.field(result, "sessionId")
+        b.stage = .Live
+        b.say("Page.enable", "{}")
+        b.fit()
+        b.open(mut s)
+        if b.shown { b.cast(true) }
+        return false
+    }
+    if id != 0 && id == b.opening {
+        let why = agent.field(result, "errorText")
+        s.loading = false
+        // A new address before the first one was there is no failure.
+        if why.is_empty() || why == "net::ERR_ABORTED" { return true }
+        s.problem = if why != "net::ERR_CONNECTION_REFUSED" { "The page did not open: $why" } else {
+            "Nothing answers at ${b.want}. Is the server running?"
+        }
+        return true
+    }
+    if id != 0 && id == b.copying {
+        b.copying = 0
+        let text = agent.field(agent.child(result, "result"), "value")
+        if !text.is_empty() { s.copied = .Some(text) }
+        return false
+    }
+    let params = agent.child(m, "params")
+    match agent.field(m, "method") {
+        "Page.screencastFrame" => {
+            b.say("Page.screencastFrameAck", "{\"sessionId\":${agent.whole(params, "sessionId")}}")
+            let raw = std.enc.base64_decode_vec_with(std.bytes.of_str(agent.field(params, "data")).view_of(), .Standard,
+                .Strict) catch { std.Malformed { .. } => return false }
+            match try image.decode(raw.view_of(), image.Caps.default()) {
+                .Ok(p) => {
+                    let (w, h) = (p.w.to_u64(), p.h.to_u64())
+                    let about = agent.child(params, "metadata")
+                    let (wide, high) = (agent.real(about, "deviceWidth"), agent.real(about, "deviceHeight"))
+                    s.fresh = .Some(Picture { w, h, wide: wide.to_f32(), high: high.to_f32(), pixels: move p.pixels })
+                },
+                .Err(_) => return false,
+            }
+            true
+        },
+        "Page.frameNavigated" => {
+            let f = agent.child(params, "frame")
+            if agent.has(f, "parentId") { return false }
+            // The browser's own page about a site that does not answer has that site's address in another field.
+            let missed = agent.field(f, "unreachableUrl")
+            let url = if missed.is_empty() { agent.field(f, "url") } else { missed }
+            if url == "about:blank" || (!missed.is_empty() && is_local(missed)) { return false }
+            if !is_local(url) {
+                // Links may lead out; the page of another computer belongs in the person's own browser.
+                b.bounced = true
+                s.problem = "That link leaves this computer. Open the page in your browser to follow it."
+                let back = if s.url.is_empty() { b.want } else { s.url }
+                b.say("Page.navigate", "{\"url\":${agent.text(back).encode()}}")
+                return true
+            }
+            s.url = url
+            // The words about a link that led out stay while its page returns.
+            if b.bounced { b.bounced = false } else { s.problem = "" }
+            true
+        },
+        // A page that asks would wait for ever.
+        "Page.javascriptDialogOpening" => {
+            b.say("Page.handleJavaScriptDialog", "{\"accept\":true}")
+            false
+        },
+        "Inspector.targetCrashed" => {
+            s.problem = "The page crashed. Load it again."
+            true
+        },
+        _ => false,
+    }
+}

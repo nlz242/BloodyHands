@@ -1,0 +1,178 @@
+/// The Preview page of the side panel: a site that runs on this computer, such as a project's development server. It is
+/// live: a browser without a window draws it, and the mouse and the keys go to it.
+namespace bloodyhands
+
+pub struct Web {
+    pub address: ui.TextField = ui.TextField {},
+    /// The page that is open, or "" for none, and the conversation that it belongs to.
+    pub on: str = "",
+    pub owner: str = "",
+    pub site: preview.Site = preview.Site {},
+    /// As wide as a phone, or as the panel.
+    pub phone: bool = false,
+    /// The picture of the page in the window, and its size in points.
+    pub picture: ui.ImageId = ui.ImageId.none(),
+    pub wide: f32 = 0.0,
+    pub high: f32 = 0.0,
+    /// What the browser was last told about the room there is, and whether the page is in view.
+    pub frame: preview.Frame = preview.Frame {},
+    pub seen: bool = false,
+    /// The clipboard goes to the page, once the window has read it.
+    pub pastes: bool = false,
+}
+
+pub enum WebMsg {
+    Address(ui.FieldChange)
+    Open
+    Again
+    Phone(bool)
+    Outside
+    /// Something that the person did over the page.
+    Page(preview.Order)
+    Paste
+}
+
+/// How wide a page is on a phone.
+const PHONE_W: f32 = 390.0
+
+pub fn web_screen_id() -> ui.Id { ui.key("root").child("app").child("panel").child("stage").child("screen") }
+
+/// Shows the site of the conversation in view, when it is not the one that is open.
+pub fn State.visit(mut s: State) {
+    if s.web.owner == s.current { return }
+    s.web.owner = s.current.clone()
+    let last = ""
+    for x in s.side.sites { if x.path == s.current { last = x.name.clone() } }
+    s.web.address.set(last)
+    s.web.site.problem = ""
+    if last.is_empty() { s.web.on = "" } else { s.open_site(last) }
+}
+
+priv fn State.open_site(mut s: State, typed: str) {
+    match preview.local_address(typed) {
+        .Err(why) => s.web.site.problem = why,
+        .Ok(url) => {
+            s.web.on = url.clone()
+            s.web.wide = 0.0
+            s.web.site.ask(.Open(url))
+        },
+    }
+}
+
+pub fn State.on_web(mut s: State, move m: WebMsg) {
+    match move m {
+        .Address(change) => { let _ = s.web.address.apply_change(change) },
+        .Open => {
+            if s.web.address.value.trim().is_empty() { s.web.address.set("localhost:3000") }
+            let typed = s.web.address.value.trim()
+            s.web.owner = s.current.clone()
+            s.open_site(typed)
+            if s.web.site.problem.is_empty() && !s.current.is_empty() {
+                let sites = [x.clone() for x in s.side.sites if x.path != s.current && s.session(x.path).is_some()]
+                sites.push(Named { path: s.current.clone(), name: typed })
+                s.side.sites = sites
+                s.todo.push(.Manage(.SaveSide))
+            }
+        },
+        .Again => if s.web.on.is_empty() { s.on_web(.Open) } else { s.web.site.ask(.Again) },
+        .Phone(on) => s.web.phone = on,
+        .Outside => {
+            let url = if s.web.site.url.is_empty() { s.web.on.clone() } else { s.web.site.url.clone() }
+            if preview.is_local(url) { s.todo.push(.OpenSite(url)) }
+        },
+        .Page(o) => s.web.site.ask(move o),
+        .Paste => s.web.pastes = true,
+    }
+}
+
+/// Lets the browser and the window catch up with each other, between two pictures of the window.
+priv fn serve_web(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut b: preview.Browser)
+    needs { Files, std.sys.Net, ui.WindowHost } {
+    let now = std.sys.Clock.now()
+    let shown = s.panel is .Preview && !s.web.on.is_empty()
+    if shown != s.web.seen {
+        s.web.seen = shown
+        s.web.site.ask(.Show(shown))
+    }
+    let scale: f32 = if r.window(ui.app.MAIN) is .Some(x) { x.scale } else { 1.0 }
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return }
+    let .Some(slot) = r.take_slot(ix) else { return }
+    if shown && slot.session.scene.rect_of(web_screen_id()) is .Some(at) && at.w >= 1.0 && at.h >= 1.0 {
+        let f = preview.Frame { w: at.w.to_f64().to_u64(), h: at.h.to_f64().to_u64(), scale, phone: s.web.phone }
+        if f != s.web.frame {
+            s.web.frame = f
+            s.web.site.ask(.Size(f))
+        }
+    }
+    if s.web.pastes && slot.sh.clipboard_read() is .Some(text) { s.web.site.ask(.Text(agent.unix_lines(text))) }
+    s.web.pastes = false
+    b.scale = scale
+    let changed = b.run(mut s.web.site, now)
+    let fresh = move s.web.site.fresh
+    s.web.site.fresh = .None
+    if move fresh is .Some(p) {
+        s.web.picture = slot.sh.replace_image(s.web.picture, p.pixels.view_of(), p.w, p.h)
+        s.web.wide = p.wide
+        s.web.high = p.high
+    }
+    if s.web.site.copied is .Some(text) { let _ = slot.sh.clipboard_write(text) }
+    s.web.site.copied = .None
+    r.restore_slot(ix, slot)
+    if changed { r.invalidate(ui.app.MAIN) }
+}
+
+pub fn web_page(s: State, wide: f32, k: Look, mut v: ui.View<Msg>) {
+    let w = s.web
+    let bar = v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0) })
+    v.row("bar", ui.Box { h: .Fixed(48.0), gap: 4.0, align: .Center, style: bar }) { mut v =>
+        icon_button(mut v, "again", "refresh", 30.0, "Load again", false, k, .Web(.Again))
+        let st = field_style(mut v, w.address.value.is_empty(), k)
+        v.text_field("address", "localhost:3000", w.address, ui.FieldSpec { w: .Fill, h: .Fixed(32.0), style: st }) {
+            move c => .Web(.Address(move c))
+        }
+        v.on_key(.Enter, ui.Mods {}, .Web(.Open))
+        v.on_key(.Escape, ui.Mods {}, .Close)
+        icon_button(mut v, "wide", "monitor", 30.0, "As wide as the panel", !w.phone, k, .Web(.Phone(false)))
+        icon_button(mut v, "phone", "phone", 30.0, "As wide as a phone", w.phone, k, .Web(.Phone(true)))
+        icon_button(mut v, "outside", "external", 30.0, "Open in your browser", false, k, .Web(.Outside))
+    }
+    line(mut v, "bar-line", k)
+    if !w.site.problem.is_empty() {
+        v.row("problem", ui.Box { pad: ui.Insets.xy(16.0, 10.0) }) { mut v =>
+            v.text("text", w.site.problem, k.problem)
+        }
+    }
+    if w.on.is_empty() {
+        empty_page(mut v, "globe", "Preview a local site", agent.joined([
+            "Start your dev server in a terminal, then type its address above. Only addresses on this computer open ",
+            "here."]), k)
+        v.spacer("gap", .Fixed(1.0), .Fixed(14.0))
+        v.row("does", ui.Box { gap: 8.0, justify: .Center }) { mut v =>
+            if !s.terms.open { push_button(mut v, "terminal", "Open a terminal", .Quiet, k, .Terminal(.Toggle)) }
+            push_button(mut v, "open", "Open", .Primary, k, .Web(.Open))
+        }
+        return
+    }
+    let ground = v.style(ui.Style { bg: .Some(if w.phone { k.p.side } else { rgb(0xffffff) }), clip_children: true })
+    v.row("stage", ui.Box { h: .Fill, justify: .Center, style: ground }) { mut v =>
+        let side: ui.Sizing = if w.phone { .Fixed(if wide < PHONE_W { wide } else { PHONE_W }) } else { .Fill }
+        let paper = v.style(ui.Style { bg: .Some(rgb(0xffffff)), clip_children: true })
+        v.stack("screen", ui.Box { w: side, h: .Fill, style: paper }) { mut v =>
+            if w.wide > 0.0 && !w.picture.is_none() { v.image("page", ui.Size.new(w.wide, w.high), w.picture) }
+            else if w.site.loading {
+                v.row("wait", ui.Box { h: .Fixed(60.0), justify: .Center, align: .Center }) { mut v =>
+                    ui.kit.spinner(mut v, "spin", 15.0, rgb(0x71717a))
+                }
+            }
+        }
+        v.on_input { move e => web_input(e) }
+        v.describe_label("The page at ${w.on}")
+    }
+}
+
+priv fn web_input(e: ui.InputEvent) -> ui.Reply<Msg> {
+    if e.kind is .Key { key, .. } && e.mods.cmd && key is .Char { ch } && (ch == 'v' || ch == 'V') {
+        return .Send(.Web(.Paste))
+    }
+    if preview.order_of(e) is .Some(o) { .Send(.Web(.Page(o))) } else { .Pass }
+}

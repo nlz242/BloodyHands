@@ -75,6 +75,10 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: blood
         run: python3 mcp/mcp_test.py ../out/bloodyhands
+      - name: Preview a page with the browser that is installed here
+        if: ${{ !cancelled() }}
+        working-directory: blood
+        run: python3 preview/preview_test.py ../out/bloodyhands
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bloodyhands-linux
@@ -151,6 +155,12 @@ jobs:
         env:
           PYTHONUTF8: "1"
         run: python mcp/mcp_test.py ../out/bloodyhands.exe
+      - name: Preview a page with the browser that is installed here
+        if: ${{ !cancelled() }}
+        working-directory: blood
+        env:
+          PYTHONUTF8: "1"
+        run: python preview/preview_test.py ../out/bloodyhands.exe
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

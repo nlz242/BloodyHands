@@ -1,0 +1,12 @@
+/// Shows a local web page: a browser without a window draws it, and its pictures and the person's input pass through a
+/// connection on this computer. `ui` has no web view of its own.
+Package {
+    name: "preview"
+    deps: [
+        Dep { name: "agent", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    ffi: Ffi {}
+}

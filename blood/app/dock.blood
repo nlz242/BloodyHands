@@ -31,13 +31,15 @@ pub fn State.on_terminal(mut s: State, move m: terminals.Msg) {
     }
 }
 
-/// Lets the shells and the window catch up with each other, between two pictures of the window.
+/// Lets the shells and the window catch up with each other, between two pictures of the window. Returns for how many
+/// milliseconds nothing has to happen here.
 priv fn serve_terminals(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut shells: terminals.Shells)
-    needs { Files, pty.PtySys, std.os.Libc, ui.WindowHost } {
+    -> u64 needs { Files, pty.PtySys, std.os.Libc, ui.WindowHost } {
     let now = std.sys.Clock.now()
     s.terms.belong(s.current, s.work_folder())
-    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return }
-    let .Some(slot) = r.take_slot(ix) else { return }
+    let idle = ui.app.DEFAULT_IDLE_WAIT_MS
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return idle }
+    let .Some(slot) = r.take_slot(ix) else { return idle }
     if s.terms.copied is .Some(text) { let _ = slot.sh.clipboard_write(text) }
     s.terms.copied = .None
     if s.terms.wants_paste && slot.sh.clipboard_read() is .Some(text) { s.terms.paste(text) }
@@ -51,5 +53,5 @@ priv fn serve_terminals(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mu
     r.restore_slot(ix, slot)
     if changed { r.invalidate(ui.app.MAIN) }
     if s.terms.focus.is_some() { let _ = r.send(mut s, ui.app.MAIN, .Settle, update) }
-    r.set_idle_wait_ms(shells.wait_ms(s.terms, now) ?? ui.app.DEFAULT_IDLE_WAIT_MS)
+    shells.wait_ms(s.terms, now) ?? idle
 }

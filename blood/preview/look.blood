@@ -1,0 +1,36 @@
+namespace preview
+
+/// Opens a page without a window, clicks near its corner and types "a ", for `preview_test.py`. Prints the size of the
+/// page's picture, or what went wrong.
+pub fn look(url: str, home: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process,
+    std.sys.Random, std.sys.Stdio } {
+    let b = Browser.new(home)
+    defer Browser.close(move b)
+    let s = Site {}
+    b.scale = 2.0
+    s.ask(.Size(Frame { w: 400, h: 300, scale: 2.0 }))
+    s.ask(.Show(true))
+    s.ask(.Open(url.clone()))
+    let t = std.time.Timer.start()
+    let size = ""
+    // Its input is sent once the page is there, and then has two seconds to arrive.
+    let until = 40000u64
+    while t.elapsed_ms() < until && s.problem.is_empty() {
+        let _ = b.run(mut s, std.sys.Clock.now())
+        if s.fresh is .Some(p) && size.is_empty() && !s.url.is_empty() && !s.loading {
+            size = "${p.w} ${p.h} ${p.wide}"
+            until = t.elapsed_ms() + 2000
+            for kind in ["mousePressed", "mouseReleased"] {
+                s.ask(.Mouse { kind: kind.clone(), x: 40.0, y: 40.0, button: "left", buttons: 1, clicks: 1, mods: 0 })
+            }
+            s.ask(.Key { kind: "rawKeyDown", key: .Char { ch: 'a' }, mods: 0, repeat: false })
+            s.ask(.Text("a"))
+            s.ask(.Key { kind: "keyDown", key: .Space, mods: 0, repeat: false })
+        }
+        s.fresh = .None
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    let said = if s.problem.is_empty() { size.clone() } else { s.problem.clone() }
+    let _ = try std.sys.Stdio.write_out("$said\n")
+    if size.is_empty() || !s.problem.is_empty() { 1 } else { 0 }
+}

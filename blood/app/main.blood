@@ -12,17 +12,20 @@ pub fn main() -> u8 needs { std.sys.Env } {
         if args.len() >= 1 && args[0] == "mcp" { return mcp.command(args.slice(1, args.len()), app_home()) }
         if args.len() == 1 && args[0] == "--sweep" { gitflow.sweep(app_home()); return 0 }
         if args.len() == 2 && args[0] == "--job" { return do_job(args[1]) }
+        if args.len() == 2 && args[0] == "--look" { return preview.look(args[1], app_home()) }
         if args.len() == 4 && args[0] == "--checkpoint" { return save_files(args[1], args[2], args[3]) }
         window()
     }
 }
 
-priv fn window() -> u8 needs { Files, pty.PtySys, std.os.Libc, std.sys.Stdio, ui.WindowHost } {
+priv fn window() -> u8 needs { Files, pty.PtySys, std.os.Libc, std.sys.Net, std.sys.Stdio, ui.WindowHost } {
     let s = State {}
     let w = Worker { clock: std.time.Timer.start() }
     w.open(mut s, app_home())
     let shells = terminals.Shells {}
     defer terminals.Shells.close(move shells)
+    let browser = preview.Browser.new(s.home)
+    defer preview.Browser.close(move browser)
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     let opened = false
@@ -64,7 +67,9 @@ priv fn window() -> u8 needs { Files, pty.PtySys, std.os.Libc, std.sys.Stdio, ui
             r.invalidate(ui.app.MAIN)
             r.wake_now()
         }
-        serve_terminals(mut r, mut s, mut shells)
+        let wait = serve_terminals(mut r, mut s, mut shells)
+        serve_web(mut r, mut s, mut browser)
+        r.set_idle_wait_ms(std.num.min(wait, browser.wait_ms(std.sys.Clock.now()) ?? wait))
         last = follow(mut r, mut s, last)
         if s.over is .Row && s.menu_y.is_none() { place_row_menu(mut r, mut s) }
         if s.links.reveal { show_picked(mut r, mut s) }

@@ -1,0 +1,151 @@
+/// The page in view, and what the window asks of it.
+namespace preview
+
+/// A picture of the page: its pixels, and its size in points.
+pub struct Picture { pub pixels: Vec<u8>, pub w: u64, pub h: u64, pub wide: f32, pub high: f32 }
+
+pub struct Site {
+    /// Where the page is, as the browser says it, and what went wrong.
+    pub url: str = "",
+    pub problem: str = "",
+    /// Whether the browser starts or the page has not been drawn yet.
+    pub loading: bool = false,
+    pub orders: Vec<Order> = [],
+    /// The newest picture of the page, for the window to take.
+    pub fresh: Option<Picture> = .None,
+    /// Text that was copied in the page.
+    pub copied: Option<str> = .None,
+}
+
+pub enum Order {
+    Open(str)
+    Again
+    /// The room for the page in points, how many pixels a point has, and whether the page is to think it is on a phone.
+    Size(Frame)
+    /// Whether the page is in view. One that is not sends no pictures.
+    Show(bool)
+    Mouse { kind: str, x: f32, y: f32, button: str, buttons: u64, clicks: u64, mods: u64 }
+    Wheel { x: f32, y: f32, dx: f32, dy: f32, mods: u64 }
+    Key { kind: str, key: ui.KeyIn, mods: u64, repeat: bool }
+    Text(str)
+    /// Selecting all, undoing and the like, by the browser's own names for them.
+    Edit(str)
+    Copy
+    /// Ends the browser.
+    Close
+}
+
+@derive(Copy, Eq)
+pub struct Frame { pub w: u64 = 0, pub h: u64 = 0, pub scale: f32 = 1.0, pub phone: bool = false }
+
+/// The address that was typed as a whole one, or why it cannot be opened here: only a page of this computer can.
+pub fn local_address(typed: str) -> Result<str, str> {
+    let said = typed.trim()
+    if said.is_empty() { said = "localhost:3000" }
+    let url = if said.contains("://") { said } else { "http://$said" }
+    let wrong = "Only addresses on this computer open here, such as localhost:3000."
+    if !is_local(url) { return .Err(wrong) }
+    .Ok(url)
+}
+
+/// Whether an address is a web page of this computer.
+pub fn is_local(url: str) -> bool {
+    let low = std.text.ascii_lower_str(url)
+    let rest = if low.starts_with("http://") { low[7..].clone() } else if low.starts_with("https://") {
+        low[8..].clone()
+    } else { return false }
+    for c in low.chars() { if c <= 32 || c == '\\' || c == '"' { return false } }
+    let end = rest.len()
+    for i in 0..rest.len() { if "/?#".contains(rest[i..i + 1]) && rest.is_char_boundary(i) { end = i; break } }
+    let place = rest[0..end].clone()
+    if place.contains("@") { return false }
+    let port = ""
+    if place.starts_with("[::1]") { return place.len() == 5 || is_port(place[5..].clone()) }
+    let host = place.clone()
+    let at = place.find(":") ?? place.len()
+    if at < place.len() {
+        host = place[0..at].clone()
+        port = place[at..].clone()
+        if !is_port(port) { return false }
+    }
+    host == "localhost" || host == "127.0.0.1" || host.ends_with(".localhost")
+}
+
+priv fn is_port(s: str) -> bool {
+    if s.len() < 2 || s.len() > 6 || !s.starts_with(":") { return false }
+    (std.num.parse_u64(s[1..].clone()) ?? 0) > 0
+}
+
+/// Asks for something. Of several moves of the mouse that wait, only the last counts.
+pub fn Site.ask(mut s: Site, move o: Order) {
+    let moves = o is .Mouse { kind, .. } && kind == "mouseMoved"
+    let n = s.orders.len()
+    if moves && n > 0 && s.orders[n - 1] is .Mouse { kind, .. } && kind == "mouseMoved" { s.orders.truncate(n - 1) }
+    s.orders.push(move o)
+}
+
+/// Alt, Ctrl, the system key and Shift, as the browser counts them.
+pub fn mods_of(m: ui.Mods) -> u64 {
+    // `cmd` is the system's main key for shortcuts, which outside macOS is Ctrl.
+    let mac = std.os.target() is .MacOs
+    let (ctrl, meta) = if mac { (m.ctrl, m.cmd) } else { (m.cmd, m.ctrl) }
+    let sum = if m.opt { 1 } else { 0 }
+    if ctrl { sum += 2 }
+    if meta { sum += 4 }
+    if m.shift { sum += 8 }
+    sum
+}
+
+/// What an event over the page asks of the browser. `held` tells whether the left button is down.
+pub fn order_of(e: ui.InputEvent) -> Option<Order> {
+    let mods = mods_of(e.mods)
+    match e.kind {
+        .Down { button, clicks } => .Some(mouse("mousePressed", e, button_name(button), clicks.to_u64())),
+        .Up { button } => .Some(mouse("mouseReleased", e, button_name(button), 1)),
+        .Move => .Some(mouse("mouseMoved", e, "none", 0)),
+        .Wheel { dx, dy, precise } => {
+            let by: f32 = if precise { 1.0 } else { 2.5 }
+            .Some(.Wheel { x: e.x, y: e.y, dx: dx * by, dy: dy * by, mods })
+        },
+        .Key { key, repeat } => {
+            if e.mods.cmd && !e.mods.opt && !e.mods.ctrl && key is .Char { ch } {
+                // The window keeps its own shortcuts; only what edits text is the page's.
+                return match ch {
+                    'a' | 'A' => .Some(.Edit("selectAll")),
+                    'z' | 'Z' => .Some(.Edit(if e.mods.shift { "redo" } else { "undo" })),
+                    'c' | 'C' => .Some(.Copy),
+                    _ => .None,
+                }
+            }
+            .Some(.Key { kind: if key_code(key).2.is_empty() { "rawKeyDown" } else { "keyDown" }, key, mods, repeat })
+        },
+        .KeyUp { key } => .Some(.Key { kind: "keyUp", key, mods, repeat: false }),
+        .Text { text } => if e.mods.cmd || e.mods.opt { .None } else { .Some(.Text(text.clone())) },
+        _ => .None,
+    }
+}
+
+priv fn mouse(kind: str, e: ui.InputEvent, button: str, clicks: u64) -> Order {
+    let buttons = match button { "left" => 1, "right" => 2, "middle" => 4, _ => 0 }
+    .Mouse { kind: kind.clone(), x: e.x, y: e.y, button: button.clone(), buttons, clicks, mods: mods_of(e.mods) }
+}
+
+priv fn button_name(b: ui.Button) -> str { match b { .Left => "left", .Right => "right", .Middle => "middle" } }
+
+/// A key's name in the browser, its number on Windows, and the text that it types by itself.
+pub fn key_code(k: ui.KeyIn) -> (str, u64, str) {
+    match k {
+        .Tab => ("Tab", 9, ""), .Enter => ("Enter", 13, "\r"), .Escape => ("Escape", 27, ""),
+        .Backspace => ("Backspace", 8, ""), .Space => (" ", 32, " "), .Insert => ("Insert", 45, ""),
+        .Delete => ("Delete", 46, ""), .Home => ("Home", 36, ""), .End => ("End", 35, ""),
+        .PageUp => ("PageUp", 33, ""), .PageDown => ("PageDown", 34, ""), .Left => ("ArrowLeft", 37, ""),
+        .Up => ("ArrowUp", 38, ""), .Right => ("ArrowRight", 39, ""), .Down => ("ArrowDown", 40, ""),
+        .F { n } => ("F$n", 111 + n.to_u64(), ""),
+        .Char { ch } => {
+            let up = if ch >= 'a' && ch <= 'z' { ch - 32 } else { ch }
+            let known = (up >= 'A' && up <= 'Z') || (up >= '0' && up <= '9')
+            (std.text.from_scalar(ch), if known { up.to_u64() } else { 0 }, "")
+        },
+        .Hotkey { .. } => ("", 0, ""),
+    }
+}

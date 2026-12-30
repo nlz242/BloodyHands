@@ -1,0 +1,49 @@
+/// A WebSocket's client side, as far as a browser on this computer needs it.
+namespace preview
+
+/// The first whole frame in `from`, or nothing while it is not all there. The frame is taken out.
+pub fn take_frame(mut from: std.bytes.Bytes) -> Option<(u8, bool, std.bytes.Bytes)> {
+    if from.len() < 2 { return .None }
+    let (first, second) = (from.byte(0), from.byte(1))
+    let (start, size) = (2u64, (second & 127).to_u64())
+    let more: u64 = if size == 126 { 2 } else if size == 127 { 8 } else { 0 }
+    if from.len() < start + more { return .None }
+    if more > 0 {
+        size = 0
+        for i in 0..more { size = (size << 8) | from.byte(start + i).to_u64() }
+        start += more
+    }
+    if size > MOST_BYTES { size = MOST_BYTES }
+    if from.len() < start + size { return .None }
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(from.view_range(start, start + size))
+    from.consume(start + size)
+    .Some((first & 15, first >= 128, move body))
+}
+
+/// No picture of a page comes near this.
+priv const MOST_BYTES: u64 = 100000000
+
+/// Puts a frame in `into`. A client has to mask what it sends; a mask of zeros leaves the bytes as they are, and
+/// between two programs of one computer there is no proxy for a mask to protect.
+pub fn put_frame(mut into: std.bytes.Bytes, kind: u8, body: [u8]) {
+    into.push_byte(128 | kind)
+    if body.len < 126 { into.push_byte(128 | body.len.to_u8()) } else if body.len < 65536 {
+        into.push_byte(254)
+        into.push_u16_be(body.len.to_u16())
+    } else {
+        into.push_byte(255)
+        into.push_u64_be(body.len)
+    }
+    into.push_u32_be(0)
+    into.push_bytes(body)
+}
+
+/// The end of an HTTP answer's header, or nothing while it is not all there.
+pub fn header_end(from: std.bytes.Bytes) -> Option<u64> {
+    for i in 0..from.len() {
+        if i + 4 <= from.len() && from.byte(i) == 13 && from.byte(i + 1) == 10 && from.byte(i + 2) == 13
+            && from.byte(i + 3) == 10 { return .Some(i + 4) }
+    }
+    .None
+}

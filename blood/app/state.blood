@@ -99,6 +99,7 @@ pub enum Msg {
     Talk(Talk)
     Question(QuestionMsg)
     Tool(ToolMsg)
+    Web(WebMsg)
     /// Moves the side panel's edge.
     Edge(EdgeMsg)
     /// Puts the suggested message in the box, or takes it away.
@@ -177,6 +178,7 @@ pub struct State {
     pub shell_waits: bool = false,
     pub review: Review = Review {},
     pub git: GitPage = GitPage {},
+    pub web: Web = Web {},
     pub scripts: Scripts = Scripts {},
     /// How wide the side panel was when its edge was taken hold of.
     pub held: f32 = 0.0,
@@ -536,6 +538,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .Tool(m) => s.on_tool(move m),
         .Edge(m) => s.on_edge(m),
+        .Web(m) => {
+            if m is .Page(o) && o is .Mouse { kind, .. } && kind == "mousePressed" { cmds.focus(web_screen_id()) }
+            s.on_web(move m)
+        },
         .Show(which) => s.showing = which,
         .Up => if s.picked > 0 { s.picked -= 1 },
         .Down => if s.picked + 1 < s.found().len() { s.picked += 1 },

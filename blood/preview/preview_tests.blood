@@ -1,0 +1,84 @@
+namespace preview
+
+test "only pages of this computer open" {
+    for (typed, url) in [("", "http://localhost:3000"), ("localhost:5173/a?b=c#d", "http://localhost:5173/a?b=c#d"),
+        ("https://127.0.0.1:8443", "https://127.0.0.1:8443"), ("[::1]:80", "http://[::1]:80"),
+        ("app.localhost:3000", "http://app.localhost:3000")] {
+        assert local_address(typed) is .Ok(x) && x == url
+    }
+    for wrong in ["example.org", "http://localhost@example.org", "file:///etc/passwd", "localhost.example.org:80",
+        "localhost:0", "localhost:x", "javascript://localhost", "localhost:3000 x", "http://[::1].example.org"] {
+        assert local_address(wrong) is .Err(_)
+    }
+}
+
+test "frames are read whole, whatever their size and however they come" {
+    let sizes: Vec<u64> = [0, 5, 125, 126, 70000]
+    for n in sizes {
+        let body = std.bytes.Bytes.zeroed(n)
+        let wire = std.bytes.Bytes.new()
+        put_frame(mut wire, 1, body.view_of())
+        // A server's frame is the same without the mask.
+        let head: u64 = if n < 126 { 2 } else if n < 65536 { 4 } else { 10 }
+        assert wire.len() == head + 4 + n
+        let back = std.bytes.Bytes.new()
+        back.push_bytes(wire.view_range(0, head))
+        back.set(1, back.byte(1) & 127)
+        assert n == 0 || take_frame(mut back) is .None
+        back.push_bytes(wire.view_range(head + 4, wire.len()))
+        back.push_bytes(std.bytes.of_str("rest").view_of())
+        let got = take_frame(mut back)
+        assert got is .Some(f) && f.0 == 1 && f.1 && f.2.len() == n
+        assert back.len() == 4
+    }
+    let http = std.bytes.Bytes.new()
+    http.push_str("HTTP/1.1 101 x\r\nA: b\r\n\r\nrest")
+    assert header_end(http) is .Some(at) && at == 24
+}
+
+test "keys and clicks become what the browser expects" {
+    let e = ui.InputEvent { kind: .Key { key: .Char { ch: 'a' }, repeat: false }, x: 0.0, y: 0.0, rect: ui.Rect.zero(),
+        mods: ui.Mods { shift: true }, time_ns: 0 }
+    assert order_of(e) is .Some(o) && o is .Key { kind, key, mods, .. } && kind == "rawKeyDown" && mods == 8
+        && key_json(kind, key, mods, false).contains("\"windowsVirtualKeyCode\":65")
+    let enter = ui.InputEvent { kind: .Key { key: .Enter, repeat: false }, ..e }
+    assert order_of(enter) is .Some(o) && o is .Key { kind, key, .. } && key_json(kind, key, 0, false).contains("\\r")
+    // The window keeps its shortcuts.
+    let find: ui.InputKind = .Key { key: .Char { ch: 'k' }, repeat: false }
+    let search = ui.InputEvent { kind: find, mods: ui.Mods { cmd: true }, ..e }
+    assert order_of(search).is_none()
+    let s = Site {}
+    for x in 0..5 {
+        let at = ui.InputEvent { kind: .Move, x: x.to_f64().to_f32(), ..e }
+        if order_of(at) is .Some(o) { s.ask(o) }
+    }
+    assert s.orders.len() == 1 && s.orders[0] is .Mouse { x, .. } && x == 4.0
+}
+
+priv fn parsed(raw: str) -> std.json.Value { std.json.Value.parse(raw) ?? .Null }
+
+/// The answers that a browser gives, without one.
+test "the greeting ends with the page that was asked for" {
+    provide { std.sys.Host } {
+        let b = Browser { profile: "/nowhere", stage: .Finding, want: "http://localhost:3000", shown: true,
+            frame: Frame { w: 300, h: 200 } }
+        let s = Site { loading: true }
+        let _ = b.hear(mut s, parsed("{\"id\":1,\"result\":{\"targetId\":\"T\"}}"))
+        let _ = b.hear(mut s, parsed("{\"id\":2,\"result\":{\"sessionId\":\"S\"}}"))
+        let said = b.out.clone().into_str_lossy()
+        assert b.stage is .Live
+        for x in ["Target.attachToTarget", "\"sessionId\":\"S\"",
+            "\"width\":300", "Page.navigate", "Page.startScreencast"] {
+            assert said.contains(x)
+        }
+        let refused = "{\"id\":${b.opening},\"result\":{\"errorText\":\"net::ERR_CONNECTION_REFUSED\"}}"
+        assert b.hear(mut s, parsed(refused)) && s.problem.contains("Is the server running?") && !s.loading
+        s.problem = ""
+        let away = "{\"method\":\"Page.frameNavigated\",\"params\":{\"frame\":{\"url\":\"https://example.org/\"}}}"
+        assert b.hear(mut s, parsed(away)) && s.url.is_empty() && !s.problem.is_empty()
+        let next = "{\"method\":\"Page.frameNavigated\",\"params\":{\"frame\":{\"url\":\"http://localhost:3000/two\"}}}"
+        assert b.hear(mut s, parsed(next)) && s.url == "http://localhost:3000/two" && !s.problem.is_empty()
+        assert b.hear(mut s, parsed(next)) && s.problem.is_empty()
+        Browser.close(move b)
+    }
+}
