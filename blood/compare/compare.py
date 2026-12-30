@@ -845,10 +845,12 @@ PLANS = {
 def compare_settings(binary):
     """Which advanced settings of a connection are accepted, for all models and for one."""
     from freehand import workbench
-    values = [None, 0, 1, -1, 5.0, 5.5, 1023, 1024, 4_000_000, 4_000_001, 100_000_000, 100_000_001, 2 ** 64, True, "", "9",
+    values = [None, 0, 1, -1, 0.5, 100, 101, 86400, 86400.5, 86_400_000, 86_400_001, False, 5.0, 5.5, 1023, 1024, 4_000_000, 4_000_001, 100_000_000, 100_000_001, 2 ** 64, True, "", "9",
               "priority", "two words", "a\u00a0b", "x" * 100, "x" * 101, "x" * 1001, "\u00e9" * 100, [], [1], {},
               {"temperature": 0.7}]
-    names = ("context_window", "max_output_tokens", "image_max_bytes", "service_tier", "request_extra", "reasoning_effort")
+    names = ("context_window", "max_output_tokens", "image_max_bytes", "service_tier", "request_extra", "reasoning_effort",
+             "bash_timeout_s", "retry_budget_s", "request_max_retries", "stream_max_retries", "stream_idle_timeout_ms",
+             "unbounded_connection_retries", "shell_environment_policy")
     cases = [{name: value} for name in names for value in values]
     cases += [{"model_options": {"m": case}} for case in cases]
     cases += [{"model_options": v} for v in (None, {}, [], "m", {"": {}}, {"m": None}, {"m": 3}, {"x" * 1001: {}},

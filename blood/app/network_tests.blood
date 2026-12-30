@@ -1,0 +1,51 @@
+namespace bloodyhands
+
+test "the network settings are checked, saved, and given to new conversations" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("network")?
+        defer std.test.TempDir.close_quiet(move t)
+        let home = agent.native("${t.path()}/home")
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.write_text("$home/settings.json",
+            "{\"model\":\"qwen\",\"api_base\":\"http://127.0.0.1:8080/v1\",\"request_max_retries\":7,\"theme\":\"light\"}")?
+        let s = State { home: home.clone(), settings: load_settings(home) }
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .Settings(.General), mut cmds)
+        let _ = scene(s)
+        s.todo = []
+        update(mut s, .Network(.Open), mut cmds)
+        assert s.todo.len() == 1 && s.todo[0] is .ReadNetwork
+        read_network(mut s)
+        assert s.network.requests.value == "7" && s.network.streams.value.is_empty() && s.network.waits
+        let _ = scene(s)
+        // Mistakes are named and not saved.
+        s.todo = []
+        for (typed, said) in [("0", "timeout"), ("lots", "timeout"), ("90000", "timeout")] {
+            s.network.timeout.set(typed)
+            update(mut s, .Network(.Save), mut cmds)
+            assert s.todo.is_empty() && s.notice.contains(said)
+        }
+        s.network.timeout.set("600")
+        s.network.policy.set("[1]")
+        update(mut s, .Network(.Save), mut cmds)
+        assert s.todo.is_empty() && s.notice.contains("environment policy")
+        s.network.policy.set("{\"inherit\": \"core\"}")
+        s.network.requests.set("")
+        update(mut s, .Network(.Waits(false)), mut cmds)
+        update(mut s, .Network(.Save), mut cmds)
+        let .SaveNetwork(v) = s.todo[0].clone() else { assert false }
+        save_network(mut s, v)?
+        let saved = json_at("$home/settings.json")
+        assert agent.whole(saved, "bash_timeout_s") == 600 && !agent.has(saved, "request_max_retries")
+        assert agent.field(saved, "theme") == "light" && agent.field(saved, "model") == "qwen"
+        // A value that somebody wrote by hand and that makes no sense is not taken over.
+        agent.put(mut saved, "stream_max_retries", agent.count(1000))
+        let _ = agent.write_json("$home/settings.json", saved)?
+        let made = create_session(home, "", "One", s.settings, std.json.object().finish())?
+        let cfg = json_at("${session_dir(home, made.id)}/config.json")
+        assert agent.whole(cfg, "bash_timeout_s") == 600 && agent.whole(cfg, "request_max_retries") == 4
+        assert agent.whole(cfg, "stream_max_retries") == 5
+        assert !(agent.child(cfg, "unbounded_connection_retries").as_bool() ?? true)
+        assert agent.field(agent.child(cfg, "shell_environment_policy"), "inherit") == "core"
+    }
+}

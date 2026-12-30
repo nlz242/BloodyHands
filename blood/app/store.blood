@@ -297,7 +297,9 @@ pub fn create_session(home: str, folder: str, title: str, s: Settings, run: std.
     agent.put(mut cfg, "api_base", agent.text(s.api_base))
     run_with(mut cfg, run)
     fit_model(mut cfg, s.model, told_window(home, agent.field(cfg, "connection_id"), s.model))
-    let summaries = agent.child(json_at("$home/settings.json"), "compaction")
+    let saved = json_at("$home/settings.json")
+    with_network(mut cfg, saved)
+    let summaries = agent.child(saved, "compaction")
     if summaries.is_object() { agent.put(mut cfg, "compaction", summaries) }
     agent.put(mut cfg, "workdir", agent.text(folder))
     // The person can stop a turn at any time.

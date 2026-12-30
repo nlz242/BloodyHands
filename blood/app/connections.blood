@@ -304,7 +304,7 @@ pub fn State.fill_form(mut s: State, id: str) {
 }
 
 /// A setting as the person would type it, or "" when it is not set.
-priv fn as_typed(settings: std.json.Value, name: str) -> str {
+pub fn as_typed(settings: std.json.Value, name: str) -> str {
     let x = agent.child(settings, name)
     if x.is_null() { "" } else { x.as_str() ?? x.encode() }
 }

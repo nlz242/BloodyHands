@@ -33,9 +33,10 @@ pub fn check_advanced(values: std.json.Value) fails { Refused } {
         let v = agent.child(values, k)
         if v.is_null() { continue }
         if k == "context_window" || k == "max_output_tokens" {
-            let what = if k == "context_window" { "context window" } else { "reply limit" }
             if !is_between(v, 1, MOST_TOKENS) {
-                fail refuse("The $what is a whole number of tokens, from 1 to 100000000.")
+                fail refuse(if k == "context_window" {
+                    "The context window is a whole number of tokens, from 1 to 100000000."
+                } else { "The reply limit is a whole number of tokens, from 1 to 100000000." })
             }
         } else if k == "image_max_bytes" {
             if !is_between(v, LEAST_IMAGE, MOST_IMAGE) { fail refuse("Pictures can take from 1024 to 4000000 bytes.") }
@@ -48,7 +49,27 @@ pub fn check_advanced(values: std.json.Value) fails { Refused } {
             if !v.is_object() { fail refuse("The extra parameters are a JSON object, such as {\"temperature\": 0.7}.") }
         } else if k == "model_options" { check_models(v)? } else if k == "reasoning_effort" || k == "model" {
             if !v.is_str() || agent.char_count(v.as_str() ?? "") > 1000 { fail refuse("This $k cannot be used.") }
+        } else { check_waits(k, v)? }
+    }
+}
+
+/// How long to wait and how often to try again.
+priv fn check_waits(k: str, v: std.json.Value) fails { Refused } {
+    if k == "bash_timeout_s" || k == "retry_budget_s" {
+        let n = if v.is_number() { v.as_f64() ?? 0.0 } else { 0.0 }
+        if n < 1.0 || n > 86400.0 {
+            fail refuse(if k == "bash_timeout_s" { "The command timeout is from 1 to 86400 seconds." } else {
+                "The retry wait budget is from 1 to 86400 seconds."
+            })
         }
+    } else if k == "request_max_retries" || k == "stream_max_retries" {
+        if !is_between(v, 0, 100) { fail refuse("There can be from 0 to 100 retries.") }
+    } else if k == "stream_idle_timeout_ms" {
+        if !is_between(v, 1, 86400000) { fail refuse("The silence before reconnecting is from 1 to 86400000 ms.") }
+    } else if k == "unbounded_connection_retries" {
+        if v.as_bool().is_none() { fail refuse("This $k cannot be used.") }
+    } else if k == "shell_environment_policy" {
+        if !v.is_object() { fail refuse("The shell environment policy must be JSON.") }
     }
 }
 
