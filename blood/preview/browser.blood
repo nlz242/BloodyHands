@@ -3,7 +3,7 @@
 namespace preview
 
 @derive(Copy, Eq)
-priv enum Stage { Off, Starting, Greeting, Finding, Joining, Live }
+priv enum Stage { Off, Starting, Greeting, Finding, Joining, Listening, Live }
 
 pub struct Browser {
     profile: str,
@@ -21,9 +21,10 @@ pub struct Browser {
     part: std.bytes.Bytes = std.bytes.Bytes.new(),
     out: std.bytes.Bytes = std.bytes.Bytes.new(),
     asked: u64 = 0,
-    /// The requests whose answers matter: opening a page, and reading what is selected.
+    /// The requests whose answers matter: opening a page, reading what is selected, and asking to be told of pages.
     opening: u64 = 0,
     copying: u64 = 0,
+    listening: u64 = 0,
     session: str = "",
     bounced: bool = false,
     /// What to open once the browser is there, and the page's room.
@@ -355,8 +356,14 @@ fn Browser.hear(mut b: Browser, mut s: Site, m: std.json.Value) -> bool {
     }
     if b.stage is .Joining && !agent.field(result, "sessionId").is_empty() {
         b.session = agent.field(result, "sessionId")
-        b.stage = .Live
         b.say("Page.enable", "{}")
+        b.listening = b.asked
+        b.stage = .Listening
+        return false
+    }
+    // On a busy computer a page can be there before the browser tells of pages, and would never be shown.
+    if b.stage is .Listening && id == b.listening {
+        b.stage = .Live
         b.fit()
         b.open(mut s)
         if b.shown { b.cast(true) }

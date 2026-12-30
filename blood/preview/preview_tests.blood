@@ -65,6 +65,9 @@ test "the greeting ends with the page that was asked for" {
         let s = Site { loading: true }
         let _ = b.hear(mut s, parsed("{\"id\":1,\"result\":{\"targetId\":\"T\"}}"))
         let _ = b.hear(mut s, parsed("{\"id\":2,\"result\":{\"sessionId\":\"S\"}}"))
+        // No page opens before the browser has agreed to tell of pages.
+        assert b.stage is .Listening && b.opening == 0
+        let _ = b.hear(mut s, parsed("{\"id\":${b.listening},\"result\":{}}"))
         let said = b.out.clone().into_str_lossy()
         assert b.stage is .Live
         for x in ["Target.attachToTarget", "\"sessionId\":\"S\"",
