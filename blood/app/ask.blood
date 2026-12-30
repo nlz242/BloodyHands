@@ -10,6 +10,10 @@ pub enum Then {
     Suggest
     /// Installing the Codex CLI.
     Codex
+    /// Deletes a workspace, or data that is no longer needed.
+    Workspace(str), Leftovers(Vec<str>)
+    /// Starting over from damaged settings.
+    Repair
 }
 
 /// One question. With a `hint` it has a box to type in, whose text goes to the part of the request that `into` names.
@@ -82,6 +86,9 @@ pub fn State.on_ask(mut s: State, move m: AskMsg) {
                     s.todo.push(.SaveLook)
                 },
                 .Codex => s.install_codex(),
+                .Repair => s.reset(),
+                .Workspace(name) => s.clean(name, []),
+                .Leftovers(agreed) => s.clean("", agreed),
                 .Git(asked) => {
                     let r = asked.clone()
                     if !a.hint.is_empty() {

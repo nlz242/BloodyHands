@@ -114,12 +114,12 @@ blood = [
 ]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
-# The Models page only. Icons of services and models, the list of models to offer, gateways and the retry settings are
+# The Models, Workspaces and About pages. Icons of services and models, the list of models to offer, gateways and the retry settings are
 # not ported. A model's own settings are edited one model at a time, and its limits are not filled in from the catalog:
 # the conversation finds them by itself when the box is empty.
 [[port]]
 upstream = "src/freehand/web/workbench.js"
-blood = ["app/connections.blood"]
+blood = ["app/connections.blood", "app/storage.blood", "app/about.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 [[port]]
@@ -139,10 +139,12 @@ upstream = "src/freehand/mcp_oauth.py"
 blood = ["mcp/oauth.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
-# Only what `freehand mcp` does for the model: list, tools, call and login.
+# What `freehand mcp` does for the model: list, tools, call and login; and what `freehand gc` removes, which here is a
+# button. There are no traces and no web.log to remove, and a conversation in the Trash without a date gets one instead
+# of going by its folder's.
 [[port]]
 upstream = "src/freehand/cli.py"
-blood = ["mcp/command.blood"]
+blood = ["mcp/command.blood", "app/storage.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 # Left out: remembering pull requests for a minute, and telling related worktrees apart.
@@ -173,10 +175,11 @@ upstream = "src/freehand/safepath.py"
 blood = ["git/restore.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
-# Its Git actions only.
+# Its Git actions, the workspaces and their removal, the service's health and the repair of damaged settings. A question
+# stands where upstream has the workspace's id typed.
 [[port]]
 upstream = "src/freehand/workbench.py"
-blood = ["git/actions.blood", "git/status.blood"]
+blood = ["git/actions.blood", "git/status.blood", "app/storage.blood", "app/about.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 # The terminal. Blood's own libraries (pty, vt and ui.terminal) stand in for winpty.py and for most of terminal.js;

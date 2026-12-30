@@ -163,7 +163,39 @@ pub fn session_dir(home: str, id: str) -> str { agent.native("$home/sessions/$id
 pub fn workspace_dir(home: str, id: str) -> str { agent.native("$home/workspaces/$id") }
 
 /// Whether the app made this folder for a conversation. A branch works in the folder of the one it came from.
-priv fn is_own(home: str, folder: str) -> bool { agent.parent(folder) == agent.native("$home/workspaces") }
+fn is_own(home: str, folder: str) -> bool {
+    // These two have the right parent and are the workspaces themselves, or all of the app's files.
+    if folder_name(folder) == "." || folder_name(folder) == ".." { return false }
+    agent.parent(folder) == agent.native("$home/workspaces")
+}
+
+/// Why a workspace has to stay: a conversation, also one in the Trash, works in it or in a folder of it. Empty when
+/// nothing needs it. `name` is the conversation that it was made for.
+pub fn needs_workspace(home: str, name: str, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    for part in ["sessions", "trash"] {
+        // A list that cannot be read says nothing about who uses the folder.
+        if !std.sys.Fs.exists("$home/$part")? { continue }
+        let readable = sessions(home, part)
+        for e in std.sys.Fs.list("$home/$part")? {
+            if !(e.kind is .Dir) { continue }
+            if !readable.any({ x => x.id == e.name }) {
+                return "The conversation ${e.name} cannot be read, so it is not known which folder it uses."
+            }
+        }
+        for x in readable { if uses(x, name, path) { return "A conversation uses this workspace: ${x.label()}." } }
+    }
+    ""
+}
+
+/// Whether a conversation needs a workspace. The one that was made for it has its name, wherever its settings say that
+/// it is; the path may be spelled in another way.
+pub fn uses(x: Session, name: str, path: str) -> bool needs { std.sys.Fs } {
+    if x.id == name { return true }
+    let (top, at) = (gitflow.real(path), gitflow.real(x.folder))
+    if std.os.target() is .Windows { is_under(std.text.ascii_lower_str(top), std.text.ascii_lower_str(at)) } else {
+        is_under(top, at)
+    }
+}
 
 priv fn changed_at(path: str) -> i64 needs { std.sys.Fs } {
     try { std.sys.Fs.stat(path)?.modified.ns / 1000000000 } catch { std.sys.IoError { .. } => 0 }
@@ -220,7 +252,7 @@ pub fn delete_session(home: str, id: str) needs { std.sys.Fs } fails { std.sys.I
     std.sys.Fs.remove_tree(agent.native("$home/trash/$id"))?
     if !is_own(home, made) { return }
     // A branch of it still works there, or it was itself a branch.
-    for part in ["sessions", "trash"] { for x in sessions(home, part) { if x.folder == made { return } } }
+    if !needs_workspace(home, folder_name(made), made)?.is_empty() { return }
     if std.sys.Fs.exists(made)? { std.sys.Fs.remove_tree(made)? }
 }
 

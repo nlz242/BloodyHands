@@ -1,0 +1,318 @@
+/// How much room the app's files take, and what can go: the workspaces that no conversation uses, and data that only
+/// takes up space. Counting reads many folders, so a job does it. Nothing is removed that the person has not seen in a
+/// question.
+namespace bloodyhands
+
+/// A folder in `workspaces`.
+@derive(std.Json)
+pub struct Workspace {
+    pub name: str, pub path: str, pub bytes: u64 = 0, pub files: u64 = 0,
+    /// There were more files than are counted.
+    pub cut: bool = false,
+    /// The titles of the conversations that work there, also of those in the Trash.
+    pub used_by: Vec<str> = [],
+    /// The conversation to open, when there is just one outside of the Trash.
+    pub open: str = "",
+}
+
+/// Something that can go: its place under the app's home, and what it is.
+@derive(std.Json)
+pub struct Leftover { pub path: str, pub what: str, pub bytes: u64 = 0 }
+
+@derive(std.Json)
+pub struct Storage {
+    /// Free space on the disk, when the system can say.
+    pub free: Option<u64> = .None,
+    pub talks: u64 = 0, pub trash: u64 = 0, pub snapshots: u64 = 0,
+    pub folders: Vec<Workspace> = [],
+    pub leftovers: Vec<Leftover> = [],
+}
+
+pub struct StoragePage {
+    pub known: Option<Storage> = .None,
+    pub asking: bool = false,
+    /// What came of the last removal.
+    pub said: str = "",
+}
+
+pub enum StorageMsg { Folder(str), Leftovers }
+
+/// What is older than this can go.
+const OLD_DAYS: u64 = 30
+const DAY_NS: i64 = 86400000000000
+const MOST_COUNTED: u64 = 200000
+/// Tells when a conversation went to the Trash, as FreeHand does.
+const TRASHED_AT: str = ".trashed-at"
+
+struct Count { bytes: u64 = 0, files: u64 = 0 }
+
+/// Adds up the files in a folder, without following links.
+priv fn count(folder: str) -> Count needs { std.sys.Fs } {
+    let c = Count {}
+    let left: Vec<str> = [folder.clone()]
+    while !left.is_empty() && c.files < MOST_COUNTED {
+        let at = left.pop() ?? ""
+        for e in std.sys.Fs.list(at) catch { std.sys.IoError { .. } => [] } {
+            let path = agent.join(at, e.name)
+            match e.kind {
+                .Dir => left.push(path),
+                .File => if (try std.sys.Fs.stat(path)) is .Ok(x) { c.bytes += x.len; c.files += 1 },
+                _ => (),
+            }
+            if c.files >= MOST_COUNTED { break }
+        }
+    }
+    c
+}
+
+/// The real folders in one of the app's own.
+priv fn folders_in(home: str, part: str) -> Vec<str> needs { std.sys.Fs } {
+    let top = std.sys.Fs.list(home) catch { std.sys.IoError { .. } => return [] }
+    // A link in its place leads to files that are not the app's.
+    if !top.any({ e => e.name == part && e.kind is .Dir }) { return [] }
+    let found = std.sys.Fs.list(agent.join(home, part)) catch { std.sys.IoError { .. } => return [] }
+    let out: Vec<str> = [e.name.clone() for e in found if e.kind is .Dir]
+    out.sort()
+    out
+}
+
+priv fn time_of(path: str) -> Option<i64> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.stat(path)?.modified.ns) } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Remembers when a conversation went to the Trash. Its folder's own date does not say that.
+pub fn mark_trashed(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("$dir/$TRASHED_AT", "")?
+}
+
+/// Free space where a folder is.
+pub fn free_space(folder: str) -> Option<u64> needs { std.sys.Process } {
+    let windows = std.os.target() is .Windows
+    let c = std.sys.command(if windows { "powershell.exe" } else { "df" })
+    let place = folder.replace("'", "''")
+    let args: Vec<str> = if windows {
+        ["-NoProfile", "-NonInteractive", "-Command",
+            "[IO.DriveInfo]::new([IO.Path]::GetPathRoot('$place')).AvailableFreeSpace"]
+    } else { ["-Pk", folder.clone()] }
+    for a in args { std.sys.arg(mut c, a) }
+    std.sys.timeout(mut c, 10_000_000_000)
+    let out = std.sys.Process.run_status(c) catch { std.sys.IoError { .. } => return .None }
+    if windows { return try std.num.parse_u64(out.stdout.trim()) }
+    let lines = out.stdout.lines()
+    if lines.len() < 2 { return .None }
+    let fields: Vec<str> = [f.clone() for f in lines[1].split(" ") if !f.is_empty()]
+    if fields.len() < 4 { return .None }
+    let blocks: Option<u64> = try std.num.parse_u64(fields[3])
+    if blocks is .Some(n) { .Some(n * 1024) } else { .None }
+}
+
+/// What can go. `now` is in nanoseconds since 1970.
+pub fn leftovers(home: str, now: i64) -> Vec<Leftover> needs { std.sys.Fs } {
+    let out: Vec<Leftover> = []
+    let before = now - OLD_DAYS.to_i64() * DAY_NS
+    let live = sessions(home)
+    let gone = sessions(home, "trash")
+    for x in gone {
+        let dir = "$home/trash/${x.id}"
+        let .Some(at) = time_of("$dir/$TRASHED_AT") else {
+            // From before the mark: its time starts now.
+            let _: Option<()> = try mark_trashed(dir)
+            continue
+        }
+        if at >= before { continue }
+        let bytes = count(dir).bytes
+        let shared = live.any({ y => is_under(x.folder, y.folder) })
+            || gone.any({ y => y.id != x.id && is_under(x.folder, y.folder) })
+        if x.own && !shared { bytes += count(x.folder).bytes }
+        out.push(Leftover { path: "trash/${x.id}", what: "${x.label()}, in the Trash", bytes })
+    }
+    for x in live {
+        let dir = session_dir(home, x.id)
+        let at = time_of("$dir/.state/meta.json") ?? time_of(dir) ?? now
+        if at >= before || busy(dir) { continue }
+        let c = count("$dir/log/outputs")
+        if c.files > 0 {
+            out.push(Leftover { path: "sessions/${x.id}/log/outputs", what: "${x.label()}, what its commands printed",
+                bytes: c.bytes })
+        }
+    }
+    for name in folders_in(home, "snapshots") {
+        let dir = "$home/snapshots/$name"
+        let raw = agent.read_optional("$dir/workdir") catch { std.sys.IoError { .. } => .None }
+        let place = (raw ?? "").trim()
+        // A drive that is not connected looks like a deleted project, so this has to be old too.
+        if place.is_empty() || time_of(place).is_some() || (time_of(dir) ?? now) >= before { continue }
+        out.push(Leftover { path: "snapshots/$name", what: "Checkpoints of $place, which is gone",
+            bytes: count(dir).bytes })
+    }
+    out
+}
+
+pub fn measure(home: str) -> Storage needs { Files } {
+    let live = sessions(home)
+    let gone = sessions(home, "trash")
+    let out = Storage {
+        free: free_space(agent.native(home)), talks: count("$home/sessions").bytes,
+        trash: count("$home/trash").bytes, snapshots: count("$home/snapshots").bytes,
+        leftovers: leftovers(home, std.time.wall_ns()),
+    }
+    for name in folders_in(home, "workspaces") {
+        let path = workspace_dir(home, name)
+        let c = count(path)
+        let here = [x.clone() for x in live if uses(x, name, path)]
+        let used_by: Vec<str> = [x.label() for x in here]
+        for x in gone { if uses(x, name, path) { used_by.push("${x.label()} (in the Trash)") } }
+        out.folders.push(Workspace { name: name.clone(), path, bytes: c.bytes, files: c.files, cut: c.files >= MOST_COUNTED, used_by,
+            open: if here.len() == 1 { here[0].id.clone() } else { "" } })
+    }
+    out
+}
+
+/// Removes a workspace, unless a conversation uses it. Returns why not.
+pub fn remove_workspace(home: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !folders_in(home, "workspaces").contains(name) { return "This workspace is not there any more." }
+    let path = workspace_dir(home, name)
+    let why = needs_workspace(home, name, path)?
+    if !why.is_empty() { return why }
+    std.sys.Fs.remove_tree(path)?
+    ""
+}
+
+/// Removes the leftovers that the person agreed to and that still are leftovers. Returns how much that freed, and what
+/// could not go.
+pub fn remove_leftovers(home: str, agreed: Vec<str>, now: i64) -> (u64, str) needs { std.sys.Fs } {
+    let freed: u64 = 0
+    let problem = ""
+    for x in leftovers(home, now) {
+        if !agreed.contains(x.path) { continue }
+        // A link on the way, such as a `log` folder that is elsewhere, leads to files that are not the app's.
+        let place = agent.native("$home/${x.path}")
+        if !gitflow.same_path(gitflow.real(place), agent.native("${gitflow.real(home)}/${x.path}")) {
+            problem = "It is reached through a link: $place"
+            continue
+        }
+        try {
+            if x.path.starts_with("trash/") { delete_session(home, folder_name(x.path))? } else {
+                std.sys.Fs.remove_tree(place)?
+            }
+            freed += x.bytes
+        } catch { std.sys.IoError { path, kind } => problem = "${kind.message()}: $path" }
+    }
+    (freed, problem)
+}
+
+// ---- the page
+
+pub fn State.look_at_storage(mut s: State) {
+    s.storage.said = ""
+    s.storage.asking = true
+    s.todo.push(.Job(Job { chore: .Storage }))
+}
+
+pub fn State.on_storage(mut s: State, m: StorageMsg) {
+    let .Some(known) = s.storage.known.clone() else { return }
+    match m {
+        .Folder(name) => for w in known.folders {
+            if w.name != name { continue }
+            if s.terms.tabs.any({ t => t.cwd == w.path }) {
+                s.notice = "Close the terminals in this workspace first."
+                return
+            }
+            s.put(Ask {
+                title: "Delete this workspace?",
+                text: agent.joined(["This deletes ${files_text(w)} for good: ${w.path}. No conversation uses them, but ",
+                    "they may be the only copy of something you want. Open the folder first if you are not sure."]),
+                button: "Delete", danger: true, then: .Workspace(w.name.clone()),
+            })
+        },
+        .Leftovers => if !known.leftovers.is_empty() {
+            s.put(Ask {
+                title: "Clean up ${file_size(total_of(known.leftovers))}?",
+                text: agent.joined(["This deletes the following for good. Conversations in the Trash go with the ",
+                    "workspaces that were made for them. Projects' folders are not touched."]),
+                list: ["${file_size(x.bytes)}  ${x.what}" for x in known.leftovers],
+                button: "Clean up", danger: true, then: .Leftovers([x.path.clone() for x in known.leftovers]),
+            })
+        },
+    }
+}
+
+/// Starts what the person agreed to.
+pub fn State.clean(mut s: State, folder: str, agreed: Vec<str>) {
+    s.over = .Settings
+    s.storage.asking = true
+    s.storage.said = ""
+    s.todo.push(.Job(Job { chore: .Clean, folder: folder.clone(), agreed: [x.clone() for x in agreed] }))
+}
+
+pub fn State.took_storage(mut s: State, j: Job, a: Answer) {
+    s.storage.asking = false
+    if a.storage is .Some(x) { s.storage.known = .Some(x.clone()) }
+    s.storage.said = if !a.problem.is_empty() { a.problem.clone() } else { a.text.clone() }
+    if j.chore is .Clean { s.todo.push(.Refresh) }
+}
+
+priv fn total_of(all: Vec<Leftover>) -> u64 {
+    let n: u64 = 0
+    for x in all { n += x.bytes }
+    n
+}
+
+priv fn files_text(w: Workspace) -> str {
+    "${agent.grouped(w.files)}${if w.cut { "+" } else { "" }} ${if w.files == 1 { "file" } else { "files" }}"
+}
+
+pub fn storage_page(s: State, k: Look, mut v: ui.View<Msg>) {
+    let .Some(x) = s.storage.known else {
+        empty_card(mut v, if s.storage.asking { "Counting…" } else { "Nothing was counted yet." }, k)
+        if !s.storage.said.is_empty() { v.text("said", s.storage.said, k.t13_soft) }
+        return
+    }
+    let made: u64 = 0
+    for w in x.folders { made += w.bytes }
+    card(mut v, "used", k) { mut v =>
+        v.row("tiles", ui.Box { gap: 20.0, pad: ui.Insets.xy(20.0, 18.0) }) { mut v =>
+            tile(mut v, "talks", "Conversations", file_size(x.talks), k)
+            tile(mut v, "spaces", "Workspaces", file_size(made), k)
+            tile(mut v, "snaps", "Checkpoints", file_size(x.snapshots), k)
+            tile(mut v, "trash", "Trash", file_size(x.trash), k)
+            if x.free is .Some(free) { tile(mut v, "free", "Free on this disk", file_size(free), k) }
+        }
+    }
+    let n = x.leftovers.len()
+    card(mut v, "old", k) { mut v =>
+        let about = if n == 0 { "Nothing to clean up." } else {
+            "${file_size(total_of(x.leftovers))} in $n ${if n == 1 { "place" } else { "places" }}."
+        }
+        setting(mut v, "row", "Data you no longer need", agent.joined([
+            about, " That is what has been in the Trash, or what commands printed in conversations that were not used, ",
+            "for over $OLD_DAYS days, and old checkpoints of folders that are gone.",
+        ]), k) { mut v =>
+            if n > 0 && !s.storage.asking { push_button(mut v, "clean", "Clean up…", .Quiet, k, .Storage(.Leftovers)) }
+        }
+    }
+    if !s.storage.said.is_empty() { v.text("said", s.storage.said, k.t13_soft) }
+    heading(mut v, "h1", "Workspaces", k)
+    if x.folders.is_empty() { empty_card(mut v, "No workspaces yet.", k) } else {
+        card(mut v, "folders", k) { mut v =>
+            for i in 0..x.folders.len() {
+                let w = x.folders[i]
+                if i > 0 { line(mut v, "line-$i", k) }
+                let name = if w.used_by.is_empty() { "Not used by a conversation" } else {
+                    std.text.join(w.used_by, ", ")
+                }
+                setting(mut v, "folder-$i", name, "${w.path} · ${files_text(w)} · ${file_size(w.bytes)}", k) { mut v =>
+                    if !w.open.is_empty() { push_button(mut v, "open", "Open", .Quiet, k, .Open(w.open.clone())) }
+                    push_button(mut v, "show", "Show folder", .Quiet, k, .OpenFolder(w.path.clone()))
+                    if w.used_by.is_empty() && !s.storage.asking {
+                        push_button(mut v, "delete", "Delete…", .Danger, k, .Storage(.Folder(w.name.clone())))
+                    }
+                }
+            }
+        }
+    }
+    v.text("note", agent.joined([
+        "A project folder is yours and is never cleaned up here. The workspace of a conversation in the Trash stays ",
+        "until that conversation is deleted for good.",
+    ]), k.t13_muted)
+}

@@ -28,6 +28,8 @@ pub fn Worker.open(mut w: Worker, mut s: State, home: str) needs { Files } {
     s.scripts.saved = saved_scripts(s.home)
     s.terms.height = s.settings.drawer.to_f64().to_f32()
     s.now = std.time.wall_ns() / 1000000000
+    s.about.started = s.now
+    s.about.pid = std.os.current_pid()
     s.side = load_side(home)
     s.keys = load_keys(home)
     s.zone = clock_offset()
@@ -154,6 +156,7 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
             s.skills = SkillPage { all: own_skills(s.home) }
         },
         .ToTrash(id) => {
+            mark_trashed(session_dir(s.home, id))?
             move_session(s.home, id, "sessions", "trash")?
             if s.current == id {
                 s.current = ""
@@ -414,7 +417,7 @@ priv fn Worker.fetched(mut w: Worker, mut s: State) needs { Files } fails { std.
 
 /// Starts a job, in the place of one that asks the same.
 priv fn Worker.begin(mut w: Worker, mut s: State, j: Job) needs { Files } fails { std.sys.IoError } {
-    let asks = !(j.chore is .Act | .Undo | .Revert | .PutBack | .Rewind | .Branch | .Close | .Codex)
+    let asks = !(j.chore is .Act | .Undo | .Revert | .PutBack | .Rewind | .Branch | .Close | .Codex | .Clean | .Repair)
     if asks {
         // Only its answer is no longer waited for: it ends by itself.
         w.jobs = [Waiting { name: x.name.clone(), job: x.job.clone(), since_ms: x.since_ms } for x in w.jobs
@@ -460,6 +463,8 @@ pub fn State.take_answer(mut s: State, j: Job, move a: Answer) {
             s.todo.push(.Manage(.Show(a.text.clone())))
         },
         .Limits | .Codex => s.took_limits(j, a),
+        .Storage | .Clean => s.took_storage(j, a),
+        .Health | .Repair => s.took_health(j, a),
         // Without a title, the conversation keeps its first line.
         .Title => for x in mut s.sessions {
             if x.id == j.session && !a.text.is_empty() { x.title = a.text.clone() }
