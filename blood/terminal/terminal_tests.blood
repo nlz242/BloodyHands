@@ -110,18 +110,17 @@ priv fn screen(t: Terminals, i: u64) -> str {
     out
 }
 
-/// Runs the shells until the first terminal shows `text`, for at most fifteen seconds.
-priv fn until(mut s: Shells, mut t: Terminals, text: str) -> bool
+/// Runs the shells until `done`, for at most fifteen seconds.
+priv fn until(mut s: Shells, mut t: Terminals, done: (Shells, Terminals) -> bool) -> bool
     needs { pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let clock = std.time.Timer.start()
     while clock.elapsed_ms() < 15000 {
         let now = std.sys.Clock.now()
         let _ = s.run(mut t, now)
         let _ = t.tick(now, .None, .None)
-        if screen(t, 0).contains(text) { return true }
+        if done(s, t) { return true }
         std.sys.Clock.sleep(std.time.millis(5))
     }
-    std.os.eprint("the screen was:\n${screen(t, 0)}\n") catch { std.os.Errno { .. } => () }
     false
 }
 
@@ -133,14 +132,12 @@ test "a real shell runs what is typed, and ends" {
         t.belong("one", ".")
         // Both bash and PowerShell work this out, so the answer is not only what was typed.
         t.start("echo \"$$((40+2))-ok\"", "Script")
-        assert until(mut s, mut t, "42-ok")
+        let ran = until(mut s, mut t) { _s, t => screen(t, 0).contains("42-ok") }
+        if !ran { std.sys.Stdio.eprintln("${screen(t, 0)} ${t.problem}") }
+        assert ran
         t.update(.Input(.Commit { text: "exit 3", composed: false }))
         t.update(.Key { key: .Enter, mods: vt.KeyMods {}, repeat: false })
-        let clock = std.time.Timer.start()
-        while t.tabs[0].ended.is_none() && clock.elapsed_ms() < 15000 {
-            let _ = s.run(mut t, std.sys.Clock.now())
-            std.sys.Clock.sleep(std.time.millis(5))
-        }
+        assert until(mut s, mut t) { _s, t => t.tabs[0].ended.is_some() }
         assert t.tabs[0].ended == .Some(3)
         assert t.status().starts_with("Exited (3)")
     }
@@ -157,11 +154,6 @@ test "closing a terminal ends its shell" {
         let _ = s.run(mut t, now)
         assert s.shells.len() == 1
         t.update(.Close(1))
-        let clock = std.time.Timer.start()
-        while !s.shells.is_empty() && clock.elapsed_ms() < 10000 {
-            let _ = s.run(mut t, std.sys.Clock.now())
-            std.sys.Clock.sleep(std.time.millis(5))
-        }
-        assert s.shells.is_empty()
+        assert until(mut s, mut t) { s, _t => s.shells.is_empty() }
     }
 }
