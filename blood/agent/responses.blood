@@ -420,7 +420,7 @@ priv fn read_events(mut s: http.HttpStream, idle_ms: u64) -> std.json.Value
                 },
                 e => fail e,
             }
-            if reply.done is .Some(done) { return checked(done.clone())? }
+            if reply.done is .Some(done) { return checked(done)? }
         }
         if ended { fail .Cut { detail: "the stream ended before response.completed" } }
         // Keep-alives alone get longer than silence, enough for any reply, but not forever.
@@ -444,7 +444,7 @@ priv fn checked(data: std.json.Value) -> std.json.Value fails { Attempt } {
         }
         let code = field(error, "code")
         let o = std.json.object()
-        o.push("error", error.clone())
+        o.push("error", error)
         fail .Stream {
             code: if code.is_empty() { field(error, "type") } else { code },
             body: o.finish().encode(),

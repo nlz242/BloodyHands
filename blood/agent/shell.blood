@@ -131,6 +131,7 @@ pub struct Ran { pub code: i64, pub killed: bool, pub seconds: f64 }
 
 // What Git Bash runs in place of the command itself. It reads its command line by rules of its own, so the command
 // travels in the environment, or in a file when it is too long for that, and leaves it before the command starts.
+priv const OUTPUT: str = "exec >>\"$$__FREEHAND_COMMAND_OUT\" 2>&1; unset __FREEHAND_COMMAND_OUT; "
 priv const EVAL: str = "__fh=$$__FREEHAND_COMMAND; unset __FREEHAND_COMMAND; eval \"$$__fh\""
 priv fn eval_file() -> str {
     joined([
@@ -149,30 +150,42 @@ pub fn run_command(shell: Shell, command: str, cwd: str, move env: Vec<(str, str
         std.sys.arg(mut c, command)
     } else {
         if !env.any({ e => e.0 == "CHERE_INVOKING" }) { env.push(("CHERE_INVOKING", "1")) }
+        env.push(("__FREEHAND_COMMAND_OUT", out.replace("\\", "/")))
         if command.len() <= ENV_VALUE_MAX {
             env.push(("__FREEHAND_COMMAND", command.clone()))
-            std.sys.arg(mut c, EVAL)
+            std.sys.arg(mut c, "$OUTPUT$EVAL")
         } else {
             let script = "$out.sh"
             std.sys.write_text(script, command)?
             env.push(("__FREEHAND_COMMAND_FILE", script.replace("\\", "/")))
-            std.sys.arg(mut c, eval_file())
+            std.sys.arg(mut c, "$OUTPUT${eval_file()}")
         }
     }
     std.sys.in_dir(mut c, cwd)
     c.env = .Some(["${e.0}=${e.1}" for e in env if !e.0.is_empty()])
-    c.stdout = .File { path: out.clone(), append: true }
-    c.stderr = .MergeStdout
-    c.timeout_ns = seconds * 1000000000
-    let t = std.time.Timer.start()
-    let killed = false
-    let code: i64 = try { exit_code(std.sys.Process.run_status(c)?.status) } catch {
-        std.sys.IoError { path, kind } => {
-            if !(kind is .TimedOut) { fail std.sys.IoError { path, kind } }
-            killed = true
-            -9
-        },
+    let options = std.sys.SpawnOptions {
+        stdin: .Null,
+        // Git Bash cannot write to the append-only handle that Blood would give it, so there it opens the file itself.
+        stdout: if shell.windows { .Null } else { .File { path: out.clone(), append: true } },
+        stderr: .MergeStdout,
+        own_group: true,
+        reset_sigpipe: true,
     }
+    let t = std.time.Timer.start()
+    let child = std.sys.spawn_io(c, options)?
+    let ended = child.wait_within(seconds * 1000000000) catch { e => {
+        (move child).abort()
+        fail e
+    } }
+    let killed = ended.is_none()
+    // A server the command left running in the background outlives it, so only a time limit ends the whole group.
+    if killed {
+        (move child).abort()
+    } else if (move child).detach() is .Err { error } {
+        let std.sys.IoDetachError { child: kept, .. } = move error
+        (move kept).abort()
+    }
+    let code = if ended is .Some(status) { exit_code(status) } else { -9 }
     Ran { code, killed, seconds: t.elapsed_ms().to_f64() / 1000.0 }
 }
 

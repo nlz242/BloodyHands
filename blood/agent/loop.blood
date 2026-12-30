@@ -23,7 +23,7 @@ pub fn invalid_arguments(name: str, args: std.json.Value) -> str {
 pub fn Agent.output_path(a: Agent, k: u64) -> str {
     let turn = "${whole(a.meta, "turn")}"
     while turn.len() < 3 { turn = "0$turn" }
-    "${a.home}/log/outputs/t${turn}_c$k.txt"
+    native("${a.home}/log/outputs/t${turn}_c$k.txt")
 }
 
 pub fn Agent.run_bash(mut a: Agent, args: std.json.Value, k: u64) -> str

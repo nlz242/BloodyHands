@@ -85,6 +85,10 @@ test "OPENAI_API_KEY goes to OpenAI only" {
     assert !is_this_machine("https://localhost.example/v1")
 }
 
+test "files saved with Windows line ends read the same" {
+    assert unix_lines("a\r\nb\rc\n") == "a\nb\nc\n"
+}
+
 test "secrets can be kept out of commands" {
     assert glob("*KEY*", "OPENAI_API_KEY") && glob("A?C", "ABC") && glob("*", "") && !glob("A*D", "ABC")
     let env: Vec<(str, str)> = [("MY_TOKEN", "s"), ("PATH", "/bin"), ("LANG", "C")]

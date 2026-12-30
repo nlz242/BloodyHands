@@ -151,6 +151,9 @@ SCENARIOS = {
                                ok(say("ok"))]),
     "rejected image": dict(steps=[ok(call("bash", 1, command=edit(IMAGE))), ok(call("bash", 2, command="true")),
                                   reject_image]),
+    "background job": dict(fake=[
+        [call("bash", 1, command="(sleep 1; echo late > late.txt) & echo started")],
+        [call("bash", 2, command="sleep 2; cat late.txt")], [say("ok")]]),
     "resumed after the turn limit": dict(config={"max_turns": 1}, runs=2, fake=[
         [call("bash", 1, command="echo 1")], [call("bash", 2, command="echo 2")]]),
     "edited between runs": dict(config={"max_turns": 1}, runs=2, between=lambda items: items[:1], fake=[
