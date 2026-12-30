@@ -387,6 +387,9 @@ priv fn cut_to(mut v: ui.View<Msg>, a: Atom, room: f32, runs: Vec<Run>, t: Type)
 /// Draws a text whose words can differ in look. `side` is where its lines stand in a column of a table.
 priv fn rich(mut v: ui.View<Msg>, key: str, runs: Vec<Run>, room: f32, t: Type, side: md.Align, s: State, k: Look) {
     let (lines, _) = flow(mut v, runs, room, t)
+    let part = s.part_of(v.scope_id().child(key), k)
+    let text = if part.is_some() { words_of_runs(runs) } else { "" }
+    let done = 0u64
     let looks: Vec<ui.StyleId> = []
     for r in runs {
         let ink = if !r.link.is_empty() { k.p.link } else if r.gone { k.p.muted } else { t.ink }
@@ -401,7 +404,15 @@ priv fn rich(mut v: ui.View<Msg>, key: str, runs: Vec<Run>, room: f32, t: Type, 
     let justify: ui.Justify = match side { .Right => .End, .Center => .Center, _ => .Start }
     v.col(key, ui.Box {}) { mut v =>
         for i in 0..lines.len() {
+            let leaves: Vec<Leaf> = []
+            if part.is_some() { leaves = leaves_of(mut v, lines[i], runs, text, mut done, t) }
             v.row_ix(i, ui.Box { h: .Fixed(t.line), align: .Center, justify }) { mut v =>
+                if part is .Some(p) && !leaves.is_empty() {
+                    let free = room - end_of(leaves)
+                    let left = match side { .Right => free, .Center => free / 2.0, _ => 0.0 }
+                    let placed = [Leaf { x: l.x + left, ..l.clone() } for l in leaves]
+                    mark_line(mut v, placed, text, p, t.line, k.p.bg, k)
+                }
                 for j in 0..lines[i].len() {
                     let f = lines[i][j]
                     let r = runs[f.run]
@@ -419,11 +430,27 @@ priv fn rich(mut v: ui.View<Msg>, key: str, runs: Vec<Run>, room: f32, t: Type, 
                         v.text_box("w-$j", f.text, .Hug, .Hug, looks[f.run])
                         continue
                     }
+                    // What has a ground of its own covers the mark of the line.
+                    let covers = (r.code || r.hit > 0) && j < leaves.len()
+                    let ground = if r.code { k.p.fill } else { k.p.bg }
+                    let under = if r.hit > 0 { hit_ink(r.hit, ground, k) } else { ground }
+                    let pad: f32 = if r.code { CODE_PAD } else { 0.0 }
+                    let whole = false
+                    if part is .Some(p) && covers { whole = p.0 <= leaves[j].from && p.1 >= leaves[j].to }
+                    if whole {
+                        b.style = v.style(ui.Style { radius: 5.0, bg: .Some(select_ink(under, k)),
+                            pad: ui.Insets.xy(pad, 0.0) })
+                    }
                     v.stack_at("w", j, ui.Box { w: .Hug }) { mut v =>
                         v.row("in", b) { mut v =>
+                            if part is .Some(p) && covers && !whole {
+                                let high = if r.code { t.line - 3.0 } else { t.line }
+                                mark_line(mut v, [Leaf { x: pad, ..leaves[j].clone() }], text, p, high, under, k)
+                            }
                             if !r.link.is_empty() {
                                 v.on_click(.Follow(r.link.clone()))
                                 v.describe_label("Open ${told_link(r.link)}")
+                                select_from(k, mut v, .Follow(r.link.clone()))
                             }
                             v.text_box("text", f.text, .Hug, .Hug, looks[f.run])
                         }
@@ -439,13 +466,20 @@ priv fn rich(mut v: ui.View<Msg>, key: str, runs: Vec<Run>, room: f32, t: Type, 
     }
 }
 
-/// A message of the person with its matches marked, as wide as its text.
-pub fn found_text(s: State, text: Shape, k: Look, mut v: ui.View<Msg>) {
-    let .Text { runs, .. } = text else { return }
-    let size = s.settings.size.to_f64().to_f32()
-    let t = Type { size, line: size * 1.55, face: ui.FACE_REGULAR, ink: k.p.ink }
-    let (_, wide) = flow(mut v, runs, 570.0, t)
-    v.col("found", ui.Box { w: .Fixed(wide + 1.0) }) { mut v => rich(mut v, "text", runs, 570.0, t, .None, s, k) }
+/// The words of a line with where they stand in it and in their text, which is looked at from `done` on.
+priv fn leaves_of(mut v: ui.View<Msg>, line: Vec<Frag>, runs: Vec<Run>, text: str, mut done: u64, t: Type) -> Vec<Leaf> {
+    let out: Vec<Leaf> = []
+    let x: f32 = 0.0
+    for f in line {
+        let font = font_of(runs[f.run], t)
+        let pad: f32 = if runs[f.run].code { CODE_PAD } else { 0.0 }
+        let wide = v.measure_text(f.text, font)
+        let (from, to) = drawn_at(text, done, f.text) ?? (done, done)
+        out.push(Leaf { x: x + f.gap + pad, wide, text: f.text.clone(), font, from, to })
+        x += f.gap + wide + pad * 2.0
+        done = to
+    }
+    out
 }
 
 priv fn is_even(runs: Vec<Run>) -> bool {
@@ -488,7 +522,8 @@ priv fn draw_part(s: State, part: Shape, room: f32, size: f32, ink: ui.Color, k:
             let big = match level { 0 => size, 1 => size + 5.0, 2 => size + 3.0, 3 => size + 1.0, _ => size }
             let f = if level > 0 { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
             let line = big * (if level > 0 { 1.4 } else { 1.55 })
-            if is_even(runs) {
+            // What can be selected is laid out here, so that the place of each letter is known.
+            if is_even(runs) && !k.selects {
                 let st = v.style(ui.Style { color: .Some(ink), font: face(big, f, line) })
                 v.text("text", if runs.is_empty() { "" } else { runs[0].text.clone() }, st)
             } else { rich(mut v, "text", runs, room, Type { size: big, line, face: f, ink }, .None, s, k) }
@@ -534,16 +569,26 @@ priv fn code_card(s: State, lang: str, text: str, marks: Vec<u8>, room: f32, k: 
         }
         let body = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 3.0, right: 14.0, bottom: 12.0,
             specified: true } })
-        v.col("body", ui.Box { style: body }) { mut v => coloured(lang, text.lines(), room - 30.0, k, mut v, marks) }
+        v.col("body", ui.Box { style: body }) { mut v => coloured(lang, text.lines(), room - 30.0, s, k, mut v, marks) }
     }
 }
 
 const CODE_LINE: f32 = 18.0
 
 /// Lines of code with the colours of their language, wrapped at `room` points.
-pub fn coloured(lang: str, lines: Vec<str>, room: f32, k: Look, mut v: ui.View<Msg>,
+pub fn coloured(lang: str, lines: Vec<str>, room: f32, s: State, k: Look, mut v: ui.View<Msg>,
     marks: Vec<u8> = []) {
     let known = !(syntax.lang_from_name(lang) is .Plain)
+    if k.selects && (!known || lines.len() > COLOURED_LINES) {
+        let found: Vec<(u64, u64, u8)> = []
+        let at = 0u64
+        for i in 0..lines.len() {
+            if i < marks.len() && marks[i] > 0 { found.push((at, at + lines[i].len(), marks[i])) }
+            at += lines[i].len() + 1
+        }
+        plain_lines(mut v, std.text.join(lines, "\n"), room, code_type(k), k.p.codebg, s, k, found)
+        return
+    }
     if !known || lines.len() > COLOURED_LINES {
         lit_lines(lines, marks, k, mut v)
         return
@@ -555,7 +600,16 @@ pub fn coloured(lang: str, lines: Vec<str>, room: f32, k: Look, mut v: ui.View<M
         code_ink(k.p.called, mut v), code_ink(k.p.typed, mut v), code_ink(k.p.muted, mut v),
     ]
     let lexer = syntax.start(lang)
+    let part = s.part_of(v.scope_id(), k)
+    let mono = ui.Font.sized(12.0, ui.FACE_MONO)
+    let start = 0u64
     for i in 0..lines.len() {
+        // The selected part of this line, which can go on past its end.
+        let here: Option<(u64, u64)> = if part is .Some(p) && p.1 > start && p.0 <= start + lines[i].len() {
+            .Some((std.num.max(p.0, start) - start, p.1 - start))
+        } else { .None }
+        start += lines[i].len() + 1
+        let done = 0u64
         let line = lines[i].replace("\t", "    ")
         let spans: Vec<syntax.Span> = []
         syntax.lex_line(mut lexer, line, mut spans)
@@ -564,7 +618,27 @@ pub fn coloured(lang: str, lines: Vec<str>, room: f32, k: Look, mut v: ui.View<M
         let st = v.style(ui.Style { bg: if mark > 0 { .Some(hit_ink(mark, k.p.codebg, k)) } else { .None } })
         v.col_ix(i, ui.Box { style: st }) { mut v =>
             for r in 0..rows.len() {
+                let leaves: Vec<Leaf> = []
+                if here.is_some() {
+                    let x: f32 = 0.0
+                    for b in rows[r] {
+                        let wide = v.measure_text(b.text, mono)
+                        let (from, to) = drawn_at(lines[i], done, b.text) ?? (done, done)
+                        x += b.gap.to_f64().to_f32() * one
+                        leaves.push(Leaf { x, wide, text: b.text.clone(), font: mono, from, to })
+                        x += wide
+                        done = to
+                    }
+                }
                 v.row_ix(r, ui.Box { h: .Fixed(CODE_LINE), align: .Center }) { mut v =>
+                    if here is .Some(p) {
+                        let under = if mark > 0 { hit_ink(mark, k.p.codebg, k) } else { k.p.codebg }
+                        mark_line(mut v, leaves, lines[i], p, CODE_LINE, under, k)
+                        // A selected line break shows as a little room after the line.
+                        if p.1 > lines[i].len() && r + 1 == rows.len() && i + 1 < lines.len() {
+                            mark_row(mut v, end_of(leaves), 5.0, CODE_LINE, select_ink(under, k))
+                        }
+                    }
                     for j in 0..rows[r].len() {
                         let b = rows[r][j]
                         if b.gap > 0 { v.spacer("gap-$j", .Fixed(b.gap.to_f64().to_f32() * one), .Fixed(1.0)) }

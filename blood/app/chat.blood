@@ -16,10 +16,13 @@ priv fn chat_page(s: State, k: Look, mut v: ui.View<Msg>) {
     let side = v.style(ui.Style { pad: ui.Insets.xy(24.0, 0.0) })
     v.scroll("talk", ui.Box { h: .Fill, style: side }) { mut v =>
         // A scrolling box puts what it holds at its left, so a row centres the column.
-        v.row("middle", ui.Box { justify: .Center }) { mut v =>
+        // Without colours of its own, or a click would tint it.
+        let none = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()) })
+        v.row("middle", ui.Box { justify: .Center, style: none }) { mut v =>
             let b = ui.Box { max_w: COLUMN_W, gap: 16.0, pad: ui.Insets.xy(0.0, 24.0) }
-            v.col("column", b) { mut v => talk(s, k, mut v) }
+            v.col("column", b) { mut v => talk(s, Look { selects: true, ..k.clone() }, mut v) }
         }
+        selectable(s, mut v)
     }
     composer(s, k, mut v)
 }
@@ -68,7 +71,7 @@ priv fn start(s: State, k: Look, mut v: ui.View<Msg>) {
 
 priv fn talk(s: State, k: Look, mut v: ui.View<Msg>) {
     let (_, wide) = column(s, v.width())
-    let from = if s.entries.len() > s.shown { s.entries.len() - s.shown } else { 0 }
+    let from = s.first_shown()
     if from > 0 { push_button(mut v, "earlier", "Show earlier ($from)", .Quiet, k, .Earlier) }
     for i in from..s.entries.len() {
         v.col_ix(i, ui.Box {}) { mut v => entry(s, s.entries[i], i, .None, k, mut v) }
@@ -226,54 +229,72 @@ priv fn entry(s: State, e: Entry, i: u64, inside: Option<u64>, k: Look, mut v: u
             let label = if files.len() == 1 { "1 file changed" } else { "${files.len()} files changed" }
             chip(mut v, "chip", label, files, k, .Review(.Turn { commit: commit.clone(), to: to.clone() }))
         },
-        .Asked { word, titles } => asked_line(word, titles, k, mut v),
-        .Answered { pairs } => answered_bubble(pairs, k, mut v),
+        .Asked { word, titles } => asked_line(word, titles, column(s, v.width()).1, s, k, mut v),
+        .Answered { pairs } => answered_bubble(pairs, column(s, v.width()).1, s, k, mut v),
         .Edited { what, note } => edited_line(what, note, k, mut v),
-        .Note { text } => v.text("note", k.say(text), k.t13_muted),
-        .Problem { text } => v.text("problem", k.say(text), k.problem),
-        .Worked { id, inside: all, took } => work_fold(s, id, all, took, i, k, mut v),
-        .Command(c) => {
-            let find = if inside.is_some() || s.finder.work { s.sought(i, inside) } else { Sought {} }
-            step(s.opened.contains(c.id), c, find, k, mut v)
+        .Note { text } => {
+            let t = small_type(13.0, k.p.muted)
+            plain(mut v, "note", k.say(text), column(s, v.width()).1, t, k.p.bg, s, k)
         },
+        .Problem { text } => {
+            let t = body_type(s, k.p.red)
+            plain(mut v, "problem", k.say(text), column(s, v.width()).1, t, k.p.bg, s, k)
+        },
+        .Worked { id, inside: all, took } => work_fold(s, id, all, took, i, k, mut v),
+        .Command(c) => step(s, c, s.sought_step(i, inside), k, mut v),
     }
 }
 
 /// One command: a line that opens on what it printed.
-priv fn step(opened: bool, c: Command, find: Sought, k: Look, mut v: ui.View<Msg>) {
+priv fn step(s: State, c: Command, find: Sought, k: Look, mut v: ui.View<Msg>) {
+    let opened = s.opened.contains(c.id)
     let running = c.state == "Running"
     v.col("command", ui.Box { gap: 6.0 }) { mut v =>
         let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(k.p.hover), pad: ui.Insets.xy(6.0, 0.0) })
         v.row("top", ui.Box { h: .Fixed(26.0), gap: 10.0, align: .Center, style: st }) { mut v =>
             v.on_click(.Toggle(c.id.clone()))
+            select_from(k, mut v, .Toggle(c.id.clone()))
             let ink = if c.failed { k.p.red } else if running { k.p.accent } else { k.p.edge }
             let dot = v.style(ui.Style { radius: 3.5, bg: .Some(ink) })
             v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot })
-            let lines = c.command.lines()
-            let first = if lines.is_empty() { "" } else { lines[0].clone() }
-            one_line(mut v, "text", if lines.len() > 1 { "$first …" } else { first }, k.code)
+            let clip = v.style(ui.Style { clip_children: true })
+            v.row("said", ui.Box { style: clip }) { mut v =>
+                let said = command_line(c)
+                if s.selected.part(v.scope_id()) is .Some((from, to)) {
+                    mark_letters(mut v, said, 0, from, to, ui.Font.sized(12.0, ui.FACE_MONO), 18.0,
+                        select_ink(k.p.bg, k), 0.0)
+                }
+                one_line(mut v, "text", said, k.code)
+            }
             let took = if running { "" } else { " · ${agent.fixed(c.seconds, 1)}s" }
             let red = v.style(ui.Style { color: .Some(k.p.red), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
             v.text_box("state", k.say("${c.state}$took"), .Hug, .Hug, if c.failed { red } else { k.t12_faint })
             icon(mut v, "open", if opened { "down" } else { "chev" }, 13.0, k.p.faint)
         }
-        // What is happening now needs no click.
-        let whole = if c.command.contains("\n") { "${c.command}\n\n${c.output}" } else { c.output.clone() }
-        let shown = if opened { whole.trim_end() } else if running { last_lines(c.output, 8) } else { "" }
-        if opened && shown.is_empty() { shown = "No output" }
-        if opened && !find.words.is_empty() {
-            let here: Option<u64> = if find.part.is_some() { .Some(find.nth) } else { .None }
-            let code: Shape = .Code { lang: "", text: whole_command(c), lit: [] }
-            if marked(code, find.words, here).0 is .Code { text, lit: marks, .. } { code_block(text, k, mut v, marks) }
-        } else if !shown.is_empty() { code_block(shown, k, mut v) }
+        let shown = step_text(s, c, find)
+        if !shown.is_empty() { code_block(shown, if opened { find } else { Sought {} }, s, k, mut v) }
     }
 }
 
-priv fn code_block(text: str, k: Look, mut v: ui.View<Msg>, marks: Vec<u8> = []) {
+/// The line that stands for a command.
+pub fn command_line(c: Command) -> str {
+    let lines = c.command.lines()
+    if lines.is_empty() { "" } else if lines.len() > 1 { "${lines[0]} …" } else { lines[0].clone() }
+}
+
+/// What is shown under that line, or "". What is happening now needs no click.
+pub fn step_text(s: State, c: Command, find: Sought) -> str {
+    if !s.opened.contains(c.id) { return if c.state == "Running" { last_lines(c.output, 8) } else { "" } }
+    if !find.words.is_empty() { return whole_command(c) }
+    let whole = if c.command.contains("\n") { "${c.command}\n\n${c.output}" } else { c.output.clone() }
+    if whole.trim_end().is_empty() { "No output" } else { whole.trim_end() }
+}
+
+priv fn code_block(text: str, find: Sought, s: State, k: Look, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { radius: 8.0, bg: .Some(k.p.codebg), border_w: 1.0, border: .Some(k.p.hair),
         pad: ui.Insets.xy(14.0, 10.0) })
     v.col("code", ui.Box { style: st }) { mut v =>
-        if marks.is_empty() { v.text("text", text, k.code) } else { lit_lines(text.lines(), marks, k, mut v) }
+        plain(mut v, "text", text, column(s, v.width()).1 - 30.0, code_type(k), k.p.codebg, s, k, found_in(text, find))
     }
 }
 

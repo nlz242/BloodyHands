@@ -4,7 +4,7 @@ namespace bloodyhands
 
 /// What is open on top of the conversation.
 @derive(Copy, Eq)
-pub enum Over { None, Search, Models, Places, Menu, Settings, Trust, Ask, Back, GitMenu, Row, Tools, Scripts, EditScripts }
+pub enum Over { None, Search, Models, Places, Menu, Settings, Trust, Ask, Back, GitMenu, Row, Tools, Scripts, EditScripts, Selected }
 
 @derive(Copy, Eq)
 pub enum Section {
@@ -26,6 +26,7 @@ pub enum Msg {
     Settings(Section)
     /// The window has opened: the person can write at once.
     Greet
+    Select(SelectMsg)
     /// A key or the mouse in the message box, whose first row in view was `top`.
     Write { act: Act, top: u64 }
     Folder(ui.FieldChange)
@@ -272,6 +273,8 @@ pub struct State {
     /// The ids of the conversations that are working.
     pub working: Vec<str> = [],
     pub stopping: Vec<str> = [],
+    /// The text that is selected in the conversation.
+    pub selected: Selected = Selected {},
     pub draft: Writer = Writer {},
     pub attached: Vec<Attached> = [],
     /// The messages being written in the other conversations.
@@ -341,6 +344,8 @@ pub fn build_name(release: str, version: str) -> str {
 
 /// How many entries a conversation shows until earlier ones are asked for.
 pub const PAGE: u64 = 60
+
+pub fn State.first_shown(s: State) -> u64 { if s.entries.len() > s.shown { s.entries.len() - s.shown } else { 0 } }
 
 pub fn State.is_working(s: State) -> bool { !s.current.is_empty() && s.working.contains(s.current) }
 
@@ -442,7 +447,9 @@ pub fn skill_name_id() -> ui.Id {
 }
 
 pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    let moves = msg is .Select(_)
     s.follow_up(move msg, mut cmds)
+    if !moves { s.keep_selected() }
     // Whatever opened a question, its box has the keyboard.
     s.focus_question(mut cmds)
 }
@@ -502,6 +509,9 @@ priv fn State.follow_up(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .Write { act, top } => {
             s.draft.top = top
+            if act is .All && s.selected.here { s.select_all(); return }
+            // The window has one selection, as a page in the browser has.
+            if !(act is .Focus(_) | .Scroll(_) | .Release) { s.unselect() }
             match act {
                 .Copy => s.todo.push(.Copy(s.draft.selected())),
                 .Cut => s.todo.push(.Copy(s.draft.selected())),
@@ -639,6 +649,7 @@ priv fn State.follow_up(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Tool(m) => s.on_tool(move m),
         .Edge(m) => s.on_edge(m),
         .Bar(m) => s.on_bar(m),
+        .Select(m) => s.on_select(move m, mut cmds),
         .Web(m) => {
             if m is .Page(o) && o is .Mouse { kind, .. } && kind == "mousePressed" { cmds.focus(web_screen_id()) }
             s.on_web(move m)
@@ -840,6 +851,7 @@ pub fn choice(model: str, found: str, offered: Vec<str>) -> str {
 
 pub fn State.reset_view(mut s: State) {
     s.entries = []
+    s.unselect()
     s.finder.hits = []
     s.finder.at = 0
     s.live = ""

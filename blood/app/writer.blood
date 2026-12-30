@@ -296,24 +296,8 @@ const MOST_ROWS: u64 = 12
 /// The text in view with the letter that is being composed, wrapped for a box `room` points wide.
 pub fn Writer.layout(w: Writer, mut v: ui.View<Msg>, room: f32) -> Layout {
     let font = ui.Font.sized(14.0, ui.FACE_REGULAR)
-    let known: Vec<(str, f32)> = []
-    let widths: Vec<f32> = []
     let text = w.shown()
-    let next = 0u64
-    while next < text.len() {
-        let at = next
-        next = std.text.next_grapheme(text, at)
-        let one = text[at..next].clone()
-        let wide: Option<f32> = .None
-        for k in known { if k.0 == one { wide = .Some(k.1); break } }
-        if wide is .Some(x) { widths.push(x) } else {
-            // A space alone would measure as nothing.
-            let x = v.measure_text("n${one}n", font) - v.measure_text("nn", font)
-            known.push((one, x))
-            widths.push(x)
-        }
-    }
-    wrap(text, widths, room)
+    wrap(text, letter_widths(mut v, text, font), room)
 }
 
 pub fn Writer.shown(w: Writer) -> str {

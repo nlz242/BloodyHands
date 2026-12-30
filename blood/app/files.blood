@@ -555,10 +555,10 @@ pub fn file_page(s: State, wide: f32, k: Look, mut v: ui.View<Msg>) {
             .Problem => v.text("why", k.say(p.text), k.t13_muted),
             .Picture => picture_of(p, wide - 40.0, mut v),
             .Table => table_of(p, k, mut v),
-            .Markdown => if p.source { code_of(p, wide - 40.0, k, mut v) } else {
+            .Markdown => if p.source { code_of(p, wide - 40.0, s, k, mut v) } else {
                 markdown(s, p.text, wide - 40.0, k, mut v, Sought {}, agent.parent(p.path))
             },
-            .Text => code_of(p, wide - 40.0, k, mut v),
+            .Text => code_of(p, wide - 40.0, s, k, mut v),
         }
     }
 }
@@ -570,11 +570,11 @@ priv fn picture_of(p: Page, room: f32, mut v: ui.View<Msg>) {
     v.describe_image(folder_name(p.path))
 }
 
-priv fn code_of(p: Page, room: f32, k: Look, mut v: ui.View<Msg>) {
+priv fn code_of(p: Page, room: f32, s: State, k: Look, mut v: ui.View<Msg>) {
     let lines = p.text.lines()
     let end = if lines.len() < p.lines { lines.len() } else { p.lines }
     if lines.is_empty() { v.text("empty", k.say("This file is empty."), k.t13_muted) }
-    coloured(extension(p.path), lines.slice(0, end), room, k, mut v)
+    coloured(extension(p.path), lines.slice(0, end), room, s, k, mut v)
     more_of(lines.len(), end, "lines", k, mut v)
 }
 

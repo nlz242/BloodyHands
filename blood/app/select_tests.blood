@@ -1,0 +1,147 @@
+namespace bloodyhands
+
+priv fn on_it(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s, move msg, mut cmds)
+    move cmds
+}
+
+/// A conversation with everything in it that can be selected.
+priv fn talked() -> State {
+    let s = State { current: "a" }
+    s.sessions.push(Session { id: "a", title: "First", folder: "/one", own: true })
+    s.entries.push(.User { text: "Look  at\n\tthis" })
+    let long = "that go on for much longer than one line of the conversation is wide, so that they are wrapped"
+    let blocks: Vec<str> = [
+        "Some *slanted* words with `code in it` and [a link](https://example.com) $long",
+        "- one\n- two", "> said", "```python\ndef f():\n    return 1\n```", "```\nplain  text\n\n  more\n```",
+        "| a | b |\n|---|---|\n| 1 | 2 |",
+    ]
+    s.entries.push(.Reply { at: "", text: std.text.join(blocks, "\n\n") })
+    s.entries.push(.Command(Command { id: "c1", command: "ls\npwd", output: "x\n\ty", state: "Exit 0" }))
+    s.entries.push(.Worked { id: "w", took: 3.0,
+        inside: [.Reply { text: "Inside", at: "" }, .Command(Command { id: "c2", command: "dir", state: "Exit 0" })] })
+    s.entries.push(.Asked { word: "Asked", titles: ["Which one?"] })
+    s.entries.push(.Answered { pairs: [("Which one?", "The first")] })
+    s.entries.push(.Note { text: "Stopped" })
+    s.entries.push(.Problem { text: "It broke" })
+    s.live = "Still **coming**"
+    for id in ["c1", "w"] { s.opened.push(id.clone()) }
+    s
+}
+
+priv fn shown(s: State) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(4096, 1080.0, 3000.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w
+}
+
+priv fn place_of(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect { w.rect_of(id) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+
+/// What the window does with a touch. In the tests every letter is 7 points wide.
+priv fn touch(mut s: State, w: ui.Scene<Msg>) {
+    let all = passages(s)
+    let .Some(n) = nearest(w, all, s.selected.x, s.selected.y) else { return }
+    let at = n.place(all[n.passage].text) { text => std.text.grapheme_count(text).to_f64().to_f32() * 7.0 }
+    s.touched(all, n.passage, at)
+}
+
+test "every text that can be selected is drawn under its id" {
+    let s = talked()
+    let w = shown(s)
+    let all = passages(s)
+    let lost = [x.text.clone() for x in all if w.rect_of(x.id) is .None]
+    assert lost == []
+    for x in all {
+        let r = place_of(w, x.id)
+        // Its first line finds it, and nothing else.
+        let near = nearest(w, all, r.x + 1.0, r.y + 6.0)
+        assert near is .Some(n) && all[n.passage].id == x.id
+    }
+}
+
+test "a copy of all of it reads as the conversation does" {
+    let s = talked()
+    s.select_all()
+    let text = s.selected_text()
+    assert text.starts_with("Look  at\n\tthis\n\nSome slanted words with code in it and a link that go on")
+    assert text.contains("\n\none\ntwo\n\nsaid\n\ndef f():\n    return 1\n\nplain  text\n\n  more\n\na\tb\n1\t2\n\nls …\n")
+    assert text.ends_with("\n\nStopped\n\nIt broke\n\nStill coming")
+}
+
+test "a drag selects from letter to letter, and a click lets go" {
+    let s = talked()
+    let w = shown(s)
+    let all = passages(s)
+    let from = place_of(w, all[0].id)
+    s.selected.touch = .Some(.Press { unit: .Letter, extend: false })
+    s.selected.x = from.x + 7.0 * 6.0 + 1.0
+    s.selected.y = from.y + 5.0
+    touch(mut s, w)
+    assert s.selected.is_empty()
+    let to = place_of(w, all[1].id)
+    s.selected.touch = .Some(.Drag)
+    s.selected.x = to.x + 7.0 * 4.0 + 1.0
+    s.selected.y = to.y + 5.0
+    touch(mut s, w)
+    assert s.selected_text() == "at\n\tthis\n\nSome"
+    // The same conversation, longer: what was selected still is.
+    s.entries.push(.Note { text: "More" })
+    s.keep_selected()
+    assert s.selected_text() == "at\n\tthis\n\nSome"
+    s.selected.touch = .Some(.Press { unit: .Letter, extend: false })
+    touch(mut s, w)
+    assert s.selected.is_empty()
+    s.selected.touch = .Some(.Press { unit: .Word, extend: false })
+    s.selected.x = to.x + 7.0 * 2.0
+    touch(mut s, w)
+    assert s.selected_text() == "Some"
+}
+
+test "the mouse selects, also from a link, and a click on a link follows it" {
+    let s = talked()
+    let w = shown(s)
+    let all = passages(s)
+    let a = place_of(w, all[1].id)
+    // Only words with a box of their own are drawn under "w": those of the code, then the link.
+    let boxes = [j for j in 0..40 if w.rect_of(all[1].id.index(0).child("w").index(j)).is_some()]
+    let link = place_of(w, all[1].id.index(0).child("w").index(boxes[boxes.len() - 1]))
+    let x = link.x + 1.0
+    w.input_with(mut s, .Down { x, y: a.y + 10.0 }, draw, on_it)
+    touch(mut s, w)
+    w.input_with(mut s, .Move { x: a.x + 7.0 * 5.0 + 1.0, y: a.y + 10.0 }, draw, on_it)
+    touch(mut s, w)
+    w.input_with(mut s, .Up { x: a.x + 7.0 * 5.0 + 1.0, y: a.y + 10.0 }, draw, on_it)
+    assert s.selected_text() == "slanted words with code in it and "
+    let before = s.todo.len()
+    w.input_with(mut s, .Down { x: link.x + 8.0, y: a.y + 10.0 }, draw, on_it)
+    touch(mut s, w)
+    w.input_with(mut s, .Up { x: link.x + 8.0, y: a.y + 10.0 }, draw, on_it)
+    assert !s.selected.held && s.selected.is_empty() && s.todo.len() == before + 1
+}
+
+test "a click in the conversation still goes to the message box, and Ctrl+C copies" {
+    let s = talked()
+    let w = shown(s)
+    let at = place_of(w, passages(s)[0].id)
+    w.input_with(mut s, .Down { x: at.x + 3.0, y: at.y + 5.0 }, draw, on_it)
+    assert s.selected.held && s.selected.touch.is_some()
+    s.selected.touch = .None
+    w.input_with(mut s, .Up { x: at.x + 3.0, y: at.y + 5.0 }, draw, on_it)
+    assert !s.selected.held
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Write { act: .All, top: 0 }, mut cmds)
+    assert !s.selected.is_empty()
+    update(mut s, .Select(.Copy), mut cmds)
+    assert s.todo[s.todo.len() - 1] is .Copy(text) && text.starts_with("Look  at")
+    // Writing lets go of it.
+    update(mut s, .Write { act: .Insert("x"), top: 0 }, mut cmds)
+    assert s.selected.is_empty()
+}
+
+test "drawn words are found where they are in their text" {
+    assert drawn_at("a  b\tc", 1, " b    c") == .Some((2, 6))
+    assert drawn_at("    x", 0, "x") == .Some((4, 5))
+    assert drawn_at("abc", 0, "abd") is .None
+    assert word_around("one two", 5) == (4, 7)
+}

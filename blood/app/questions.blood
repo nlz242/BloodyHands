@@ -246,22 +246,29 @@ pub fn question_card(s: State, k: Look, mut v: ui.View<Msg>) {
 }
 
 /// What the model asked, as a step of the conversation.
-priv fn asked_line(word: str, titles: Vec<str>, k: Look, mut v: ui.View<Msg>) {
+priv fn asked_line(word: str, titles: Vec<str>, room: f32, s: State, k: Look, mut v: ui.View<Msg>) {
     v.col("asked", ui.Box { gap: 4.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
-        v.text("word", k.say(word), k.t13_muted)
-        for i in 0..titles.len() { v.row_ix(i, ui.Box {}) { mut v => v.text("title", titles[i], k.t13_soft) } }
+        plain(mut v, "word", k.say(word), room - 12.0, small_type(13.0, k.p.muted), k.p.bg, s, k)
+        for i in 0..titles.len() {
+            v.row_ix(i, ui.Box {}) { mut v =>
+                plain(mut v, "title", titles[i], room - 12.0, small_type(13.0, k.p.soft), k.p.bg, s, k)
+            }
+        }
     }
 }
 
 /// The person's answers, each under its question.
-priv fn answered_bubble(pairs: Vec<(str, str)>, k: Look, mut v: ui.View<Msg>) {
+priv fn answered_bubble(pairs: Vec<(str, str)>, room: f32, s: State, k: Look, mut v: ui.View<Msg>) {
     v.row("answered", ui.Box { justify: .End }) { mut v =>
         let st = v.style(ui.Style { radius: 16.0, bg: .Some(k.p.strong), pad: ui.Insets.xy(15.0, 9.0) })
         v.col("bubble", ui.Box { w: .Hug, max_w: 600.0, gap: 8.0, style: st }) { mut v =>
             for i in 0..pairs.len() {
                 v.col_ix(i, ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
-                    v.text_box("question", pairs[i].0, .Hug, .Hug, k.t13_muted)
-                    if !pairs[i].1.is_empty() { v.text_box("answer", pairs[i].1, .Hug, .Hug, k.body) }
+                    let wide = std.num.min(room, 600.0) - 30.0
+                    plain(mut v, "question", pairs[i].0, wide, small_type(13.0, k.p.muted), k.p.strong, s, k)
+                    if !pairs[i].1.is_empty() {
+                        plain(mut v, "answer", pairs[i].1, wide, body_type(s, k.p.ink), k.p.strong, s, k)
+                    }
                 }
             }
             if !pairs.any({ p => !p.1.is_empty() }) { v.text_box("skipped", k.say("Skipped"), .Hug, .Hug, k.body) }
