@@ -59,6 +59,8 @@ pub struct State {
     pub settings: Settings = Settings {},
     pub has_key: bool = false,
     pub notice: str = "",
+    /// The folder dialog is open.
+    pub choosing: bool = false,
     /// The commands whose output is shown.
     pub opened: Vec<str> = [],
     pub shown: u64 = PAGE,

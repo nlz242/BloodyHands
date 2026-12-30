@@ -105,6 +105,23 @@ test "a reply is split into the parts that are drawn differently" {
     assert b[0].kind is .Heading && b[2].kind is .Bullet && b[4].kind is .Code && b[6].kind is .Code
 }
 
+test "the folder dialog's answer goes in the folder box" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("pick")?
+        defer std.test.TempDir.close_quiet(move t)
+        let s = State { home: t.path(), choosing: true }
+        s.folder.set("/before")
+        chosen_folder(mut s)?
+        assert s.choosing && s.folder.value == "/before"
+        std.sys.write_text("${s.home}/folder.txt", "/after")?
+        chosen_folder(mut s)?
+        assert !s.choosing && s.folder.value == "/after"
+        std.sys.write_text("${s.home}/folder.txt", "")?
+        chosen_folder(mut s)?
+        assert s.folder.value == "/after"
+    }
+}
+
 test "each service keeps its own key" {
     provide { std.sys.Host } {
     let t = std.test.TempDir.with_prefix("keys")?

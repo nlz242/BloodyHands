@@ -102,7 +102,9 @@ priv fn new_conversation(s: State, k: Look, mut v: ui.View<Msg>) {
             v.text_field("folder", "Path of the folder", s.folder, ui.FieldSpec { style: k.field }) { move c =>
                 Msg.Folder(move c)
             }
-            ui.kit.button(mut v, "choose", "Choose", ui.kit.ButtonStyle {}, DARK, .ChooseFolder)
+            if std.os.target() is .Windows {
+                ui.kit.button(mut v, "choose", "Choose", ui.kit.ButtonStyle {}, DARK, .ChooseFolder)
+            }
         }
         v.text("warn", agent.joined([
             "The agent runs commands on this computer as you, without asking first. Use a folder that you can ",

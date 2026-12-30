@@ -3,14 +3,14 @@ namespace bloodyhands
 
 pub fn main() -> u8 needs { std.sys.Env } {
     let args = std.os.args()
-    provide { std.sys.Host, http.tls.Live, http.DnsLookup, ui.WindowHost, ui.desktop.Host.Live } {
+    provide { std.sys.Host, http.tls.Live, http.DnsLookup, ui.WindowHost } {
         // The window starts this program again for each turn.
         if args.len() == 2 && args[0] == "--turn" { return work(args[1]) }
         window()
     }
 }
 
-priv fn window() -> u8 needs { Files, std.sys.Stdio, ui.WindowHost, ui.desktop.Host } {
+priv fn window() -> u8 needs { Files, std.sys.Stdio, ui.WindowHost } {
     let s = State {}
     let w = Worker { clock: std.time.Timer.start() }
     w.open(mut s, app_home())
@@ -22,7 +22,7 @@ priv fn window() -> u8 needs { Files, std.sys.Stdio, ui.WindowHost, ui.desktop.H
         mut s,
         { s, mut sh =>
             sh.window(ui.app.MAIN, "BloodyHands", 1080.0, 720.0)
-            if !s.working.is_empty() { sh.every("tick", std.time.millis(150), .Tick) }
+            if !s.working.is_empty() || s.choosing { sh.every("tick", std.time.millis(150), .Tick) }
         },
         { _w, s, mut v => draw(s, mut v) },
         { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) },

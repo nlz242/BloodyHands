@@ -29,7 +29,7 @@ pub fn Worker.open(mut w: Worker, mut s: State, home: str) needs { Files } {
 }
 
 /// Does everything that is waiting. Returns whether the window should be drawn again.
-pub fn Worker.run(mut w: Worker, mut s: State) -> bool needs { Files, ui.desktop.Host } {
+pub fn Worker.run(mut w: Worker, mut s: State) -> bool needs { Files } {
     let tasks = move s.todo
     s.todo = []
     let changed = false
@@ -44,11 +44,11 @@ pub fn Worker.run(mut w: Worker, mut s: State) -> bool needs { Files, ui.desktop
 }
 
 priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
-    needs { Files, ui.desktop.Host } fails { std.sys.IoError } {
+    needs { Files } fails { std.sys.IoError } {
     match t {
         .Poll => w.poll(mut s)?,
         .Load => load(mut s),
-        .ChooseFolder => choose_folder(mut s),
+        .ChooseFolder => choose_folder(mut s)?,
         .Start { message, folder } => w.start(mut s, message, folder)?,
         .Stop => {
             stop_turn(session_dir(s.home, s.current))?
@@ -90,6 +90,7 @@ priv fn Worker.start(mut w: Worker, mut s: State, message: str, folder: str) nee
 
 /// Reads what the working conversations wrote since the last look, and notices the ones that ended.
 priv fn Worker.poll(mut w: Worker, mut s: State) needs { Files } fails { std.sys.IoError } {
+    if s.choosing { chosen_folder(mut s)? }
     let now = w.clock.elapsed_ms()
     let left: Vec<Running> = []
     for r in w.running {
@@ -144,15 +145,37 @@ priv fn load(mut s: State) needs { std.sys.Fs } {
     s.cost = if known { "$$${agent.fixed(agent.real(meta, "cost_usd"), 2)}" } else { "" }
 }
 
-priv fn choose_folder(mut s: State) needs { ui.desktop.Host } {
-    let options = ui.desktop.OpenFileOptions {
-        title: .Some("Choose the folder to work in"), can_choose_files: false, can_choose_directories: true,
-    }
-    let picked = try ui.desktop.open_files(options)
-    if picked is .Err(_) { s.notice = "The folder dialog did not open. Type the folder's path instead." }
-    if picked is .Ok(chosen) && chosen is .Some(paths) && paths.len() > 0 {
-        s.folder.set(paths[0])
-        s.notice = ""
+/// Shows Windows' folder dialog from PowerShell, in a process of its own so that the window keeps working. Blood 0.0.26
+/// cannot link `ui.desktop`, which has a dialog, on Windows: https://github.com/anomalyco/blood/issues/214
+priv fn choose_folder(mut s: State) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let answer = "${s.home}/folder.txt"
+    std.sys.Fs.make_dir_all(s.home)?
+    forget(answer)?
+    let script = std.text.join([
+        "Add-Type -AssemblyName System.Windows.Forms",
+        "$$d = New-Object System.Windows.Forms.FolderBrowserDialog",
+        "$$d.Description = 'Choose the folder to work in'",
+        // Without an owner on top, the dialog can open behind the window.
+        "$$o = New-Object System.Windows.Forms.Form -Property @{TopMost = $$true}",
+        "$$r = $$d.ShowDialog($$o)",
+        "$$p = if ($$r -eq 'OK') { $$d.SelectedPath } else { '' }",
+        "[IO.File]::WriteAllText('${answer.replace("'", "''")}', $$p)",
+    ], "; ")
+    let c = std.sys.command("powershell.exe")
+    for x in ["-NoProfile", "-STA", "-Command", script] { std.sys.arg(mut c, x) }
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .MergeStdout, own_group: true, reset_sigpipe: true,
+    })?
+    let _ = release(move child)?
+    s.choosing = true
+}
+
+priv fn chosen_folder(mut s: State) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let answer = "${s.home}/folder.txt"
+    if agent.read_optional(answer)? is .Some(path) {
+        s.choosing = false
+        if !path.trim().is_empty() { s.folder.set(path.trim()) }
+        forget(answer)?
     }
 }
 
