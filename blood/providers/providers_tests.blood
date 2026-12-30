@@ -183,3 +183,21 @@ test "a Copilot connection has no address or key of its own" {
         assert refused(home, Draft { id: "", name: "Copilot", config })?
     }
 }
+
+test "advanced settings are checked before they are saved" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("connections")?
+        defer dir.close_quiet()
+        let home = dir.path().clone()
+        let base = "\"provider\":\"openai-chat\",\"api_base\":\"http://127.0.0.1:8080/v1\""
+        for wrong in ["\"context_window\":0", "\"max_output_tokens\":1.5", "\"service_tier\":\"a b\"",
+            "\"request_extra\":[1]", "\"model_options\":{\"m\":{\"model\":\"n\"}}"] {
+            assert refused(home, draft("Name", "{$base,$wrong}", ""))?
+        }
+        let config = with_setting(parse("{$base}"), "m", "context_window", agent.count(4096))
+        let id = save(home, Draft { name: "Name", config: config.clone() })?
+        let .Some(c) = connections(home)?.find(id) else { assert false }
+        assert agent.child(session_settings(c, "m"), "model_options").encode() == "{\"m\":{\"context_window\":4096}}"
+        assert !agent.has(with_setting(config, "m", "context_window", .Null), "model_options")
+    }
+}

@@ -27,6 +27,17 @@ pub struct Links {
     pub model: ui.TextField = ui.TextField {},
     pub key: ui.TextField = ui.TextField {},
     pub effort: str = "",
+    /// The advanced settings: whether they are in view, the model that the boxes are about, "" for all of them, and what
+    /// was entered for the others.
+    pub advanced: bool = false,
+    pub about: str = "",
+    pub entered: std.json.Value = .Null,
+    pub window: ui.TextField = ui.TextField {},
+    pub most: ui.TextField = ui.TextField {},
+    pub tier: ui.TextField = ui.TextField {},
+    pub extra: ui.TextField = ui.TextField {},
+    /// The effort of the model in `about`, or "" for the connection's.
+    pub own_effort: str = "",
     /// A service of the person's own speaks Anthropic's API.
     pub claude: bool = false,
     pub use_it: bool = true,
@@ -66,6 +77,14 @@ pub enum LinkMsg {
     Key(ui.FieldChange)
     Find(ui.FieldChange)
     Effort(str)
+    /// Shows the advanced settings or hides them, and picks the model that they are about.
+    Advanced
+    About(str)
+    Window(ui.FieldChange)
+    Most(ui.FieldChange)
+    Tier(ui.FieldChange)
+    Extra(ui.FieldChange)
+    OwnEffort(str)
     Claude(bool)
     UseIt(bool)
     /// Opens a connection's settings, or closes them.
@@ -258,7 +277,49 @@ pub fn State.fill_form(mut s: State, id: str) {
     s.links.model.set(c.model())
     s.links.key.set("")
     s.links.effort = agent.field(c.config, "reasoning_effort")
+    s.links.entered = c.config.clone()
+    s.links.fill_boxes("")
     s.ask(id)
+}
+
+/// A setting as the person would type it, or "" when it is not set.
+priv fn as_typed(settings: std.json.Value, name: str) -> str {
+    let x = agent.child(settings, name)
+    if x.is_null() { "" } else { x.as_str() ?? x.encode() }
+}
+
+/// Shows what was entered for a model in the boxes of the advanced settings, or for all of them when it is "".
+priv fn Links.fill_boxes(mut l: Links, model: str) {
+    let from = if model.is_empty() { l.entered.clone() } else {
+        agent.child(agent.child(l.entered, "model_options"), model)
+    }
+    l.about = model.clone()
+    l.window.set(as_typed(from, "context_window"))
+    l.most.set(as_typed(from, "max_output_tokens"))
+    l.tier.set(as_typed(from, "service_tier"))
+    l.extra.set(as_typed(from, "request_extra"))
+    l.own_effort = if model.is_empty() { "" } else { as_typed(from, "reasoning_effort") }
+}
+
+/// What was entered for every model, with what the boxes say now.
+priv fn Links.with_boxes(l: Links) -> std.json.Value fails { providers.Refused } {
+    let out = l.entered.clone()
+    for (name, typed) in [("context_window", l.window.value.clone()),
+        ("max_output_tokens", l.most.value.clone()), ("request_extra", l.extra.value.clone())] {
+        let said = typed.trim()
+        // What is not JSON is kept as text, which is refused with the reason.
+        let value: std.json.Value = if said.is_empty() { .Null } else { std.json.Value.parse(said) ?? agent.text(said) }
+        if value.is_null() && !said.is_empty() { value = agent.text(said) }
+        out = providers.with_setting(out, l.about, name, value)
+    }
+    let tier = l.tier.value.trim()
+    out = providers.with_setting(out, l.about, "service_tier", if tier.is_empty() { .Null } else { agent.text(tier) })
+    if !l.about.is_empty() {
+        let own = l.own_effort
+        out = providers.with_setting(out, l.about, "reasoning_effort", if own.is_empty() { .Null } else { agent.text(own) })
+    }
+    providers.check_advanced(out)?
+    out
 }
 
 priv fn State.show_link(mut s: State, id: str) {
@@ -313,6 +374,10 @@ priv fn State.changed_link(s: State) -> LinkTask fails { providers.Refused } {
     let l = s.links
     let .Some(c) = l.find_link(l.open) else { fail .Invalid { reason: "Connection not found." } }
     let config = c.config.clone()
+    let entered = l.with_boxes()?
+    for k in "context_window max_output_tokens service_tier request_extra model_options".split(" ") {
+        config = providers.with_setting(config, "", k, agent.child(entered, k))
+    }
     let key = l.key.value.trim()
     if service_for(c).is_none() { agent.put(mut config, "api_base", agent.text(l.address.value.trim())) }
     if agent.field(config, "auth") == "none" && !key.is_empty() { config = agent.without(config, "auth") }
@@ -348,6 +413,20 @@ pub fn State.on_link(mut s: State, move m: LinkMsg, mut cmds: ui.Cmds<Msg>) {
             if !s.links.find.value.trim().is_empty() { for c in s.links.all.clone() { s.ask(c.id) } }
         },
         .Effort(i) => s.links.effort = i,
+        .Advanced => s.links.advanced = !s.links.advanced,
+        .About(model) => {
+            s.notice = ""
+            // What is in the boxes is kept, so it has to make sense first.
+            try { s.links.entered = s.links.with_boxes()? } catch {
+                providers.Refused.Invalid { reason } => { s.notice = reason; return },
+            }
+            s.links.fill_boxes(model)
+        },
+        .Window(change) => { let _ = s.links.window.apply_change(change) },
+        .Most(change) => { let _ = s.links.most.apply_change(change) },
+        .Tier(change) => { let _ = s.links.tier.apply_change(change) },
+        .Extra(change) => { let _ = s.links.extra.apply_change(change) },
+        .OwnEffort(x) => s.links.own_effort = x,
         .Claude(on) => s.links.claude = on,
         .UseIt(on) => s.links.use_it = on,
         .Open(id) => {
@@ -891,6 +970,7 @@ priv fn link_form(s: State, c: providers.Connection, k: Look, mut v: ui.View<Msg
         segments(mut v, "effort", effort_names(levels), on, true, k) { i => .Link(.Effort(levels[i].clone())) }
         v.spacer("effort-gap", .Fixed(1.0), .Fixed(8.0))
     }
+    advanced_form(s, c, k, mut v)
     v.row("end", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         if c.id != s.links.active {
             let label = if s.links.sure == c.id { "Click again to delete" } else { "Delete connection" }
@@ -901,6 +981,66 @@ priv fn link_form(s: State, c: providers.Connection, k: Look, mut v: ui.View<Msg
     }
     if s.links.sure == c.id {
         v.text("sure", "Conversations that use it and saved keys are kept.", k.t13_muted)
+    }
+}
+
+/// What an empty box stands for: the setting for all models, if the box is about one, or `usual`.
+priv fn Links.instead(l: Links, name: str, usual: str) -> str {
+    let all = if l.about.is_empty() { "" } else { as_typed(l.entered, name) }
+    if all.is_empty() { usual.clone() } else { all }
+}
+
+/// What few people need: the limits of the models and what is sent along with a request.
+priv fn advanced_form(s: State, c: providers.Connection, k: Look, mut v: ui.View<Msg>) {
+    let l = s.links
+    let label = if l.advanced { "Hide advanced settings" } else { "Advanced settings" }
+    v.row("more", ui.Box {}) { mut v => push_button(mut v, "show", label, .Quiet, k, .Link(.Advanced)) }
+    v.spacer("more-gap", .Fixed(1.0), .Fixed(8.0))
+    if !l.advanced { return }
+    let save = Msg.Link(.Save)
+    let model = l.model.value.trim()
+    let about: Vec<str> = [""]
+    if !l.about.is_empty() { about.push(l.about.clone()) }
+    if !model.is_empty() && model != l.about { about.push(model.clone()) }
+    let names: Vec<str> = [if x.is_empty() { "All models" } else { "Only $x" } for x in about]
+    let on: u64 = if l.about.is_empty() { 0 } else { 1 }
+    v.text("about-name", "These settings are for", k.t14_strong)
+    segments(mut v, "about", names, on, false, k) { i => .Link(.About(about[i].clone())) }
+    v.text("about-note", if on == 0 { "They count for conversations that start from now on." } else {
+        "What is left empty follows the settings for all models."
+    }, k.t13_muted)
+    v.spacer("about-gap", .Fixed(1.0), .Fixed(8.0))
+    if on == 1 {
+        let levels = agent.efforts_for(c.address(), l.about)
+        if !levels.is_empty() {
+            v.text("own-name", "Reasoning effort", k.t14_strong)
+            let picked: u64 = if l.own_effort.is_empty() { 0 } else {
+                effort_index(agent.fit_effort(l.own_effort, levels), levels) + 1
+            }
+            let labels: Vec<str> = ["Same"]
+            for x in effort_names(levels) { labels.push(x.clone()) }
+            segments(mut v, "own", labels, picked, true, k) { i =>
+                .Link(.OwnEffort(if i == 0 { "" } else { levels[i - 1].clone() }))
+            }
+            v.spacer("own-gap", .Fixed(1.0), .Fixed(8.0))
+        }
+    }
+    let known = agent.known_window(if on == 0 { model } else { l.about })
+    labelled(mut v, "window", "Context window", "How many tokens a model can have in view. Empty: found automatically.",
+        l.instead("context_window", if known > 0 { "$known" } else { "Automatic" }), l.window, save, k) { move x => .Window(move x) }
+    // ChatGPT's sign-in ignores the reply limit, and Copilot refuses it.
+    if !signs_in(c) {
+        labelled(mut v, "most", "Reply limit", "The most tokens in one reply. Empty: the service decides.",
+            l.instead("max_output_tokens", "Automatic"), l.most, save, k) { move x => .Most(move x) }
+    }
+    if c.provider() == providers.RESPONSES {
+        labelled(mut v, "tier", "Processing tier",
+            "Such as default, flex or priority, which can cost more. Empty: the service decides.",
+            l.instead("service_tier", "Automatic"), l.tier, save, k) { move x => .Tier(move x) }
+    }
+    if c.provider() == agent.CHAT {
+        labelled(mut v, "extra", "Extra parameters", "A JSON object that is added to each request.",
+            l.instead("request_extra", "{\"temperature\": 0.7}"), l.extra, save, k) { move x => .Extra(move x) }
     }
 }
 

@@ -40,7 +40,7 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 # questions of the command line.
 [[port]]
 upstream = "src/freehand/connections.py"
-blood = ["providers/connections.blood", "providers/services.blood"]
+blood = ["providers/connections.blood", "providers/services.blood", "providers/advanced.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 [[port]]
@@ -114,8 +114,9 @@ blood = [
 ]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
-# The Models page only. Icons of services and models, the list of models to offer and the advanced settings are not
-# ported.
+# The Models page only. Icons of services and models, the list of models to offer, gateways and the retry settings are
+# not ported. A model's own settings are edited one model at a time, and its limits are not filled in from the catalog:
+# the conversation finds them by itself when the box is empty.
 [[port]]
 upstream = "src/freehand/web/workbench.js"
 blood = ["app/connections.blood"]
