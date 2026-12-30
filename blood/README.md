@@ -3,8 +3,8 @@
 [FreeHand](https://github.com/microsoft/FreeHand) rewritten in [Blood](https://github.com/anomalyco/blood) as a native
 desktop app. Not affiliated with or endorsed by Microsoft.
 
-Everything outside this folder, except `.github/workflows/bloodyhands.yml`, is upstream's and is never edited here, so
-upstream merges cleanly.
+Everything outside this folder, except `.github/README.md` (the page that visitors see) and
+`.github/workflows/bloodyhands.yml`, is upstream's and is never edited here, so upstream merges cleanly.
 
 | Folder or file | What it holds |
 | --- | --- |
