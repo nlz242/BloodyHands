@@ -1,0 +1,271 @@
+/// How much of a plan is left, for the services that can say. After src/freehand/limits.py.
+///
+/// ChatGPT: the sign-in's own token cannot read the plan's limits, but the Codex CLI can, through its app server. So that
+/// is asked when it is installed and signed in, and its numbers are those of the account that Codex is signed in to.
+/// Nothing reports what is left of a Copilot plan, and nothing here is estimated.
+namespace providers
+
+priv const CODEX_MS: u64 = 15000
+priv const INSTALL_MS: u64 = 300000
+/// The service is asked at most this often, however often the page is opened.
+priv const LIMITS_KEPT_S: f64 = 60.0
+pub const CODEX_INSTALL: str = "npm install -g @openai/codex"
+pub const CODEX_LOGIN: str = "codex login"
+/// Where the person sees and manages the plan.
+pub const PLAN_PAGE: str = "https://chatgpt.com/settings/usage"
+
+/// Ok: there are windows. Missing: the program that knows is not installed. The others have a reason.
+@derive(Copy, Eq, Show)
+pub enum PlanState { Ok, Missing, SignedOut, Failed }
+
+/// One limit of a plan.
+@derive(Copy)
+pub struct PlanWindow {
+    /// How long it is, or 0 when the service does not say.
+    pub minutes: u64 = 0,
+    /// From 0 to 100.
+    pub used_percent: f64 = 0.0,
+    /// When it starts anew, in seconds since 1970, or 0.
+    pub resets_at: f64 = 0.0,
+}
+
+pub struct PlanLimits {
+    pub state: PlanState = .Failed,
+    /// The plan's name as the service writes it, such as "plus".
+    pub plan: str = "",
+    pub windows: Vec<PlanWindow> = [],
+    /// Why there are no windows, for the person. It can be empty.
+    pub reason: str = "",
+    /// Whether `install_codex` can work, because npm is there.
+    pub can_install: bool = false,
+    /// When this was read, in seconds since 1970, or 0 when it never was.
+    pub checked: f64 = 0.0,
+}
+
+priv fn seconds_now() -> f64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_f64() / 1e9 }
+
+/// Whether something can tell what is left of the plan behind a connection.
+pub fn tells_limits(home: str, c: Connection) -> bool needs { std.sys.Env, std.sys.Fs } {
+    c.provider() == RESPONSES && agent.plan_signs(session_settings(c, ""), home) && agent.has_login(home)
+}
+
+/// What was last read about the plan behind a connection, without waiting. None when nothing can tell. A `checked` of 0
+/// means that nothing was read yet.
+pub fn plan_limits(home: str, c: Connection) -> Option<PlanLimits> needs { std.sys.Env, std.sys.Fs } {
+    if !tells_limits(home, c) { return .None }
+    let raw = agent.read_optional("$home/limits.json") catch { std.sys.IoError { .. } => .None }
+    .Some(limits_from(agent.child(std.json.Value.parse(raw ?? "") ?? .Null, "chatgpt")))
+}
+
+/// Whether it is time to read them again.
+pub fn limits_due(l: PlanLimits) -> bool needs { std.sys.Clock } {
+    let ago = seconds_now() - l.checked
+    ago < 0.0 || ago >= LIMITS_KEPT_S
+}
+
+/// Reads the limits and keeps them for `plan_limits`. It can take 15 seconds, so it is for a process of its own.
+pub fn read_limits(home: str) -> u8 needs { Online } fails { std.sys.IoError } {
+    let o = codex_limits()
+    agent.put(mut o, "checked", agent.number(seconds_now()))
+    let all = std.json.object()
+    all.push("chatgpt", o)
+    agent.write_private("$home/limits.json", all.finish().encode())?
+    0
+}
+
+fn limits_from(v: std.json.Value) -> PlanLimits {
+    let windows: Vec<PlanWindow> = []
+    for w in agent.elements(agent.child(v, "windows")) {
+        windows.push(PlanWindow {
+            minutes: agent.whole(w, "minutes"), used_percent: agent.real(w, "used_percent"),
+            resets_at: agent.real(w, "resets_at"),
+        })
+    }
+    PlanLimits {
+        state: match agent.field(v, "state") {
+            "ok" => .Ok, "missing" => .Missing, "signed_out" => .SignedOut, _ => .Failed,
+        },
+        plan: agent.field(v, "plan"), windows, reason: agent.field(v, "detail"),
+        can_install: agent.child(v, "can_install").as_bool() ?? false, checked: agent.real(v, "checked"),
+    }
+}
+
+// ---- the Codex CLI
+
+/// The file that a link leads to, or the path itself.
+priv fn behind_links(path: str) -> str needs { std.sys.Fs } {
+    let at = path.clone()
+    // A circle of links ends here as well.
+    for _ in 0..20 {
+        let to = std.sys.Fs.read_link(at) catch { std.sys.IoError { .. } => return at }
+        at = if to.starts_with("/") { to } else { std.path.normalize(agent.join(agent.parent(at), to)) }
+    }
+    at
+}
+
+/// A program that npm installs, or "": in PATH, or where npm puts it, which a window started from the desktop would not
+/// find by its short PATH.
+priv fn npm_program(name: str, places: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.which(name, .AllowScripts) is .Some(found) { return found.clone() }
+    let file = if std.os.target() is .Windows { "$name.cmd" } else { name.clone() }
+    let all: Vec<str> = []
+    if std.sys.which("node", .AllowScripts) is .Some(node) {
+        // The node in PATH is often a link into the folder that has the others.
+        all.push(agent.parent(behind_links(node)))
+    }
+    for p in places { all.push(p.clone()) }
+    for p in all {
+        let at = agent.join(p, file)
+        if std.sys.Fs.exists(at) ?? false { return at }
+    }
+    ""
+}
+
+fn find_codex() -> str needs { std.sys.Env, std.sys.Fs } {
+    let own = std.sys.home_dir() ?? "."
+    let places: Vec<str> = if std.os.target() is .Windows {
+        [agent.join(std.sys.Env.var("APPDATA") ?? agent.join(own, "AppData/Roaming"), "npm")]
+    } else { [agent.join(own, ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"] }
+    npm_program("codex", places)
+}
+
+/// How to start such a program. On Windows it is a .cmd file, which only cmd.exe runs. The arguments are plain words.
+priv fn npm_command(program: str, args: Vec<str>) -> std.sys.Command needs { std.sys.Env } {
+    let low = std.text.ascii_lower_str(program)
+    if std.os.target() is .Windows && (low.ends_with(".cmd") || low.ends_with(".bat")) {
+        let line = "\"${program.replace("%", "%%cd:~,%")}\" ${std.text.join(args, " ")}"
+        return std.sys.Command.win_shell(std.sys.Env.var("COMSPEC") ?? "cmd.exe", line)
+    }
+    let c = std.sys.command(program)
+    for a in args { std.sys.arg(mut c, a) }
+    c
+}
+
+/// Installs the Codex CLI with npm, after the person asked for it. For a process of its own: it can take minutes. Returns
+/// why it failed, or "".
+pub fn install_codex() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let npm = npm_program("npm", [])
+    if npm.is_empty() { return "npm was not found. Install Node.js first, then try again." }
+    let args = CODEX_INSTALL.split(" ")
+    let c = npm_command(npm, args.slice(1, args.len()))
+    std.sys.timeout(mut c, INSTALL_MS * 1000000)
+    let done = std.sys.Process.run_status(c) catch {
+        std.sys.IoError { kind, .. } => return "npm could not start (${kind.message()}).",
+    }
+    if done.timed_out { return "The installation did not finish in time." }
+    if done.status is .Code { code } && code == 0 && !find_codex().is_empty() { return "" }
+    let said = done.stderr.trim()
+    if said.is_empty() { said = done.stdout.trim() }
+    let lines = [l.clone() for l in said.lines()]
+    let from = if lines.len() > 6 { lines.len() - 6 } else { 0 }
+    agent.head(std.text.join(lines.slice(from, lines.len()), "\n"), 600)
+}
+
+/// What the app server of the Codex CLI says, in the form that upstream gives its page.
+pub fn codex_limits() -> std.json.Value needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let o = std.json.object()
+    let codex = find_codex()
+    if codex.is_empty() {
+        o.push("state", agent.text("missing"))
+        o.push("can_install", agent.flag(!npm_program("npm", []).is_empty()))
+        return o.finish()
+    }
+    let got = ask_codex(npm_command(codex, ["app-server"])) catch {
+        std.sys.IoError { kind, .. } => {
+            let stopped = kind is .UnexpectedEof
+            o.push("state", agent.text("error"))
+            o.push("detail", agent.text(if stopped { "the app server closed before it answered" } else {
+                "The Codex CLI could not be asked (${kind.message()})."
+            }))
+            return o.finish()
+        },
+    }
+    limits_said(got)
+}
+
+fn limits_said(answer: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    if agent.has(answer, "error") {
+        let message = agent.field(agent.child(answer, "error"), "message")
+        let low = std.text.lower(message)
+        let out = low.contains("401") || low.contains("unauthorized") || low.contains("not logged in")
+            || low.contains("auth")
+        o.push("state", agent.text(if out { "signed_out" } else { "error" }))
+        o.push("detail", agent.text(agent.head(message.split("\n")[0].trim_end(), 200)))
+        return o.finish()
+    }
+    let result = agent.child(answer, "result")
+    let said = agent.child(agent.child(result, "rateLimitsByLimitId"), "codex")
+    if !agent.truthy(said) { said = agent.child(result, "rateLimits") }
+    let windows: Vec<std.json.Value> = []
+    for key in ["primary", "secondary"] {
+        let w = agent.child(said, key)
+        let .Some(used) = agent.child(w, "usedPercent").as_f64() else { continue }
+        let one = std.json.object()
+        one.push("id", agent.text(key))
+        one.push("used_percent", agent.number(std.num.max(0.0, std.num.min(100.0, used))))
+        let minutes = agent.real(w, "windowDurationMins")
+        one.push("minutes", if minutes > 0.0 { agent.count(minutes.to_u64()) } else { .Null })
+        let resets = agent.real(w, "resetsAt")
+        one.push("resets_at", if resets > 0.0 { agent.number(resets) } else { .Null })
+        windows.push(one.finish())
+    }
+    if windows.is_empty() {
+        o.push("state", agent.text("error"))
+        o.push("detail", agent.text("Codex returned no limits for this account."))
+        return o.finish()
+    }
+    o.push("state", agent.text("ok"))
+    o.push("plan", agent.text(agent.field(said, "planType")))
+    o.push("windows", agent.list(windows))
+    o.finish()
+}
+
+/// Runs an app server, which reads and writes one JSON object per line, and returns its answer about the limits.
+priv fn ask_codex(c: std.sys.Command) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true,
+    })?
+    // It has nothing to finish.
+    defer (move child).abort()
+    let since = std.time.Timer.start()
+    let incoming = std.bytes.Bytes.new()
+    let hello = joined_lines([
+        "{\"id\":0,\"method\":\"initialize\",\"params\":{\"clientInfo\":",
+        "{\"name\":\"bloodyhands\",\"title\":\"BloodyHands\",\"version\":\"0.0.1\"}}}",
+    ])
+    child.write_all(std.bytes.of_str(hello))?
+    let _ = answer_to(mut child, mut incoming, 0, since)?
+    child.write_all(std.bytes.of_str("{\"method\":\"initialized\"}\n"))?
+    // Reading the account first renews a token that has expired since Codex was last used.
+    child.write_all(std.bytes.of_str("{\"id\":1,\"method\":\"account/read\",\"params\":{\"refreshToken\":true}}\n"))?
+    let _ = answer_to(mut child, mut incoming, 1, since)?
+    child.write_all(std.bytes.of_str("{\"id\":2,\"method\":\"account/rateLimits/read\"}\n"))?
+    answer_to(mut child, mut incoming, 2, since)?
+}
+
+priv fn joined_lines(parts: Vec<str>) -> str { "${agent.joined(parts)}\n" }
+
+/// Waits for the answer to question `id`. Notes and lines that are not JSON may come before it.
+priv fn answer_to(mut child: std.sys.IoChild, mut incoming: std.bytes.Bytes, id: u64, since: std.time.Timer)
+    -> std.json.Value needs { std.sys.Clock } fails { std.sys.IoError } {
+    loop {
+        let all = incoming.view_of()
+        let end: Option<u64> = .None
+        for i in 0..all.len() { if all[i] == '\n' { end = .Some(i); break } }
+        if end is .Some(n) {
+            let m = std.json.Value.parse(std.text.from_utf8_lossy(all[0..n])) ?? .Null
+            incoming.consume(n + 1)
+            if agent.child(m, "id").as_u64() == .Some(id) { return m }
+            continue
+        }
+        let spent = since.elapsed_ms()
+        let closed = std.sys.IoError { path: "codex", kind: .UnexpectedEof }
+        if spent >= CODEX_MS { fail closed }
+        let more = child.read_stdout_within(mut incoming, (CODEX_MS - spent) * 1000000) catch {
+            std.sys.IoError { kind, .. } => if kind is .TimedOut | .WouldBlock { continue } else { 0 },
+        }
+        if more == 0 { fail closed }
+    }
+}

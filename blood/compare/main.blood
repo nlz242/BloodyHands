@@ -3,6 +3,8 @@
 /// {"cfg", "model"} for that model. `compare.main bodies SESSION FILE` prints the request
 /// that each of the file's lines, {"cfg", "items"}, would send. `compare.main sign-in HOME` and `sign-out HOME` do that
 /// without opening a browser, and `copilot-sign-in HOME` and `copilot-sign-out HOME` do it for GitHub Copilot.
+/// `compare.main limits -` prints what the Codex CLI says about its plan, and `limits install`
+/// installs it with npm and prints why it failed.
 namespace compare
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
@@ -39,6 +41,11 @@ priv fn command(args: Vec<str>) -> u8
         }
         return 0
     }
+    if args[0] == "limits" && args[1] == "install" {
+        std.sys.Stdio.write_out("${agent.text(providers.install_codex()).encode()}\n")?
+        return 0
+    }
+    if args[0] == "limits" { std.sys.Stdio.write_out("${providers.codex_limits().encode()}\n")?; return 0 }
     if args[0] == "sign-in" { return providers.sign_in(args[1], false)? }
     if args[0] == "copilot-sign-in" { return providers.copilot_sign_in(args[1], false)? }
     if args[0] == "copilot-sign-out" { return providers.copilot_sign_out(args[1])? }
