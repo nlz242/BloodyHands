@@ -125,6 +125,7 @@ pub enum Msg {
     Web(WebMsg)
     /// Moves the side panel's edge.
     Edge(EdgeMsg)
+    Bar(BarMsg)
     /// Puts the suggested message in the box, or takes it away.
     Suggested(bool)
 }
@@ -287,6 +288,11 @@ pub struct State {
     pub fresh: bool = false,
     /// The person wants to be at the end again.
     pub to_end: bool = false,
+    pub bar: Track = Track {},
+    /// How far the conversation was scrolled when the bar's thumb was taken hold of.
+    pub bar_held: f32 = 0.0,
+    /// Where the scroll bar asks the conversation to go.
+    pub scroll_to: Option<f32> = .None,
     /// Those sent in this conversation that the model has not read yet.
     pub waiting: Vec<agent.Waiting> = [],
     pub gallery: Gallery = Gallery {},
@@ -632,6 +638,7 @@ priv fn State.follow_up(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .Tool(m) => s.on_tool(move m),
         .Edge(m) => s.on_edge(m),
+        .Bar(m) => s.on_bar(m),
         .Web(m) => {
             if m is .Page(o) && o is .Mouse { kind, .. } && kind == "mousePressed" { cmds.focus(web_screen_id()) }
             s.on_web(move m)

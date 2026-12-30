@@ -813,3 +813,26 @@ priv fn do_all(mut s: State) needs { Files } {
     s.todo = []
     for t in todo { if t is .Server(x) { do_servers(mut s, x, 0) } }
 }
+
+test "the scroll bar shows where the conversation is and moves it" {
+    let s = sample()
+    s.current = "b"
+    let bar = ui.key("root").child("scroll-bar").child("bar")
+    assert scene(s).rect_of(bar).is_none()
+    // Half of a conversation of 1200 points is in view, and it starts there.
+    s.bar = Track { x: 264.0, y: 62.0, w: 816.0, h: 600.0, at: 0.0, most: 600.0 }
+    let w = scene(s)
+    let .Some(up) = w.rect_of(bar.child("up")) else { assert false; return }
+    let .Some(thumb) = w.rect_of(bar.child("thumb")) else { assert false; return }
+    let .Some(down) = w.rect_of(bar.child("down")) else { assert false; return }
+    assert up.y == 62.0 && up.x + up.w == 1080.0 && down.y + down.h == 662.0
+    assert thumb.y == up.y + up.h && thumb.h == 287.0
+    // As far as the thumb can go is as far as the conversation can.
+    w.input_with(mut s, .Down { x: thumb.x + 5.0, y: thumb.y + 10.0 }, draw, on)
+    w.input_with(mut s, .Move { x: thumb.x + 5.0, y: thumb.y + 297.0 }, draw, on)
+    w.input_with(mut s, .Up { x: thumb.x + 5.0, y: thumb.y + 297.0 }, draw, on)
+    assert s.scroll_to is .Some(to) && (to - 600.0).abs() < 0.5
+    s.scroll_to = .None
+    w.input_with(mut s, .Down { x: down.x + 5.0, y: down.y + 5.0 }, draw, on)
+    assert s.scroll_to is .Some(to) && to == 40.0
+}

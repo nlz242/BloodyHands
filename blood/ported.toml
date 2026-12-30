@@ -116,7 +116,8 @@ commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 # The window's look: colours, sizes, icons, layout and the names of its pages.
 [[port]]
 upstream = "src/freehand/web/app.css"
-blood = ["app/theme.blood", "app/view.blood", "app/chat.blood", "app/menus.blood", "app/settings.blood"]
+blood = ["app/theme.blood", "app/view.blood", "app/chat.blood", "app/menus.blood", "app/settings.blood",
+         "app/scroll_bar.blood"]
 commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # Not ported: looking for new releases, downloading them and starting again, as BloodyHands publishes none.
