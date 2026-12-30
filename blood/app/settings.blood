@@ -65,7 +65,7 @@ priv fn section(s: State, k: Look, mut v: ui.View<Msg>) {
         .Servers => "Tools from MCP servers. The model reaches them with its bash tool.",
         .Skills => "Instructions that the model reads when a task needs them.",
         .Usage => "What your conversations used, from the numbers that the service reports.",
-        .Workspaces => "Folders BloodyHands made for conversations without a project.",
+        .Workspaces => "Folders BloodyHands made for conversations without a project, and the room its data takes.",
         .Trash => "Deleted conversations, with their history, until you delete them for good.",
         .About => "FreeHand's agent and interface, ported to Blood.",
     }
@@ -80,9 +80,9 @@ priv fn section(s: State, k: Look, mut v: ui.View<Msg>) {
         .Servers => servers_page(s, k, mut v),
         .Skills => skills_page(s, k, mut v),
         .Usage => usage_view(s, k, mut v),
-        .Workspaces => workspaces(s, k, mut v),
+        .Workspaces => storage_page(s, k, mut v),
         .Trash => trash(s, k, mut v),
-        .About => about(s, k, mut v),
+        .About => about_page(s, k, mut v),
     }
     if !s.notice.is_empty() { v.text("notice", s.notice, k.t13_soft) }
 }
@@ -190,24 +190,6 @@ priv fn tile(mut v: ui.View<Msg>, key: str, label: str, value: str, k: Look) {
     }
 }
 
-priv fn workspaces(s: State, k: Look, mut v: ui.View<Msg>) {
-    let own = [x.clone() for x in s.sessions if x.own]
-    if own.is_empty() { empty_card(mut v, "No workspaces yet.", k) } else {
-        card(mut v, "folders", k) { mut v =>
-            for i in 0..own.len() {
-                if i > 0 { line(mut v, "line-$i", k) }
-                setting(mut v, "folder-$i", own[i].label(), own[i].folder, k) { mut v =>
-                    push_button(mut v, "open", "Open", .Quiet, k, .OpenFolder(own[i].folder.clone()))
-                }
-            }
-        }
-    }
-    v.text("note", agent.joined([
-        "A project folder is yours and is never cleaned up here. The workspace of a conversation in the Trash stays ",
-        "until that conversation is deleted for good.",
-    ]), k.t13_muted)
-}
-
 priv fn trash(s: State, k: Look, mut v: ui.View<Msg>) {
     if s.trash.is_empty() { empty_card(mut v, "Trash is empty.", k) } else {
         card(mut v, "list", k) { mut v =>
@@ -227,33 +209,4 @@ priv fn trash(s: State, k: Look, mut v: ui.View<Msg>) {
         "Deleting for good also deletes the workspace that was made for the conversation. It does not touch a ",
         "project's folder.",
     ]), k.t13_muted)
-}
-
-priv fn about(s: State, k: Look, mut v: ui.View<Msg>) {
-    v.row("app", ui.Box { gap: 16.0, align: .Center }) { mut v =>
-        if !s.logo.tile.is_none() { v.image("tile", ui.Size.new(56.0, 56.0), s.logo.tile) }
-        v.col("words", ui.Box { gap: 5.0 }) { mut v =>
-            v.text("name", "BloodyHands $VERSION", k.t16_strong)
-            v.text("what", "One loop, one bash tool, and a transcript the model edits itself.", k.t13_muted)
-        }
-    }
-    heading(mut v, "h1", "Where things are", k)
-    card(mut v, "paths", k) { mut v =>
-        let all = [("Settings", "settings.json"), ("Conversations", "sessions")]
-        for i in 0..all.len() {
-            if i > 0 { line(mut v, "line-$i", k) }
-            let path = agent.native("${s.home}/${all[i].1}")
-            setting(mut v, "path-$i", all[i].0, path, k) { mut v =>
-                let label = if s.copied == path { "Copied" } else { "Copy path" }
-                push_button(mut v, "copy", label, .Quiet, k, .Copy(path.clone()))
-            }
-        }
-    }
-    heading(mut v, "h2", "Source", k)
-    card(mut v, "source", k) { mut v =>
-        let from = "A port of microsoft/FreeHand, under its MIT licence"
-        setting(mut v, "fork", "github.com/nlz242/BloodyHands", from, k) {
-            mut v => push_button(mut v, "copy", "Copy link", .Quiet, k, .Copy("https://github.com/nlz242/BloodyHands"))
-        }
-    }
 }

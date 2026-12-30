@@ -147,7 +147,8 @@ pub fn is_under(root: str, path: str) -> bool {
 pub fn file_size(n: u64) -> str {
     if n < 1000 { return "$n B" }
     let x = n.to_f64()
-    if n < 1000000 { "${agent.fixed(x / 1000.0, 1)} KB" } else { "${agent.fixed(x / 1000000.0, 1)} MB" }
+    if n < 1000000 { return "${agent.fixed(x / 1000.0, 1)} KB" }
+    if n < 1000000000 { "${agent.fixed(x / 1000000.0, 1)} MB" } else { "${agent.fixed(x / 1000000000.0, 1)} GB" }
 }
 
 /// The part of a name after its last dot, in small letters.

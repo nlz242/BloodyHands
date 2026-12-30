@@ -1,0 +1,165 @@
+/// What this program is, how it is doing, and what to copy into a bug report.
+namespace bloodyhands
+
+@derive(std.Json)
+pub struct Health {
+    /// Git's version, or "" when it was not found.
+    pub git: str = "",
+    pub free: Option<u64> = .None,
+    /// Why settings.json cannot be read, or "".
+    pub settings: str = "",
+}
+
+pub struct AboutPage {
+    pub known: Option<Health> = .None,
+    pub asking: bool = false,
+    pub said: str = "",
+    /// This window's process, and when it started, in seconds since 1970.
+    pub pid: u32 = 0u32, pub started: i64 = 0,
+}
+
+const SITE: str = "https://github.com/nlz242/BloodyHands"
+
+pub fn health(home: str) -> Health needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let git = gitflow.run(home, ["git", "--version"]) catch {
+        gitflow.Refused { message, .. } => { std.sys.Stdio.eprintln(message); "" },
+    }
+    Health { git: git.replace("git version", "").trim(), free: free_space(agent.native(home)),
+        settings: settings_problem(home) }
+}
+
+pub fn settings_problem(home: str) -> str needs { std.sys.Fs } {
+    let raw = agent.read_optional("$home/settings.json") catch {
+        std.sys.IoError { kind, .. } => return "settings.json cannot be read: ${kind.message()}.",
+    }
+    let .Some(text) = raw else { return "" }
+    if (std.json.Value.parse(text) ?? .Null).is_object() { "" } else { "settings.json is not valid JSON." }
+}
+
+/// Puts damaged settings aside, so that the app starts over without them. Returns where they are now, or "" when
+/// there is nothing to repair.
+pub fn reset_settings(home: str, now: i64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if settings_problem(home).is_empty() { return "" }
+    let kept = agent.native("$home/settings.recovery-$now.json")
+    std.sys.Fs.rename(agent.native("$home/settings.json"), kept)?
+    kept
+}
+
+pub fn State.look_at_health(mut s: State) {
+    s.about.said = ""
+    s.about.asking = true
+    s.todo.push(.Job(Job { chore: .Health }))
+}
+
+pub fn State.took_health(mut s: State, j: Job, a: Answer) {
+    s.about.asking = false
+    if a.health is .Some(x) { s.about.known = .Some(x.clone()) }
+    s.about.said = if !a.problem.is_empty() { a.problem.clone() } else { a.text.clone() }
+    if j.chore is .Repair { s.todo.push(.Link(.Read)) }
+}
+
+pub fn State.ask_reset(mut s: State) {
+    s.put(Ask {
+        title: "Reset the settings?",
+        text: agent.joined(["settings.json is kept under another name, and BloodyHands starts over with a new one. ",
+            "Your connections have to be added again. Conversations and saved keys stay."]),
+        button: "Back up and reset", danger: true, then: .Repair,
+    })
+}
+
+pub fn State.reset(mut s: State) {
+    s.over = .Settings
+    s.about.asking = true
+    s.todo.push(.Job(Job { chore: .Repair }))
+}
+
+/// The state of the app for a bug report: no paths, names, addresses or keys.
+pub fn State.diagnostics(s: State) -> str {
+    let o = std.json.object()
+    o.push("version", agent.text(VERSION))
+    o.push("system", agent.text(system()))
+    o.push("pid", agent.count(s.about.pid.to_u64()))
+    o.push("running_seconds", agent.count(std.num.max(s.now - s.about.started, 0).to_u64()))
+    o.push("conversations", agent.count(s.sessions.len()))
+    o.push("working", agent.count(s.working.len()))
+    o.push("terminals", agent.count(s.terms.tabs.len()))
+    if s.about.known is .Some(h) {
+        o.push("git", agent.text(h.git))
+        o.push("free_bytes", if h.free is .Some(n) { agent.count(n) } else { .Null })
+        o.push("settings", agent.text(if h.settings.is_empty() { "valid" } else { "damaged" }))
+    }
+    let raw = o.finish().encode()
+    std.json.format_pretty_with(raw, .{ indent: 2 }) ?? raw
+}
+
+priv fn system() -> str { if std.os.target() is .Windows { "Windows" } else { "Linux" } }
+
+priv fn fact(mut v: ui.View<Msg>, key: str, title: str, note: str, value: str, k: Look) {
+    setting(mut v, key, title, note, k) { mut v => v.text_box("value", value, .Hug, .Hug, k.t13_soft) }
+}
+
+pub fn about_page(s: State, k: Look, mut v: ui.View<Msg>) {
+    v.row("app", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+        if !s.logo.tile.is_none() { v.image("tile", ui.Size.new(56.0, 56.0), s.logo.tile) }
+        v.col("words", ui.Box { gap: 5.0 }) { mut v =>
+            v.text("name", "BloodyHands $VERSION", k.t16_strong)
+            v.text("what", "One loop, one bash tool, and a transcript the model edits itself.", k.t13_muted)
+        }
+    }
+    let h = s.about.known.clone() ?? Health {}
+    let wait = if s.about.known.is_none() { if s.about.asking { "Checking…" } else { "Unknown" } } else { "" }
+    heading(mut v, "h0", "State", k)
+    card(mut v, "state", k) { mut v =>
+        let n = s.working.len()
+        let doing = if n == 0 { "Idle" } else if n == 1 { "1 conversation is working" } else {
+            "$n conversations are working"
+        }
+        let since = age(s.now, s.about.started)
+        fact(mut v, "status", "This window", if since == "now" { "Started just now" } else { "Started $since ago" },
+            doing, k)
+        line(mut v, "l0", k)
+        fact(mut v, "process", "Process", system(), "PID ${s.about.pid}", k)
+        line(mut v, "l1", k)
+        fact(mut v, "git", "Git", "For the Git page, undo and checkpoints",
+            if !wait.is_empty() { wait } else if h.git.is_empty() { "Not found" } else { h.git }, k)
+        if h.free is .Some(free) {
+            line(mut v, "l2", k)
+            fact(mut v, "disk", "Storage", "Where BloodyHands keeps its data", "${file_size(free)} free", k)
+        }
+        line(mut v, "l3", k)
+        setting(mut v, "settings", "Settings", h.settings, k) { mut v =>
+            let word = if !wait.is_empty() { wait } else if h.settings.is_empty() { "Valid" } else { "Damaged" }
+            v.text_box("value", word, .Hug, .Hug, k.t13_soft)
+            if !h.settings.is_empty() && !s.about.asking {
+                push_button(mut v, "reset", "Back up and reset…", .Danger, k, .Reset)
+            }
+        }
+    }
+    if !s.about.said.is_empty() { v.text("said", s.about.said, k.t13_soft) }
+    heading(mut v, "h1", "Where things are", k)
+    card(mut v, "paths", k) { mut v =>
+        let all = [("Settings", "settings.json"), ("Conversations", "sessions")]
+        for i in 0..all.len() {
+            if i > 0 { line(mut v, "line-$i", k) }
+            let path = agent.native("${s.home}/${all[i].1}")
+            setting(mut v, "path-$i", all[i].0, path, k) { mut v =>
+                let label = if s.copied == path { "Copied" } else { "Copy path" }
+                push_button(mut v, "copy", label, .Quiet, k, .Copy(path.clone()))
+            }
+        }
+    }
+    heading(mut v, "h2", "Help", k)
+    card(mut v, "source", k) { mut v =>
+        let told = s.diagnostics()
+        setting(mut v, "report", "Diagnostics", "The state above for a bug report, without your files or keys", k) {
+            mut v => push_button(mut v, "copy", if s.copied == told { "Copied" } else { "Copy diagnostics" }, .Quiet, k,
+                .Copy(told.clone()))
+        }
+        line(mut v, "l4", k)
+        let from = "A port of microsoft/FreeHand, under its MIT licence"
+        setting(mut v, "fork", "github.com/nlz242/BloodyHands", from, k) { mut v =>
+            push_button(mut v, "open", "Open", .Quiet, k, .Site(SITE))
+            push_button(mut v, "copy", if s.copied == SITE { "Copied" } else { "Copy link" }, .Quiet, k, .Copy(SITE))
+        }
+    }
+}

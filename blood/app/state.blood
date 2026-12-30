@@ -91,6 +91,11 @@ pub enum Msg {
     ToastAct
     Usage(UsageMsg)
     Limits(LimitMsg)
+    Storage(StorageMsg)
+    /// Opens a web page in the browser.
+    Site(str)
+    /// Asks whether damaged settings may be put aside.
+    Reset
     /// Opens what a link in a text leads to.
     Follow(str)
     Keys(KeyMsg)
@@ -191,6 +196,8 @@ pub struct State {
     pub toasts: u64 = 0,
     pub usage: UsagePage = UsagePage {},
     pub limits: Limits = Limits {},
+    pub storage: StoragePage = StoragePage {},
+    pub about: AboutPage = AboutPage {},
     /// This computer's distance from UTC, in seconds.
     pub zone: i64 = 0,
     /// The person's own shortcuts, and the one that is being changed.
@@ -377,6 +384,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.summaries.said = ""
                 s.todo.push(.ReadSummaries)
             }
+            if section is .About { s.look_at_health() }
+            if section is .Workspaces { s.look_at_storage() }
             if section is .Usage { s.todo.push(.Limits(false)) }
             if section is .Servers { s.todo.push(.Server(.List)) }
             if section is .Models {
@@ -563,6 +572,9 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Restore(id) => s.todo.push(.Restore(id)),
         .Usage(m) => s.on_usage(move m),
         .Limits(m) => s.on_limits(m),
+        .Storage(m) => s.on_storage(m),
+        .Site(url) => s.todo.push(.OpenSite(url)),
+        .Reset => s.ask_reset(),
         .Follow(to) => if is_web(to) { s.todo.push(.OpenSite(to)) } else {
             if !(s.panel is .Files) { s.list_files() }
             s.panel = .Files
