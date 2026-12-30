@@ -1,0 +1,20 @@
+namespace agent
+
+test "how much each model can have in view" {
+    assert known_window("gpt-6-astra") == 272000 && known_window("gw-gpt-6-astra") == 272000
+    assert known_window("anthropic/claude-haiku-4-5@eu") == 200000
+    assert known_window("unheard-of") == 0 && known_window("") == 0 && known_window("gpt-6-astra gpt-6-sol") == 0
+}
+
+test "the efforts to offer depend on the service" {
+    let usual = "low medium high xhigh max".split(" ")
+    assert efforts_for("https://api.openai.com/v1", "unheard-of") == usual
+    assert efforts_for("http://127.0.0.1:8080/v1", "gpt-4o") == usual
+    assert known_efforts("https://notapi.openai.com.example.com/v1", "gpt-6-astra").is_none()
+}
+
+test "an effort that a model does not take becomes the nearest one" {
+    assert fit_effort("medium", ["low", "high"]) == "high" && fit_effort("max", ["low", "high"]) == "high"
+    assert fit_effort("low", ["none", "high"]) == "high" && fit_effort("low", ["none"]) == "none"
+    assert fit_effort("odd", []) == "odd" && fit_effort("none", ["low", "high"]) == "low"
+}

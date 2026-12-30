@@ -160,8 +160,12 @@ priv fn model_button(s: State, k: Look, mut v: ui.View<Msg>) {
         let most = if wide > 420.0 { ((wide - 250.0) / 8.0).to_f64().to_u64() } else { 14 }
         if agent.char_count(name) > most { name = "${agent.head(name, most - 1)}…" }
         v.text_box("name", name, .Hug, .Hug, k.t12)
-        let effort = EFFORT_NAMES[effort_index(on.effort)]
-        v.text_box("note", "· ${s.link_name()} · $effort", .Hug, .Hug, k.t12_muted)
+        let levels = agent.efforts_for(on.api_base, on.model)
+        // A model whose thinking cannot be set has no effort to show.
+        let effort = if levels.is_empty() { "" } else {
+            " · ${effort_name(agent.fit_effort(on.effort, levels), levels)}"
+        }
+        v.text_box("note", "· ${s.link_name()}$effort", .Hug, .Hug, k.t12_muted)
         icon(mut v, "open", "down", 13.0, k.p.muted)
     }
 }

@@ -62,6 +62,19 @@ upstream = "src/freehand/runtime/auth.py"
 blood = ["agent/models.blood", "agent/signin.blood", "providers/login.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
+# What is known about models offline: their windows and the efforts they take. agent/model_data.py writes
+# model_data.blood from the second file, and has to run again when that one changes. Not ported: the daily copy of the
+# models.dev catalog, output limits, and which models take pictures.
+[[port]]
+upstream = "src/freehand/modelmetadata.py"
+blood = ["agent/limits.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+[[port]]
+upstream = "src/freehand/model-metadata.json"
+blood = ["agent/model_data.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
 # GitHub's own program answers for Copilot. Python reaches it through GitHub's SDK and a second Python; here the app
 # speaks the program's protocol itself, and fetches the program from npm when the person first signs in.
 [[port]]

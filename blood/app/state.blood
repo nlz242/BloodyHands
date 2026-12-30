@@ -618,10 +618,22 @@ priv fn State.start_new(mut s: State, folder: str, mut cmds: ui.Cmds<Msg>) {
     cmds.focus(draft_id())
 }
 
-pub fn effort_index(name: str) -> u64 {
-    for i in 0..EFFORTS.len() { if EFFORTS[i] == name { return i } }
-    2
+/// The place of an effort among those a model takes.
+pub fn effort_index(name: str, levels: Vec<str>) -> u64 {
+    for i in 0..levels.len() { if levels[i] == name { return i } }
+    levels.len()
 }
+
+/// What to call an effort among those a model takes. With only one besides "none", thinking is on or off.
+pub fn effort_name(name: str, levels: Vec<str>) -> str {
+    if name == "high" && levels.len() == 2 && levels[0] == "none" { return "On" }
+    match name {
+        "none" => "Off", "xhigh" => "Extra high", "" => "",
+        _ => "${name[0..1].upper()}${name[1..name.len()]}",
+    }
+}
+
+pub fn effort_names(levels: Vec<str>) -> Vec<str> { [effort_name(x, levels) for x in levels] }
 
 /// The model to use of those a service offers, when there is no choice to make: the one that is offered, or this app's
 /// own first model. A name that the person typed stays, because some services take names that they do not list.

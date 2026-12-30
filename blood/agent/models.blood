@@ -18,8 +18,31 @@ pub fn model_names(answer: str) -> Vec<str> {
     out
 }
 
+/// How many tokens each model can have in view, for those of which the answer to GET /models says so.
+pub fn told_windows(answer: str) -> Vec<(str, u64)> {
+    let v = std.json.Value.parse(answer) ?? .Null
+    let out: Vec<(str, u64)> = []
+    for m in elements(child(v, "models")) {
+        let n = whole(m, "context_window")
+        if n > 0 && !field(m, "slug").is_empty() { out.push((field(m, "slug"), n)) }
+    }
+    if !out.is_empty() { return out }
+    for m in elements(child(v, "data")) {
+        let n: u64 = 0
+        for k in "context_window context_length max_model_len input_token_limit max_input_tokens".split(" ") {
+            if n == 0 { n = whole(m, k) }
+        }
+        if n == 0 { n = whole(child(m, "top_provider"), "context_length") }
+        if n > 0 && !field(m, "id").is_empty() { out.push((field(m, "id"), n)) }
+    }
+    out
+}
+
+/// What a service offers.
+pub struct Offer { pub names: Vec<str>, pub windows: Vec<(str, u64)> = [] }
+
 /// Asks a service for its models. Without a key none is sent.
-pub fn list_models(base: str, key: str, api: Api = .Responses) -> Vec<str>
+pub fn list_models(base: str, key: str, api: Api = .Responses) -> Offer
     needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Attempt } {
     let headers: Vec<(str, str)> = []
     if api is .Claude { headers.push(("anthropic-version", CLAUDE_VERSION)) }
@@ -33,7 +56,7 @@ pub fn list_models(base: str, key: str, api: Api = .Responses) -> Vec<str>
     }
     let names = model_names(answer.body)
     if names.is_empty() { fail .Unreadable { detail: "no models" } }
-    names
+    Offer { names, windows: told_windows(answer.body) }
 }
 
 /// Why there is no list, in words for the person. A service's own text is left out: it can repeat a key.

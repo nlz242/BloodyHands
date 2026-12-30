@@ -515,6 +515,9 @@ test "the lists of models that services send are read" {
     // As llama.cpp answers.
     assert agent.model_names("{\"models\": [{\"name\": \"x\"}], \"data\": [{\"id\": \"x.gguf\"}]}") == ["x.gguf"]
     assert agent.model_names("<html>").is_empty()
+    let sizes = "{\"data\": [{\"id\": \"a\", \"max_model_len\": 5}, {\"id\": \"b\"}]}"
+    assert agent.told_windows(sizes) == [("a", 5u64)]
+    assert agent.told_windows("{\"models\": [{\"slug\": \"a\", \"context_window\": 7}]}") == [("a", 7u64)]
 }
 
 priv fn json(raw: str) -> std.json.Value { std.json.Value.parse(raw) ?? .Null }
@@ -679,6 +682,13 @@ test "settings from before connections work without a click, and moving a conver
         assert agent.field(moved, "provider") == agent.CHAT && agent.field(moved, "model") == "acme/glm-5"
         assert agent.field(moved, "api_key_env") == "OPENROUTER_API_KEY" && agent.field(moved, "connection_id") == other
         assert agent.field(moved, "reasoning_effort") == "low" && load_settings(home).model == "qwen"
+        assert agent.whole(moved, "context_window") == 200000 && s.chat.effort == "low"
+        // What the service itself says of a model comes first.
+        std.sys.write_text(windows_file(home, other), "{\"acme/own\":32768}")?
+        change_model(home, made.id, "acme/own", "low")?
+        assert agent.whole(json_at(path), "context_window") == 32768
+        change_model(home, made.id, "acme/unheard-of", "high")?
+        assert agent.child(json_at(path), "context_window").is_null()
         s.links.stars = [(other.clone(), "acme/glm-5")]
         do_links(mut s, .Stars, 4)
         // Making it the default keeps how the app looks, and the first connection as it was.

@@ -15,8 +15,8 @@ pub struct Bind { pub id: str, pub title: str, pub combo: str }
 pub const DEFAULT_KEYS: [(str, str, str); 10] = [
     ("new", "New conversation", "Ctrl+N"), ("switcher", "Go anywhere", "Ctrl+K"), ("settings", "Settings", "Ctrl+,"),
     ("sidebar", "Show or hide the sidebar", "Ctrl+B"), ("panel", "Side panel", "Ctrl+Alt+B"),
-    ("files", "Files", "Alt+1"), ("git", "Git", "Alt+2"), ("terminal", "Terminal", "Ctrl+J"), ("tasks", "Activity", "Alt+4"),
-    ("health", "About", "Alt+5"),
+    ("files", "Files", "Alt+1"), ("git", "Git", "Alt+2"), ("terminal", "Terminal", "Ctrl+J"),
+    ("tasks", "Activity", "Alt+4"), ("health", "About", "Alt+5"),
 ]
 
 /// Keys that editing, the window or the system uses.
