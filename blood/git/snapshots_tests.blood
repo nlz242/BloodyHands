@@ -1,0 +1,500 @@
+namespace gitflow
+
+const LINES: str = "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\n"
+
+/// A working folder with these files, and a conversation in it.
+priv fn turns_in(t: std.r#test.TempDir, files: Vec<(str, str)>, session: str = "s1") -> Snapshots
+    needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let work = place(t, "work")?
+    let home = place(t, "home")?
+    let dir = place(t, "home/sessions/$session")?
+    for (path, body) in files { put(work, path, body)? }
+    std.sys.write_text(join(dir, "config.json"), "{\"workdir\": ${std.json.encode(work)}}")?
+    Snapshots.open(home, dir, work)
+}
+
+priv fn start(mut s: Snapshots, label: str) -> str needs { Machine } fails { Trouble } {
+    s.checkpoint(label) ?? fail trouble(s.off)
+}
+
+/// A turn that writes these files. "-" deletes one.
+priv fn turn(mut s: Snapshots, edits: Vec<(str, str)>) -> str needs { Machine } fails { Trouble, std.sys.IoError } {
+    let commit = start(mut s, "turn")?
+    for (path, body) in edits {
+        if body == "-" { std.sys.Fs.remove(join(s.work, path))? } else { put(s.work, path, body)? }
+    }
+    let _ = s.finish(commit, true)?
+    commit
+}
+
+priv fn pins(s: Snapshots) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Trouble } {
+    s.git(["for-each-ref", "--format=%(refname)", PIN])?
+}
+
+/// Changes as text, in the order of their paths.
+priv fn shown(changes: Vec<Change>) -> str {
+    let all: Vec<str> = ["${c.path}:${c.status}" for c in changes]
+    all.sort()
+    std.text.join(all, " ")
+}
+
+/// Why something was refused, or "" when it was not.
+priv fn refusal(r: Result<Undone, Trouble>) -> str { match r { .Ok(_) => "", .Err(e) => e.message.clone() } }
+priv fn clashes(r: Result<Undone, Trouble>) -> bool { r is .Err(e) && e.cause is .Conflict }
+priv fn stuck(r: Result<Undone, Trouble>) -> bool { r is .Err(e) && e.cause is .Blocked }
+
+/// A repository inside the folder, with a commit when `committed`.
+priv fn nested(dir: str, committed: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { Refused, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    if committed { repo(dir)? } else { let _ = sh(dir, ["init", "-q"])? }
+}
+
+test "undo restores modified and deleted files, and removes added ones" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = turns_in(t, [("a.txt", "a1"), ("b.txt", "b1"), ("说明.md", "un\n")])?
+        let c = turn(mut s, [("a.txt", "a2"), ("b.txt", "-"), ("new/deep/c.txt", "c"), ("说明.md", "deux\n")])?
+        let d = s.diff(c, s.entries()[0].end, 100000)?
+        assert d.files.len() == 4 && d.patch.contains("b/说明.md")
+        let done = s.undo()?
+        assert done is .Some(u) && shown(u.changes) == "a.txt:M b.txt:D new/deep/c.txt:A 说明.md:M" && u.label == "turn"
+        assert read(s.work, "a.txt") == "a1" && read(s.work, "b.txt") == "b1" && read(s.work, "说明.md") == "un\n"
+        assert !there(s.work, "new") && s.entries().is_empty()
+        assert s.undo()?.is_none()
+    }
+}
+
+test "two undos go back two turns" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = turns_in(t, [("f.txt", "v1")])?
+        let _ = turn(mut s, [("f.txt", "v2")])?
+        let _ = turn(mut s, [("f.txt", "v3")])?
+        let _ = s.undo()?
+        assert read(s.work, "f.txt") == "v2"
+        let _ = s.undo()?
+        assert read(s.work, "f.txt") == "v1"
+    }
+}
+
+test "the project's own repository is never touched" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = turns_in(t, [(".gitignore", "build/\n")])?
+        repo(s.work)?
+        put(s.work, "staged.txt", "s")?
+        let _ = sh(s.work, ["add", "staged.txt"])?
+        let status = sh(s.work, ["status", "--porcelain"])?
+        let objects = sh(s.work, ["count-objects"])?
+        let _ = turn(mut s, [("build/out.bin", "ignored output"), ("a.txt", "two\n")])?
+        let _ = s.undo()?
+        assert read(s.work, "a.txt") == "one\n" && read(s.work, "build/out.bin") == "ignored output"
+        assert sh(s.work, ["status", "--porcelain"])? == status && sh(s.work, ["count-objects"])? == objects
+        assert read(s.git_dir, "objects/info/alternates").contains("work/.git/objects")
+    }
+}
+
+test "undo is off in the app's own folder, which no snapshot holds either" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let home = place(t, "work/home")?
+        let own = Snapshots.open(home, place(t, "work/home/sessions/a")?, home)
+        assert own.never && own.checkpoint("x").is_none() && !own.off.is_empty()
+        put(home, "auth.json", "secret")?
+        let s = Snapshots.open(home, place(t, "work/home/sessions/b")?, join(real(t.path()), "work"))
+        put(s.work, "a.txt", "a")?
+        let c = start(mut s, "x")?
+        assert s.git(["ls-tree", "-r", "--name-only", c])?.trim() == "a.txt"
+    }
+}
+
+test "going back keeps edits made between and after the turns" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = turns_in(t, [("a.txt", LINES), ("b.txt", "b0\n")])?
+        let c = turn(mut s, [("a.txt", LINES.replace("line 1", "agent 1"))])?
+        put(s.work, "a.txt", read(s.work, "a.txt").replace("line 8", "mine 8"))?
+        let _ = turn(mut s, [("b.txt", "b1\n")])?
+        put(s.work, "a.txt", read(s.work, "a.txt").replace("line 5", "mine 5"))?
+        let files = s.preview(c)?
+        assert files.len() == 2 && files[0].kept && !files[0].conflict && !files[1].kept
+        assert files[0].added == 1 && files[0].deleted == 1 && files[1].added == 1
+        let done = s.restore_to(c)?
+        assert read(s.work, "a.txt") == LINES.replace("line 8", "mine 8").replace("line 5", "mine 5")
+        assert read(s.work, "b.txt") == "b0\n" && s.entries().is_empty() && done.overwritten.is_empty()
+    }
+}
+
+test "the same lines changed by someone stop the undo until it is forced, and can be put back" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = turns_in(t, [("a.txt", "a0\n"), ("b.txt", "b0\n"), ("notes.txt", "n0\n")])?
+        let c = turn(mut s, [("a.txt", "a1-agent\n")])?
+        put(s.work, "a.txt", "a1-human\n")?
+        put(s.work, "notes.txt", "n1-human\n")?
+        let _ = turn(mut s, [("b.txt", "b1-agent\n")])?
+        let refused = try s.restore_to(c)
+        assert clashes(refused) && refusal(refused).starts_with("a.txt changed after the agent edited it")
+        assert read(s.work, "a.txt") == "a1-human\n" && read(s.work, "b.txt") == "b1-agent\n" && s.entries().len() == 2
+        let done = s.restore_to(c, true)?
+        assert read(s.work, "a.txt") == "a0\n" && read(s.work, "b.txt") == "b0\n"
+        assert read(s.work, "notes.txt") == "n1-human\n" && done.overwritten == ["a.txt"]
+        let _ = s.put_back(done)?
+        assert read(s.work, "a.txt") == "a1-human\n" && read(s.work, "b.txt") == "b0\n"
+    }
+}
+
+test "a dropped checkpoint cannot be restored, nor a turn without an end" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = turns_in(t, [("a.txt", "a0\n")])?
+        let c = turn(mut s, [("a.txt", "a1\n")])?
+        let _ = s.undo()?
+        put(s.work, "a.txt", "later edit\n")?
+        assert refusal(try s.restore_to(c)).contains("no longer in this conversation")
+        let _ = start(mut s, "cut short")?
+        put(s.work, "a.txt", "even later\n")?
+        assert (try s.undo()) is .Err(e) && e.message.contains("not recorded")
+        assert read(s.work, "a.txt") == "even later\n"
+    }
+}
+
+test "binary files that both sides changed are conflicts" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = turns_in(t, [("pic.bin", "\0one")])?
+        let c = turn(mut s, [("pic.bin", "\0two"), ("new.txt", "agent\n")])?
+        put(s.work, "pic.bin", "\0three")?
+        put(s.work, "new.txt", "agent\nmine\n")?
+        assert (try s.restore_to(c)) is .Err(e) && e.paths == ["new.txt", "pic.bin"]
+        let _ = s.restore_to(c, true)?
+        assert read(s.work, "pic.bin") == "\0one" && !there(s.work, "new.txt")
+    }
+}
+
+test "a file that is back already is left alone, and names with wildcards mean one file" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = turns_in(t, [("a.txt", "a0\n"), ("b.txt", "b0\n"), ("[b].txt", "x0\n")])?
+        let c = turn(mut s, [("a.txt", "a1\n"), ("[b].txt", "x1\n")])?
+        put(s.work, "a.txt", "a0\n")?
+        put(s.work, "b.txt", "b-human\n")?
+        assert shown(s.restore_to(c)?.changes) == "[b].txt:M"
+        assert read(s.work, "[b].txt") == "x0\n" && read(s.work, "b.txt") == "b-human\n"
+    }
+}
+
+test "what stands where a deleted file was is not deleted" {
+    provide { std.sys.Host } {
+        for (path, rules) in [("foo/notes.txt", ""), ("foo/build.log", "*.log\n"), ("foo", "foo\n")] {
+            let t = std.r#test.TempDir.with_prefix("snap")?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let s = turns_in(t, [("foo", "original\n")])?
+            let c = turn(mut s, [("foo", "-")])?
+            if !rules.is_empty() { put(s.work, ".gitignore", rules)? }
+            put(s.work, path, "mine\n")?
+            assert stuck(try s.restore_to(c)) && stuck(try s.restore_to(c, true))
+            assert read(s.work, path) == "mine\n"
+            std.sys.Fs.rename(join(s.work, "foo"), join(s.work, "aside"))?
+            let _ = s.restore_to(c)?
+            assert read(s.work, "foo") == "original\n"
+        }
+    }
+}
+
+test "an empty folder where a deleted file was needs an overwrite" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = turns_in(t, [("foo", "original\n")])?
+        let c = turn(mut s, [("foo", "-")])?
+        std.sys.Fs.create_dir(join(s.work, "foo"))?
+        assert clashes(try s.restore_to(c))
+        let _ = s.restore_to(c, true)?
+        assert read(s.work, "foo") == "original\n"
+        let _ = turn(mut s, [("foo", "-"), ("foo/a.txt", "agent\n")])?
+        let _ = s.undo()?
+        assert read(s.work, "foo") == "original\n"
+    }
+}
+
+test "files that were ignored when the turn began are kept when the rules change" {
+    provide { std.sys.Host } {
+        for rules in ["*.log\n", "-"] {
+            let t = std.r#test.TempDir.with_prefix("snap")?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let s = turns_in(t, [(".gitignore", ".env\nnotes/\n"), (".env", "KEY=1\n"), ("notes/todo.md", "mine\n")])?
+            let _ = turn(mut s, [(".gitignore", rules.clone()), ("new.txt", "agent\n")])?
+            let _ = s.undo()?
+            assert read(s.work, ".gitignore") == ".env\nnotes/\n" && !there(s.work, "new.txt")
+            assert read(s.work, ".env") == "KEY=1\n" && read(s.work, "notes/todo.md") == "mine\n"
+        }
+    }
+}
+
+test "large files, downloads and what can be made again are left out" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = turns_in(t, [("node_modules/x/index.js", "module"), ("data [1].bin", "x".repeat(50)),
+            ("film.part", "p"), ("code.py", "print(1)")])?
+        s.max_file = 20
+        let c = start(mut s, "first")?
+        assert s.git(["ls-tree", "-r", "--name-only", c.clone()])?.trim() == "code.py"
+        put(s.work, "data [1].bin", "small now")?
+        put(s.work, "code.py", "print(2)")?
+        let end = s.finish(c, true)?
+        assert s.diff(c, end, 0)?.files.len() == 1
+        put(s.work, "code.py", "a much longer program than fits")?
+        assert s.restore_files(c, ["code.py"])?.changes.is_empty()
+        let _ = s.undo(true)?
+        assert read(s.work, "data [1].bin") == "small now" && read(s.work, "film.part") == "p"
+        assert read(s.work, "code.py") == "a much longer program than fits"
+    }
+}
+
+test "a large committed file is left out too, and the rest is borrowed" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = turns_in(t, [("big.txt", "x".repeat(50)), ("draft.download", "d"), ("small.txt", "s")])?
+        repo(s.work)?
+        s.max_file = 20
+        s.max_turn = 1
+        let c = start(mut s, "first")?
+        assert s.git(["ls-tree", "-r", "--name-only", c])?.trim() == "a.txt\nsmall.txt"
+    }
+}
+
+test "a turn that goes over its budget loses its checkpoint" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = turns_in(t, [("note", "before")])?
+        s.max_turn = 10
+        let c = start(mut s, "one")?
+        put(s.work, "note", "after")?
+        assert (try s.finish(c, true)) is .Err(e) && e.cause is .Limit
+        assert !s.has_checkpoint(c) && s.undo()?.is_none() && read(s.work, "note") == "after"
+        assert s.checkpoint("recovered").is_some() && s.off.is_empty()
+    }
+}
+
+test "nested repositories are never deleted or half restored" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = turns_in(t, [("a.txt", "before\n")])?
+        nested(join(s.work, "lib"), true)?
+        nested(join(s.work, "docs"), false)?
+        put(s.work, "docs/notes.md", "draft")?
+        let c = start(mut s, "advance")?
+        assert s.git(["ls-tree", "--name-only", c.clone()])?.trim() == "a.txt\nlib"
+        put(s.work, "a.txt", "changed\n")?
+        put(s.work, "lib/a.txt", "uncommitted\n")?
+        put(s.work, "docs/notes.md", "edited")?
+        let _ = s.finish(c, true)?
+        let _ = s.undo()?
+        assert read(s.work, "a.txt") == "before\n" && read(s.work, "lib/a.txt") == "uncommitted\n"
+        assert read(s.work, "docs/notes.md") == "edited"
+        let again = start(mut s, "commit inside")?
+        put(s.work, "a.txt", "changed\n")?
+        let _ = sh(join(s.work, "lib"), ["commit", "-qam", "local only"])?
+        let _ = s.finish(again, true)?
+        assert (try s.undo()) is .Err(e) && e.message.contains("nested Git repository at lib")
+        assert read(s.work, "a.txt") == "changed\n" && s.entries().len() == 1
+    }
+}
+
+test "a repository that replaced a folder is not written into" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = turns_in(t, [("inner/old.txt", "old\n"), ("box", "a file\n")])?
+        let c = start(mut s, "replace")?
+        std.sys.Fs.remove(join(s.work, "inner/old.txt"))?
+        std.sys.Fs.remove(join(s.work, "box"))?
+        nested(join(s.work, "inner"), true)?
+        nested(join(s.work, "box/deep/inner"), true)?
+        assert refusal(try s.restore_files(c, ["inner/old.txt"])).contains("nested Git repository at inner")
+        assert refusal(try s.restore_files(c, ["box"])).contains("nested Git repository at box/deep/inner")
+        assert read(s.work, "box/deep/inner/a.txt") == "one\n"
+    }
+}
+
+test "links are saved and removed themselves, never what they lead to" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = turns_in(t, [("a.txt", "a\n"), ("dir/f.txt", "f\n")])?
+        let outside = place(t, "outside")?
+        put(outside, "f.txt", "precious\n")?
+        std.sys.Fs.symlink("a.txt", join(s.work, "old"))?
+        let c = start(mut s, "links")?
+        std.sys.Fs.symlink(outside, join(s.work, "link"))?
+        std.sys.Fs.remove(join(s.work, "old"))?
+        let _ = s.finish(c, true)?
+        let _ = s.undo()?
+        assert !there(s.work, "link") && std.sys.Fs.read_link(join(s.work, "old"))? == "a.txt"
+        // A folder that was replaced by a link must not carry the restore out of the working folder.
+        let d = start(mut s, "swap")?
+        std.sys.Fs.remove_tree(join(s.work, "dir"))?
+        std.sys.Fs.symlink(outside, join(s.work, "dir"))?
+        assert refusal(try s.restore_files(d, ["dir/f.txt"])).contains("link")
+        assert read(outside, "f.txt") == "precious\n"
+    }
+}
+
+test "executable files stay executable" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = turns_in(t, [("run.sh", LINES)])?
+        let file = join(s.work, "run.sh")
+        let fd = std.sys.Fs.open(file, .ReadWrite)?
+        let set = try std.sys.set_file_mode(fd, 0o755)
+        std.sys.Fs.close(move fd)?
+        assert set.is_ok()
+        let _ = turn(mut s, [("run.sh", "-")])?
+        let _ = s.undo()?
+        assert (std.sys.Fs.stat(file)?.mode & 0o100u16) != 0
+        let _ = turn(mut s, [("run.sh", LINES.replace("line 1", "agent 1"))])?
+        put(s.work, "run.sh", read(s.work, "run.sh").replace("line 8", "mine 8"))?
+        let _ = s.undo()?
+        assert read(s.work, "run.sh") == LINES.replace("line 8", "mine 8")
+        assert (std.sys.Fs.stat(file)?.mode & 0o100u16) != 0
+    }
+}
+
+test "line ends are kept, and an LF rewrite of a CRLF file shows only the edited line" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let crlf = LINES.replace("\n", "\r\n")
+        let s = turns_in(t, [("a.txt", crlf.clone()), ("b.txt", crlf.clone())])?
+        let c = turn(mut s, [("a.txt", LINES.replace("line 3", "agent 3")), ("b.txt", LINES)])?
+        let d = s.diff(c, s.entries()[0].end, 0, "a.txt")?
+        assert d.files.len() == 1 && d.files[0].added == 1 && d.files[0].deleted == 1
+        assert s.diff(c, s.entries()[0].end, 0, "b.txt")?.files[0].added == 8
+        let _ = s.undo()?
+        assert read(s.work, "a.txt") == crlf && read(s.work, "b.txt") == crlf
+    }
+}
+
+test "conversations in one folder share a store, and an overlap stops an undo" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a = turns_in(t, [("a.txt", "0\n")])?
+        let b = turns_in(t, [], "s2")?
+        assert a.git_dir == b.git_dir
+        let first = start(mut a, "first")?
+        let second = start(mut b, "second")?
+        put(a.work, "a.txt", "1\n")?
+        let _ = a.finish(first, true)?
+        let _ = b.finish(second, false)?
+        assert (try a.undo()) is .Err(e) && e.message.starts_with("Another conversation")
+        assert read(a.work, "a.txt") == "1\n"
+        let _ = turn(mut b, [("b.txt", "b\n")])?
+        assert b.undo()? is .Some(u) && shown(u.changes) == "b.txt:A"
+    }
+}
+
+test "single files go back only while they are as the person saw them" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = turns_in(t, [("a.txt", "a0\n"), ("b.txt", "b0\n")])?
+        let c = turn(mut s, [("a.txt", "a1\n"), ("b.txt", "b1\n")])?
+        let end = s.entries()[0].end
+        put(s.work, "a.txt", "a2\n")?
+        assert refusal(try s.restore_files(c, ["a.txt"], end)).contains("changed")
+        let done = s.restore_files(c, ["b.txt"], end)?
+        assert read(s.work, "b.txt") == "b0\n" && read(s.work, "a.txt") == "a2\n" && s.entries().len() == 1
+        let _ = s.put_back(done, c)?
+        assert read(s.work, "b.txt") == "b1\n"
+    }
+}
+
+test "a stale index lock does not stop a checkpoint" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = turns_in(t, [("a.txt", "a0\n")])?
+        let _ = turn(mut s, [("a.txt", "a1\n")])?
+        put(s.git_dir, "index.lock", "")?
+        assert s.checkpoint("next").is_some()
+    }
+}
+
+test "a turn that did not wait has no checkpoint, and one that waited has" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = turns_in(t, [("a.txt", "a0\n")])?
+        let gate = join(s.session, "gate")
+        assert look_at_gate(gate, 0).is_none()
+        assert look_at_gate(gate, 60000) is .Some(w) && w is .TooLate
+        s.gate = gate.clone()
+        assert s.checkpoint("late").is_none() && s.entries().is_empty() && s.off == TOO_LATE
+        std.sys.Fs.remove(gate)?
+        s.gate = gate.clone()
+        assert s.checkpoint("in time").is_some() && s.entries().len() == 1 && s.off.is_empty()
+        assert look_at_gate(gate, 60000) is .Some(x) && x is .Ready
+    }
+}
+
+test "a damaged list of checkpoints reads as none, and an old one expires" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = turns_in(t, [("a.txt", "a0\n")])?
+        put(s.session, "snapshots.json", "[")?
+        assert s.entries().is_empty()
+        s.save([Checkpoint { commit: "0", time: now_s() - RETENTION_S - 10.0 }])?
+        assert s.entries().is_empty()
+        s.save([Checkpoint { commit: "0", time: now_s() - RETENTION_S + 1000.0 }])?
+        assert s.entries().len() == 1
+    }
+}
+
+test "a sweep keeps what a conversation can still undo, the trash included" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = turns_in(t, [("a.txt", "a0\n")])?
+        let kept = turn(mut s, [("a.txt", "a1\n")])?
+        let dropped = turn(mut s, [("a.txt", "a2\n")])?
+        assert s.drop(dropped)? && !s.drop(dropped)?
+        put(s.git_dir, "stage-old/files/x", "left by a crash")?
+        // Nothing is old enough yet.
+        maintain(s.home, s.git_dir, now_s() - 86400.0)?
+        assert pins(s)?.contains(kept) && pins(s)?.contains(dropped) && there(s.git_dir, "stage-old")
+        std.sys.Fs.make_dir_all(join(s.home, "trash"))?
+        std.sys.Fs.rename(s.session, join(join(s.home, "trash"), "s1"))?
+        maintain(s.home, s.git_dir, now_s() + 10.0)?
+        assert pins(s)?.contains(kept) && !pins(s)?.contains(dropped) && !there(s.git_dir, "stage-old")
+        std.sys.Fs.rename(join(join(s.home, "trash"), "s1"), s.session)?
+        // Turn 2 is not on the list any more, so its line is someone else's change now.
+        let _ = s.undo(true)?
+        assert read(s.work, "a.txt") == "a0\n"
+        // A list that cannot be read stops the sweep: what it needs is unknown.
+        let last = turn(mut s, [("a.txt", "a3\n")])?
+        put(s.session, "snapshots.json", "[")?
+        let swept: Option<()> = try maintain(s.home, s.git_dir, now_s() + 10.0)
+        assert swept.is_none()
+        assert pins(s)?.contains(last)
+    }
+}

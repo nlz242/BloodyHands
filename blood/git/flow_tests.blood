@@ -14,7 +14,9 @@ priv fn put(dir: str, name: str, body: str) needs { std.sys.Fs } fails { std.sys
 }
 
 priv fn read(dir: str, name: str) -> str needs { std.sys.Fs } {
-    std.sys.Fs.read_text(join(dir, name)) catch { _ => "(missing)" }
+    std.sys.Fs.read_text(join(dir, name)) catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => "(missing)",
+    }
 }
 
 priv fn there(dir: str, name: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(join(dir, name)) ?? false }

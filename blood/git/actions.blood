@@ -97,7 +97,8 @@ priv fn stash(root: str, args: [str]) -> str needs { std.sys.Env, std.sys.Proces
     run(root, words(words(GIT, ["stash"]), args), LONG_S, false)?
 }
 
-priv fn change_files(root: str, r: Request) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
+priv fn change_files(root: str, r: Request) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
     let paths: Vec<str> = []
     for p in r.paths { paths.push(git_entry(root, p)?) }
     require(!paths.is_empty(), "Select at least one file.")?

@@ -1,0 +1,27 @@
+/// The model starts to answer while the files are still being saved, but no command may run before that is done, up to
+/// a limit. The two sides are separate processes: they share one file, and whoever creates it first decides.
+namespace gitflow
+
+pub const TOO_LATE: str = "The file snapshot took too long. File changes from this turn cannot be undone."
+
+/// How long the turn's first command waits. Starting Git and walking a folder take longer on Windows.
+pub fn gate_ms() -> u64 { if std.os.target() is .Windows { 5000 } else { 2000 } }
+
+/// Whether this side was first.
+pub fn take_gate(path: str) -> bool needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .CreateNew) catch { std.sys.IoError { .. } => return false }
+    std.sys.Fs.close_quiet(move fd)
+    true
+}
+
+/// What the wait of a turn's first command came to.
+@derive(Copy)
+pub enum Wait { Ready, TooLate }
+
+/// Looks once whether the first command may run: None while it should wait on. `waited_ms`: since the first look.
+pub fn look_at_gate(path: str, waited_ms: u64) -> Option<Wait> needs { std.sys.Fs } {
+    if std.sys.Fs.exists(path) ?? false { return .Some(.Ready) }
+    if waited_ms < gate_ms() { return .None }
+    // The checkpoint may have been taken just now.
+    .Some(if take_gate(path) { .TooLate } else { .Ready })
+}

@@ -259,8 +259,8 @@ pub fn push(root: str, upstream: Option<str> = .None, expect: Option<str> = .Non
         require(shown == to, why, 409)?
     }
     require(valid_branch(root, plan.into), "Invalid remote branch name.")?
-    // The repository's configuration must not choose the program that runs on the other side of a local or SSH remote (a
-    // --receive-pack wins over remote.<name>.receivepack), nor an ext:: transport.
+    // The repository's configuration must not choose the program that runs on the other side of a local or SSH remote
+    // (a --receive-pack wins over remote.<name>.receivepack), nor an ext:: transport.
     let args: Vec<str> = ["-c", "protocol.ext.allow=never", "push", "--receive-pack=git-receive-pack"]
     if plan.track { args.push("--set-upstream") }
     for a in ["--", plan.remote, "refs/heads/${plan.branch}:refs/heads/${plan.into}"] { args.push(a.clone()) }
@@ -299,7 +299,8 @@ pub fn create_pr(root: str, title: str, body: str, expect: Option<str> = .None) 
         for line in out.lines() { if line.trim().starts_with("https://") { url = line.trim() } }
         return Done { output: out, url, created: true }
     }
-    require(!s.web.is_empty(), "Install the GitHub CLI (gh), or add a GitHub remote, to open a pull request from here.")?
+    let how = "Install the GitHub CLI (gh), or add a GitHub remote, to open a pull request from here."
+    require(!s.web.is_empty(), how)?
     let into = url_part(if s.base.is_empty() { "main" } else { s.base })
     Done { url: "${s.web}/compare/$into...${url_part(s.branch)}?expand=1" }
 }
@@ -362,8 +363,8 @@ priv fn dirty(root: str) -> bool needs { std.sys.Env, std.sys.Process } fails { 
     !git(root, ["status", "--porcelain=v1", "--untracked-files=no"])?.trim().is_empty()
 }
 
-/// Merges a linked worktree's branch into the branch of the repository's main folder. It is refused, not half done, when
-/// the main folder has changes of its own, and a merge that conflicts is undone.
+/// Merges a linked worktree's branch into the branch of the repository's main folder. It is refused, not half done,
+/// when the main folder has changes of its own, and a merge that conflicts is undone.
 pub fn merge_back(worktree: str) -> Done needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
     let root = git_root(worktree)?
     let main = main_worktree(root)

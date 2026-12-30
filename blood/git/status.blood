@@ -191,7 +191,8 @@ pub fn commit_patch(cwd: str, id: str) -> Patch
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
     require(id.len() >= 4 && id.len() <= 64 && is_hex(id), "Invalid commit ID.")?
     let root = git_root(cwd)?
-    patch_of(read_git(root, ["show", "--no-ext-diff", "--no-textconv", "--no-color", id.clone(), "--"], filters(root))?, "")
+    let args: Vec<str> = ["show", "--no-ext-diff", "--no-textconv", "--no-color", id.clone(), "--"]
+    patch_of(read_git(root, args, filters(root))?, "")
 }
 
 pub fn is_hex(s: str) -> bool {

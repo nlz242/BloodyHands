@@ -1,0 +1,606 @@
+/// Showing what a turn changed, and taking it back without losing what anyone else changed.
+namespace gitflow
+
+/// A file as a commit has it (`mode` and object), as merged text, or absent.
+priv enum Version { Absent, Stored { mode: str, id: str }, Merged { text: Vec<u8> } }
+
+priv fn same(a: Version, b: Version) -> bool {
+    match a {
+        .Absent => b is .Absent,
+        .Stored { mode, id } => if b is .Stored { mode: m, id: i } { mode == m && id == i } else { false },
+        .Merged { text } => if b is .Merged(other) { text == other } else { false },
+    }
+}
+
+@derive(Copy, Eq)
+priv enum How {
+    /// No one else touched the file.
+    Restore,
+    /// Taken back around someone else's change.
+    Kept,
+    /// Someone changed the same lines: the result is then the file before the first turn.
+    Conflict,
+    /// Files that could not be put back afterwards sit where the file is to return.
+    Blocked,
+}
+
+/// What going back does to one file. `source`: the commit that a stored result comes from.
+priv struct Step { path: str, how: How, result: Version, source: str }
+
+/// One file of a diff or of a preview.
+@derive(std.Json)
+pub struct FileChange {
+    pub path: str,
+    pub status: str,
+    pub binary: bool = false,
+    pub added: u64 = 0,
+    pub deleted: u64 = 0,
+    /// In a preview: someone else's change stays, or is in the way.
+    pub kept: bool = false,
+    pub conflict: bool = false,
+}
+
+@derive(std.Json)
+pub struct Diff { pub commit: str, pub to: str, pub files: Vec<FileChange>, pub patch: str = "", pub cut: bool = false }
+
+/// What an undo did. After an overwrite, `before` holds the files as they were, and `overwritten` names the ones whose
+/// changes were lost, for `put_back`.
+@derive(std.Json)
+pub struct Undone {
+    pub label: str = "",
+    pub changes: Vec<Change> = [],
+    pub before: str = "",
+    pub overwritten: Vec<str> = [],
+}
+
+priv fn listed(paths: Vec<str>) -> str {
+    let first = std.text.join(paths.slice(0, std.num.min(paths.len(), 10)), ", ")
+    if paths.len() > 10 { "$first and ${paths.len() - 10} more" } else { first }
+}
+
+priv fn conflict(paths: Vec<str>) -> Trouble {
+    let them = if paths.len() > 1 { "them" } else { "it" }
+    Trouble { cause: .Conflict, paths: paths.clone(), message: std.text.join([
+        "${listed(paths)} changed after the agent edited $them, in the same places.",
+        "Nothing was restored, so those changes are kept.",
+    ], " ") }
+}
+
+priv fn blocked(paths: Vec<str>) -> Trouble {
+    let many = paths.len() > 1
+    let what = if many { "are in the way of files the agent removed, and hold" } else {
+        "is in the way of a file the agent removed, and holds"
+    }
+    Trouble { cause: .Blocked, paths: paths.clone(), message: std.text.join([
+        "${listed(paths)} $what files that could not be put back afterwards. Nothing was restored.",
+        "Move ${if many { "them" } else { "it" }} somewhere else, then try again.",
+    ], " ") }
+}
+
+const NO_END: str =
+    "The end of this turn was not recorded, so its changes cannot be told from later ones. Use Git instead."
+const NOT_HERE: str = "That file checkpoint is no longer in this conversation; only the conversation can go back."
+const KEPT: str = "No files were changed; checkpoints were kept."
+
+priv fn status_of(now: Version, result: Version) -> str {
+    if now is .Absent { "D" } else if result is .Absent { "A" } else { "M" }
+}
+
+priv fn Snapshots.pairs(s: Snapshots, from: str, to: str) -> Vec<Change>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Trouble } {
+    let parts = entries_of(s.git(["diff", "--name-status", "--no-renames", "-z", from.clone(), to.clone(), "--"])?)
+    let out: Vec<Change> = []
+    let i: u64 = 0
+    while i + 1 < parts.len() {
+        out.push(Change { status: parts[i].clone(), path: parts[i + 1].clone() })
+        i += 2
+    }
+    out
+}
+
+/// Every file that differs between two snapshots. A file that one of them left out neither came nor went.
+priv fn Snapshots.changes(s: Snapshots, from: str, to: str) -> Vec<Change>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Trouble } {
+    let before = s.left_out(from)?
+    let after = s.left_out(to)?
+    [c.clone() for c in s.pairs(from, to)? if !((c.status == "A" && was_left_out(before, c.path))
+        || (c.status == "D" && was_left_out(after, c.path)))]
+}
+
+/// Each file with its line counts, from `git diff --numstat`.
+priv fn counts(out: str, changes: Vec<Change>) -> Vec<FileChange> {
+    let files: Vec<FileChange> = []
+    for row in entries_of(out) {
+        let parts = row.split("\t")
+        if parts.len() < 3 { continue }
+        let path = std.text.join(parts.slice(2, parts.len()), "\t")
+        let status = "M"
+        for c in changes { if c.path == path { status = c.status.clone() } }
+        files.push(FileChange { path, status, binary: parts[0] == "-", added: std.num.parse_u64(parts[0]) ?? 0,
+            deleted: std.num.parse_u64(parts[1]) ?? 0 })
+    }
+    files
+}
+
+/// What changed between two snapshots, or since `from` when `to` is "". `path` narrows it to a file or folder, and
+/// `max` cuts the patch; 0 leaves it out.
+pub fn Snapshots.diff(mut s: Snapshots, from: str, to: str, max: u64, path: str = "") -> Diff
+    needs { Machine } fails { Trouble } {
+    let held = s.lock()?
+    defer std.sys.Fs.close_quiet(move held)
+    s.clear_index_lock()
+    let to = if to.is_empty() { s.commit("now")? } else { to.clone() }
+    s.diff_held(from, to, max, path)?
+}
+
+priv fn Snapshots.diff_held(s: Snapshots, from: str, to: str, max: u64, path: str = "") -> Diff
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Trouble } {
+    let all = s.pairs(from, to)?
+    let shown: Vec<Change> = [c.clone() for c in s.changes(from, to)?
+        if path.is_empty() || c.path == path || c.path.starts_with("$path/")]
+    if shown.is_empty() { return Diff { commit: from.clone(), to: to.clone(), files: [] } }
+    let spec: Vec<str> = ["--"]
+    if !path.is_empty() { spec.push(":(literal)$path") }
+    for c in all {
+        if !shown.any({ x => x.path == c.path }) && spec.len() < 500 { spec.push(":(exclude,literal)${c.path}") }
+    }
+    // Git Bash often writes LF into a CRLF file. Show the edited lines, not a rewrite of the file, unless that hides a
+    // changed file entirely.
+    let options: Vec<str> = ["--ignore-cr-at-eol"]
+    let range: Vec<str> = [from.clone(), to.clone()]
+    let numbers = words(["diff", "--numstat", "--no-renames", "-z"], options)
+    let files = counts(s.git(words(words(numbers, range), spec))?, shown)
+    if files.len() != shown.len() {
+        options = []
+        files = counts(s.git(words(words(["diff", "--numstat", "--no-renames", "-z"], range), spec))?, shown)
+    }
+    let patch = if max == 0 { "" } else {
+        let asked = words(["diff", "--no-renames", "--no-color", "--no-ext-diff", "--unified=3"], options)
+        s.git(words(words(asked, range), spec))?
+    }
+    Diff { commit: from.clone(), to: to.clone(), files, patch: beginning(patch, max), cut: patch.len() > max }
+}
+
+// ---- planning
+
+/// Those of `paths` that a commit has.
+priv fn Snapshots.tree(s: Snapshots, commit: str, paths: Vec<str>) -> Map<str, Version>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Trouble } {
+    let out: Map<str, Version> = Map.new()
+    for args in s.groups(["ls-tree", "-r", "-z", "--full-tree", commit.clone(), "--"], paths, false)? {
+        for row in entries_of(s.git(args)?) {
+            let tab = row.find("\t") ?? continue
+            let path = row[tab + 1..row.len()].clone()
+            let meta = row[0..tab].clone().split(" ")
+            if meta.len() == 3 && paths.contains(path) {
+                out.insert(path, .Stored { mode: meta[0].clone(), id: meta[2].clone() })
+            }
+        }
+    }
+    out
+}
+
+priv fn version(tree: Map<str, Version>, path: str) -> Version { tree.lookup(path) ?? .Absent }
+
+/// The bytes of a version whose lines can be merged: not absent, a link, a nested repository or binary.
+priv fn Snapshots.text(s: Snapshots, v: Version) -> Option<Vec<u8>>
+    needs { std.sys.Env, std.sys.Process } fails { Trouble } {
+    let found = match v {
+        .Absent => return .None,
+        .Merged { text } => text.clone(),
+        .Stored { mode, id } => {
+            if mode != "100644" && mode != "100755" { return .None }
+            let out = run_git(["git", "--git-dir=${s.git_dir}", "cat-file", "blob", id.clone()], s.home)?
+            if !succeeded(out.status) { fail problem(out) }
+            out.stdout.clone()
+        },
+    }
+    if found.contains(0) { .None } else { .Some(found) }
+}
+
+/// `ours` with the change from `base` to `theirs` applied, or None when they overlap.
+priv fn Snapshots.merge(s: Snapshots, ours: Version, base: Version, theirs: Version) -> Option<Vec<u8>>
+    needs { Machine } fails { Trouble } {
+    let .Some(a) = s.text(ours)? else { return .None }
+    let .Some(b) = s.text(base)? else { return .None }
+    let .Some(c) = s.text(theirs)? else { return .None }
+    let place = join(s.git_dir, "stage-${random_name()?}")
+    let merged: Option<std.sys.BytesOutput> = try {
+        std.sys.Fs.make_dir_all(place)?
+        let names: Vec<str> = [join(place, "current"), join(place, "turn-end"), join(place, "turn-start")]
+        std.sys.Fs.write_atomic(names[0], a.view_of())?
+        std.sys.Fs.write_atomic(names[1], b.view_of())?
+        std.sys.Fs.write_atomic(names[2], c.view_of())?
+        run_git(words(["git", "merge-file", "-p"], names), place)?
+    }
+    let _ = try std.sys.Fs.remove_tree(place)
+    // Without a merge it is a conflict, which changes nothing by itself.
+    let .Some(out) = merged else { return .None }
+    if succeeded(out.status) { .Some(out.stdout.clone()) } else { .None }
+}
+
+/// Fails when another conversation worked in this folder during these turns: the snapshots hold the whole folder, so
+/// they cannot tell whose changes are whose.
+priv fn Snapshots.require_alone(s: Snapshots, turns: Vec<Checkpoint>)
+    needs { std.sys.Fs } fails { Trouble } {
+    let root = parent(s.session)
+    let own = name_of(s.session)
+    let first = turns[0].time
+    let last = turns[turns.len() - 1].end_time
+    let folders = std.sys.Fs.list(root) catch { std.sys.IoError { .. } => return }
+    for f in folders {
+        if f.name == own || !(f.kind is .Dir) { continue }
+        let dir = join(root, f.name)
+        let others = read_entries(dir) ?? []
+        if others.is_empty() || !works_in(dir, s.work) { continue }
+        for o in others {
+            // A copied conversation has copies of these entries, not work of its own.
+            if o.owner != f.name || turns.any({ t => t.commit == o.commit }) { continue }
+            if o.time < last && (o.end_time == 0.0 || o.end_time > first) {
+                fail trouble(std.text.join([
+                    "Another conversation worked in this folder during this turn,",
+                    "so whose changes are whose is unclear.",
+                    "Restore individual files in Git, or use separate worktrees for parallel work.",
+                ], " "))
+            }
+        }
+    }
+}
+
+/// Whether the conversation in `dir` works in this folder.
+priv fn works_in(dir: str, work: str) -> bool needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read(join(dir, "config.json")) catch { std.sys.IoError { .. } => return false }
+    let v = std.json.Value.parse(raw.into_str_lossy()) ?? .Null
+    let folder = match v.get_view("workdir") { .Some(x) => x.as_str() ?? "", .None => "" }
+    !folder.is_empty() && same_path(real(folder), work)
+}
+
+/// What going back before `turns` (oldest first) does to each file they changed. Their own edits are taken back newest
+/// first, as `git revert` would, so what changed between and after them stays. Also returns the files as they are now.
+priv fn Snapshots.plan(mut s: Snapshots, turns: Vec<Checkpoint>) -> (str, Vec<Step>)
+    needs { Machine } fails { Trouble } {
+    if turns.any({ t => t.end.is_empty() }) { fail trouble(NO_END) }
+    let owned: Vec<str> = []
+    for t in turns {
+        if t.commit == t.end { continue }
+        for c in s.pairs(t.commit, t.end)? { if !owned.contains(c.path) { owned.push(c.path.clone()) } }
+    }
+    if owned.is_empty() { return (turns[turns.len() - 1].end.clone(), []) }
+    owned.sort()
+    s.require_alone(turns)?
+    let now = s.commit("before restore", false, owned)?
+    let current = s.tree(now, owned)?
+    let now_left = s.left_out(now)?
+    let starts: Vec<Map<str, Version>> = []
+    let ends: Vec<Map<str, Version>> = []
+    let start_left: Vec<Set<str>> = []
+    let end_left: Vec<Set<str>> = []
+    for t in turns {
+        starts.push(s.tree(t.commit, owned)?)
+        ends.push(s.tree(t.end, owned)?)
+        start_left.push(s.left_out(t.commit)?)
+        end_left.push(s.left_out(t.end)?)
+    }
+    let steps: Vec<Step> = []
+    for path in owned {
+        // A file that grew out of what snapshots cover was not deleted.
+        let outgrew = !current.contains(path) && was_left_out(now_left, path)
+        for i in 0..turns.len() {
+            if starts[i].contains(path) && !ends[i].contains(path) && was_left_out(end_left[i], path) { outgrew = true }
+        }
+        if outgrew { continue }
+        let there = version(current, path)
+        let step = Step { path: path.clone(), how: .Restore, result: there.clone(), source: now.clone() }
+        let i = turns.len()
+        while i > 0 {
+            i -= 1
+            let before = version(starts[i], path)
+            let after = version(ends[i], path)
+            if same(before, after) || (before is .Absent && was_left_out(start_left[i], path)) { continue }
+            if same(step.result, after) {
+                step.result = before
+                step.source = turns[i].commit.clone()
+                continue
+            }
+            if s.merge(step.result, after, before)? is .Some(text) {
+                step.result = .Merged { text: text.clone() }
+                step.how = .Kept
+            } else {
+                step.how = .Conflict
+                step.source = turns[0].commit.clone()
+                step.result = version(starts[0], path)
+                break
+            }
+        }
+        let unchanged = same(step.result, there)
+        if step.result is .Merged(text) {
+            if s.text(there)? is .Some(old) { unchanged = old == text }
+        }
+        if !unchanged { steps.push(step) }
+    }
+    // A folder, or a file that snapshots leave out, can sit where a file is to come back. The tree does not list it, so
+    // the comparison above took the path for empty; putting the file back would delete it.
+    let going: Vec<std.sys.FileId> = []
+    for x in steps { if x.result is .Absent && identity(join(s.work, x.path)) is .Some(id) { going.push(id) } }
+    for x in mut steps {
+        if !(x.result is .Absent) && !current.contains(x.path) {
+            if in_the_way(s.work, x.path, going)? is .Some(how) { x.how = how }
+        }
+    }
+    (now, steps)
+}
+
+/// What stands where a file is to come back: nothing, an empty folder, which an overwrite loses nothing by deleting, or
+/// a file that is not among those `going` anyway. Files are told by identity, so that undoing a rename in case only,
+/// where case is ignored, is no conflict.
+priv fn in_the_way(work: str, path: str, going: Vec<std.sys.FileId>) -> Option<How>
+    needs { std.sys.Fs } fails { Trouble } {
+    let target = join(work, path)
+    let .Some(info) = info_of(target) else { return .None }
+    // The restore refuses a link on the way itself, and says so.
+    if !reaches(work, path) { return .Some(.Conflict) }
+    let found: Vec<str> = []
+    if info.kind is .Dir { walk(target, mut found)? } else { found.push(target) }
+    if found.is_empty() { return .Some(.Conflict) }
+    for f in found {
+        if identity(f) is .Some(id) { if going.contains(id) { continue } }
+        return .Some(.Blocked)
+    }
+    .None
+}
+
+/// Every file and link below a folder. No link is followed.
+priv fn walk(folder: str, mut out: Vec<str>) needs { std.sys.Fs } fails { Trouble } {
+    let entries = std.sys.Fs.list(folder) catch {
+        std.sys.IoError { path, kind } => fail trouble("Cannot check restore paths: ${kind.message()}: $path. $KEPT"),
+    }
+    for e in entries {
+        let at = join(folder, e.name)
+        if e.kind is .Dir { walk(at, mut out)? } else { out.push(at) }
+    }
+}
+
+// ---- restoring
+
+/// Checks every path before anything changes. A link on the way would carry the restore out of the folder, and a nested
+/// repository's files and history are in no checkpoint.
+priv fn Snapshots.check(s: Snapshots, changes: Vec<Change>) needs { std.sys.Fs } fails { Trouble } {
+    for c in changes {
+        if !s.private.is_empty() && (c.path == s.private || c.path.starts_with("${s.private}/")
+            || s.private.starts_with("${c.path}/")) { fail blocked([c.path.clone()]) }
+        if !reaches(s.work, c.path) {
+            fail trouble("Cannot restore files: ${c.path} is reached through a link or a file. $KEPT")
+        }
+        let target = join(s.work, c.path)
+        if s.leaves_out(target) { fail blocked([c.path.clone()]) }
+        for i in 0..c.path.len() { if c.path.byte(i) == '/' { s.no_repository(join(s.work, c.path[0..i].clone()))? } }
+        let .Some(info) = info_of(target) else { continue }
+        if info.kind is .Dir { s.check_folder(target, c.path)? }
+    }
+}
+
+priv fn Snapshots.no_repository(s: Snapshots, folder: str) needs { std.sys.Fs } fails { Trouble } {
+    if info_of(join(folder, ".git")).is_none() { return }
+    fail trouble(std.text.join([
+        "Cannot restore files: nested Git repository at ${below(s.work, folder)}.",
+        "The checkpoint does not contain its files or history. $KEPT",
+        "Restore other files individually or use Git for this repository.",
+    ], " "))
+}
+
+priv fn Snapshots.check_folder(s: Snapshots, folder: str, path: str) needs { std.sys.Fs } fails { Trouble } {
+    s.no_repository(folder)?
+    let entries = std.sys.Fs.list(folder) catch {
+        std.sys.IoError { path: at, kind } => fail trouble("Cannot check restore paths: ${kind.message()}: $at. $KEPT"),
+    }
+    for e in entries {
+        let at = join(folder, e.name)
+        if e.kind is .Dir { s.check_folder(at, path)? } else if s.leaves_out(at) { fail blocked([path.clone()]) }
+    }
+}
+
+/// Removes a file, or a folder that stands in a file's place, and the folders that this leaves empty.
+priv fn Snapshots.remove(s: Snapshots, path: str) needs { std.sys.Fs } fails { Trouble, std.sys.IoError } {
+    if !reaches(s.work, path) { fail trouble("$path is reached through a link.") }
+    std.sys.Fs.remove_tree(join(s.work, path))?
+    let up = parent(join(s.work, path))
+    while !same_path(up, s.work) && std.path.is_under_in(std.path.host_flavor(), up, s.work) {
+        let .Some(info) = info_of(up) else { break }
+        if !(info.kind is .Dir) || !std.sys.Fs.list(up)?.is_empty() { break }
+        std.sys.Fs.remove(up)?
+        up = parent(up)
+    }
+}
+
+priv fn Snapshots.clear_folder(s: Snapshots, path: str) needs { std.sys.Fs } fails { Trouble, std.sys.IoError } {
+    let target = join(s.work, path)
+    if info_of(target) is .Some(info) && info.kind is .Dir {
+        if !reaches(s.work, path) { fail trouble("$path is reached through a link.") }
+        std.sys.Fs.remove_tree(target)?
+    }
+}
+
+/// Writes merged text in place, which keeps the file's permissions. A link there is replaced, not written through.
+priv fn Snapshots.write(s: Snapshots, path: str, text: Vec<u8>)
+    needs { std.sys.Fs } fails { Trouble, std.sys.IoError } {
+    s.clear_folder(path)?
+    if !reaches(s.work, path) { fail trouble("$path is reached through a link.") }
+    let target = join(s.work, path)
+    std.sys.Fs.make_dir_all(parent(target))?
+    if info_of(target) is .Some(info) && !(info.kind is .File) { std.sys.Fs.remove(target)? }
+    let fd = std.sys.Fs.open(target, .Truncate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, text.view_of())?
+}
+
+priv fn restore_trouble(e: std.sys.IoError) -> Trouble {
+    trouble("The files could not all be restored: ${e.kind.message()}: ${e.path}")
+}
+
+/// Carries out a plan, all of it or none.
+priv fn Snapshots.apply(s: Snapshots, now: str, steps: Vec<Step>, force: bool) -> Undone
+    needs { Machine } fails { Trouble } {
+    let stuck: Vec<str> = [x.path.clone() for x in steps if x.how == How.Blocked]
+    if !stuck.is_empty() { fail blocked(stuck) }
+    let clashes: Vec<str> = [x.path.clone() for x in steps if x.how == How.Conflict]
+    if !clashes.is_empty() && !force { fail conflict(clashes) }
+    let changes = s.step_changes(now, steps)?
+    s.check(changes)?
+    // Every command is ready before the first deletion.
+    let plan: Vec<Vec<str>> = []
+    let sources: Vec<str> = []
+    for x in steps { if x.result is .Stored { .. } && !sources.contains(x.source) { sources.push(x.source.clone()) } }
+    for from in sources {
+        let paths: Vec<str> = [x.path.clone() for x in steps if x.result is .Stored { .. } && x.source == from]
+        for g in s.groups(["checkout", from.clone(), "--"], paths)? { plan.push(g.clone()) }
+    }
+    try {
+        for x in steps { if x.result is .Absent { s.remove(x.path)? } }
+        for x in steps {
+            match x.result {
+                .Absent => (),
+                .Merged { text } => s.write(x.path, text)?,
+                .Stored { .. } => s.clear_folder(x.path)?,
+            }
+        }
+        for args in plan { let _ = s.git(args)? }
+    } catch {
+        std.sys.IoError { path, kind } => fail restore_trouble(std.sys.io(kind, path)),
+        _ => ?,
+    }
+    Undone { changes, before: if clashes.is_empty() { "" } else { now.clone() }, overwritten: clashes }
+}
+
+priv fn Snapshots.step_changes(s: Snapshots, now: str, steps: Vec<Step>) -> Vec<Change>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Trouble } {
+    let paths: Vec<str> = [x.path.clone() for x in steps]
+    let current = s.tree(now, paths)?
+    [Change { status: status_of(version(current, x.path), x.result), path: x.path.clone() } for x in steps]
+}
+
+priv fn position(entries: Vec<Checkpoint>, commit: str) -> u64 fails { Trouble } {
+    entries.find_index({ e => e.commit == commit }) ?? fail trouble(NOT_HERE)
+}
+
+/// Takes back the last turn's edits, and drops its checkpoint. None when there is nothing to undo.
+pub fn Snapshots.undo(mut s: Snapshots, force: bool = false) -> Option<Undone> needs { Machine } fails { Trouble } {
+    let entries = s.list()?
+    if entries.is_empty() { return .None }
+    .Some(s.restore_to(entries[entries.len() - 1].commit, force)?)
+}
+
+/// Takes back the edits of the turns from `commit` on, and drops their checkpoints. When someone else changed the same
+/// lines, it fails with a `Conflict` unless `force`.
+pub fn Snapshots.restore_to(mut s: Snapshots, commit: str, force: bool = false) -> Undone
+    needs { Machine } fails { Trouble } {
+    let held = s.lock()?
+    defer std.sys.Fs.close_quiet(move held)
+    s.clear_index_lock()
+    let entries = s.list()?
+    let at = position(entries, commit)?
+    let (now, steps) = s.plan(entries.slice(at, entries.len()))?
+    let done = s.apply(now, steps, force)?
+    done.label = entries[at].label.clone()
+    s.save(entries.slice(0, at))?
+    done
+}
+
+/// What `restore_to` would do to each file.
+pub fn Snapshots.preview(mut s: Snapshots, commit: str) -> Vec<FileChange> needs { Machine } fails { Trouble } {
+    let held = s.lock()?
+    defer std.sys.Fs.close_quiet(move held)
+    s.clear_index_lock()
+    let entries = s.list()?
+    let at = position(entries, commit)?
+    let (now, steps) = s.plan(entries.slice(at, entries.len()))?
+    let changes = s.step_changes(now, steps)?
+    s.check(changes)?
+    let out: Vec<FileChange> = []
+    for i in 0..steps.len() {
+        let path = steps[i].path.clone()
+        let row = FileChange { path: path.clone(), status: changes[i].status.clone(), kept: steps[i].how == How.Kept,
+            conflict: steps[i].how == How.Conflict || steps[i].how == How.Blocked }
+        let found = match steps[i].result {
+            .Merged { text } => s.count_merged(now, path, text)?,
+            _ => {
+                // An absent file comes from no commit: compare with the one before the turns.
+                let from = if steps[i].result is .Absent { commit.clone() } else { steps[i].source.clone() }
+                s.git(["diff", "--numstat", "--no-renames", "-z", now.clone(), from, "--", ":(literal)$path"])?
+            },
+        }
+        for f in counts(found, []) {
+            row.binary = f.binary
+            row.added = f.added
+            row.deleted = f.deleted
+        }
+        out.push(row)
+    }
+    out
+}
+
+/// The line counts of a merge that is not in any commit: its text becomes an object that nothing refers to.
+priv fn Snapshots.count_merged(s: Snapshots, now: str, path: str, text: Vec<u8>) -> str
+    needs { Machine } fails { Trouble } {
+    let file = join(s.git_dir, "stage-${random_name()?}")
+    std.sys.Fs.write_atomic(file, text.view_of()) catch { std.sys.IoError { path: at, kind } =>
+        fail restore_trouble(std.sys.io(kind, at)) }
+    let made = try s.git(["hash-object", "-w", "--no-filters", file.clone()])
+    let _ = try std.sys.Fs.remove(file)
+    let id = match made { .Ok(x) => x.trim(), .Err(t) => fail t.clone() }
+    let out = s.git(["diff", "--numstat", "-z", "$now:$path", id])?
+    // Git names the objects here, not the file.
+    let parts = out.split("\t")
+    if parts.len() < 2 { "" } else { "${parts[0]}\t${parts[1]}\t$path\0" }
+}
+
+/// Puts whole files back as a checkpoint has them, with any edits made since. `expected`: the snapshot that the person
+/// was looking at, or "": when the files are no longer as in it, nothing happens. The checkpoint stays. In the result,
+/// `before` has the files as they were, for `put_back`.
+pub fn Snapshots.restore_files(mut s: Snapshots, commit: str, paths: Vec<str>, expected: str = "") -> Undone
+    needs { Machine } fails { Trouble } {
+    let held = s.lock()?
+    defer std.sys.Fs.close_quiet(move held)
+    s.clear_index_lock()
+    require_id(commit)?
+    let now = s.commit("before file restore")?
+    if !expected.is_empty() {
+        require_id(expected)?
+        let seen = s.tree(expected, paths)?
+        let there = s.tree(now, paths)?
+        for p in paths {
+            if !same(version(seen, p), version(there, p)) {
+                fail trouble("The selected files changed. Review the latest changes and try again.")
+            }
+        }
+    }
+    let changes: Vec<Change> = [c.clone() for c in s.changes(commit, now)? if paths.contains(c.path)]
+    s.check(changes)?
+    for c in changes {
+        let there = info_of(join(s.work, c.path))
+        let folder = if there is .Some(info) { info.kind is .Dir } else { false }
+        if folder { fail trouble("Cannot restore ${c.path}: a folder is in the way. No files were changed.") }
+        if c.status == "D" && there.is_some() {
+            fail trouble("Cannot restore ${c.path}: the current file is not in the snapshot.")
+        }
+    }
+    let back: Vec<str> = [c.path.clone() for c in changes if c.status != "A"]
+    let plan = s.groups(["checkout", commit.clone(), "--"], back)?
+    try {
+        for c in changes { if c.status == "A" { s.remove(c.path)? } }
+        for args in plan { let _ = s.git(args)? }
+    } catch {
+        std.sys.IoError { path, kind } => fail restore_trouble(std.sys.io(kind, path)),
+        _ => ?,
+    }
+    Undone { before: now, overwritten: [c.path.clone() for c in changes], changes }
+}
+
+/// Puts back what an overwrite or `restore_files` replaced.
+pub fn Snapshots.put_back(mut s: Snapshots, undone: Undone, expected: str = "") -> Undone
+    needs { Machine } fails { Trouble } {
+    s.restore_files(undone.before, undone.overwritten, expected)?
+}
+
+priv fn require_id(commit: str) fails { Trouble } {
+    if !is_hex(commit) || commit.len() < 40 { fail trouble("That file checkpoint cannot be read.") }
+}

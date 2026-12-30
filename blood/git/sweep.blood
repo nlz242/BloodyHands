@@ -1,0 +1,76 @@
+/// Removing the snapshots that no conversation can go back to any more, at most once a day.
+namespace gitflow
+
+const DAY_S: f64 = 86400.0
+
+/// The commits that a conversation of this folder still needs. A list that cannot be read stops the sweep, because what
+/// it needs is unknown.
+priv fn live(home: str, work: str) -> Set<str>
+    needs { std.sys.Clock, std.sys.Fs } fails { std.json.Bad, std.sys.IoError } {
+    let out: Set<str> = Set.new()
+    for part in ["sessions", "trash"] {
+        let root = join(home, part)
+        if !std.sys.Fs.exists(root)? { continue }
+        for f in std.sys.Fs.list(root)? {
+            let dir = join(root, f.name)
+            if !(f.kind is .Dir) || !std.sys.Fs.exists(index_of(dir))? || !works_in(dir, work) { continue }
+            let entries: Vec<Checkpoint> = std.json.decode(std.sys.Fs.read(index_of(dir))?.into_str_lossy())?
+            // A move to the trash can be taken back, so its files stay until the trash itself is emptied.
+            if part == "sessions" { entries = retained(entries, now_s()) }
+            for e in entries {
+                let _ = out.insert(e.commit.clone())
+                if !e.end.is_empty() { let _ = out.insert(e.end.clone()) }
+            }
+        }
+    }
+    out
+}
+
+/// Cleans one snapshot repository of what is older than `cutoff`. A busy one is left for the next time.
+pub fn maintain(home: str, git_dir: str, cutoff: f64)
+    needs { Machine } fails { Trouble, std.json.Bad, std.sys.IoError } {
+    let raw = std.sys.Fs.read(join(git_dir, "workdir"))?.into_str_lossy()
+    let s = Snapshots.open(home, join(home, "none"), raw.trim())
+    // Only a repository that this app made for an existing folder.
+    if !same_path(s.git_dir, git_dir) || !std.sys.Fs.exists(s.work)? { return }
+    let fd = std.sys.Fs.open(join(git_dir, "freehand.lock"), .ReadWriteCreate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    if (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)).is_err() { return }
+    for e in std.sys.Fs.list(git_dir)? {
+        if !e.name.starts_with("stage-") { continue }
+        let at = join(git_dir, e.name)
+        if older(at, cutoff) { std.sys.Fs.remove_tree(at)? }
+    }
+    let needed = live(home, s.work)?
+    let removed = false
+    for row in s.git(["for-each-ref", "--format=%(refname) %(objectname) %(committerdate:unix)", PIN])?.lines() {
+        let parts = row.split(" ")
+        if parts.len() != 3 || needed.contains(parts[1]) || parts[0] != "$PIN${parts[1]}" { continue }
+        if (std.num.parse_f64(parts[2]) ?? cutoff) >= cutoff { continue }
+        let _ = s.git(["update-ref", "-d", parts[0].clone(), parts[1].clone()])?
+        removed = true
+    }
+    if removed { let _ = s.git(["gc", "--quiet", "--prune=1.day.ago"])? }
+}
+
+priv fn older(path: str, cutoff: f64) -> bool needs { std.sys.Fs } {
+    if info_of(path) is .Some(info) { info.modified.ns.to_f64() / 1000000000.0 < cutoff } else { false }
+}
+
+/// Cleans every snapshot repository, if that was not done today. It runs Git for a while, so the window should not wait
+/// for it.
+pub fn sweep(home: str) needs { Machine } {
+    let root = join(home, "snapshots")
+    let marker = join(root, ".last-maintenance")
+    let now = now_s()
+    if info_of(root).is_none() || (info_of(marker).is_some() && !older(marker, now - DAY_S)) { return }
+    // Without the marker, a sweep would run at every start.
+    if (try std.sys.write_text(marker, "")).is_err() { return }
+    let folders = std.sys.Fs.list(root) catch { std.sys.IoError { .. } => return }
+    for f in folders {
+        if f.kind is .Dir {
+            // One that cannot be cleaned now is tried again tomorrow.
+            let _: Option<()> = try maintain(home, join(root, f.name), now - DAY_S)
+        }
+    }
+}
