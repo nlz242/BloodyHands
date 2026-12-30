@@ -1,0 +1,180 @@
+/// The shortcuts that work everywhere, which the person can change under Settings.
+namespace bloodyhands
+
+pub enum KeyMsg {
+    /// Waits for the new keys of a shortcut.
+    Record(str)
+    Pressed { key: ui.KeyIn, mods: ui.Mods }
+    Cancel
+    Defaults
+}
+
+/// A shortcut: what it is for, how it is called, and its keys as they are written, such as "Ctrl+Alt+B".
+pub struct Bind { pub id: str, pub title: str, pub combo: str }
+
+pub const DEFAULT_KEYS: [(str, str, str); 10] = [
+    ("new", "New conversation", "Ctrl+N"), ("switcher", "Go anywhere", "Ctrl+K"), ("settings", "Settings", "Ctrl+,"),
+    ("sidebar", "Show or hide the sidebar", "Ctrl+B"), ("panel", "Side panel", "Ctrl+Alt+B"),
+    ("files", "Files", "Alt+1"), ("git", "Git", "Alt+2"), ("terminal", "Terminal", "Ctrl+J"), ("tasks", "Activity", "Alt+4"),
+    ("health", "About", "Alt+5"),
+]
+
+/// Keys that editing, the window or the system uses.
+const RESERVED: [str; 13] = ["Q", "W", "R", "L", "T", "C", "V", "X", "Z", "A", "Y", "F", "S"]
+
+/// Every shortcut with the person's own keys, where there are any.
+pub fn binds(own: Vec<(str, str)>) -> Vec<Bind> {
+    let out: Vec<Bind> = []
+    for (id, title, keys) in DEFAULT_KEYS {
+        let combo = keys.clone()
+        for (x, theirs) in own { if x == id && parsed(theirs).is_some() { combo = theirs.clone() } }
+        out.push(Bind { id: id.clone(), title: title.clone(), combo })
+    }
+    out
+}
+
+pub fn combo_of(all: Vec<Bind>, id: str) -> str {
+    for b in all { if b.id == id { return b.combo.clone() } }
+    ""
+}
+
+/// The key and the modifiers that a combination stands for.
+pub fn parsed(combo: str) -> Option<(ui.KeyIn, ui.Mods)> {
+    let mods = ui.Mods {}
+    let rest = combo.clone()
+    loop {
+        if rest.starts_with("Ctrl+") { mods.cmd = true; rest = rest[5..].clone() }
+        else if rest.starts_with("Alt+") { mods.opt = true; rest = rest[4..].clone() }
+        else if rest.starts_with("Shift+") { mods.shift = true; rest = rest[6..].clone() }
+        else { break }
+    }
+    if rest.len() != 1 || !(mods.cmd || mods.opt) { return .None }
+    .Some((ui.KeyIn.Char { ch: std.text.ascii_lower_str(rest).byte(0).to_u32() }, mods))
+}
+
+/// How a combination is written, or "" for one that cannot be a shortcut.
+pub fn written(key: ui.KeyIn, mods: ui.Mods) -> str {
+    let .Char { ch } = key else { return "" }
+    if !(mods.cmd || mods.opt) || ch <= 32 || ch > 126 { return "" }
+    let b = std.bytes.Bytes.new()
+    b.push_bytes([ch.to_u8()])
+    let ctrl = if mods.cmd { "Ctrl+" } else { "" }
+    let alt = if mods.opt { "Alt+" } else { "" }
+    let shift = if mods.shift { "Shift+" } else { "" }
+    "$ctrl$alt$shift${std.text.ascii_upper_str(b.into_str_lossy())}"
+}
+
+priv fn does(id: str) -> Msg {
+    match id {
+        "new" => .NewIn(""),
+        "switcher" => .Search,
+        "sidebar" => .Sidebar,
+        "panel" => .TogglePanel,
+        "files" => .Panel(.Files),
+        "git" => .Panel(.Git),
+        "terminal" => .Terminal(.Toggle),
+        "tasks" => .Activity,
+        "health" => .Settings(.About),
+        _ => .Settings(.General),
+    }
+}
+
+/// Declares them, except while a new one is being pressed.
+pub fn shortcuts(k: Look, mut v: ui.View<Msg>) {
+    if !k.recording.is_empty() { return }
+    for b in k.keys { if parsed(b.combo) is .Some((key, mods)) { v.key(key, mods, does(b.id)) } }
+}
+
+pub fn State.on_keys(mut s: State, move m: KeyMsg, mut cmds: ui.Cmds<Msg>) {
+    match move m {
+        .Record(id) => {
+            s.recording = id.clone()
+            for i in 0..DEFAULT_KEYS.len() {
+                if DEFAULT_KEYS[i].0 == id { cmds.focus(cap_id(i)) }
+            }
+        },
+        .Cancel => s.recording = "",
+        .Defaults => {
+            s.keys = []
+            s.recording = ""
+            s.todo.push(.SaveKeys)
+        },
+        .Pressed { key, mods } => {
+            if s.recording.is_empty() { return }
+            if key is .Escape { s.recording = ""; return }
+            let combo = written(key, mods)
+            let taken = binds(s.keys).any({ b => b.id != s.recording && b.combo == combo })
+            let plain = combo.starts_with("Ctrl+") && RESERVED.any({ r => combo == "Ctrl+$r" })
+            if combo.is_empty() || taken || plain {
+                s.say("Choose keys with Ctrl or Alt that nothing else uses. Editing keys are reserved.")
+                s.recording = ""
+                return
+            }
+            let kept: Vec<(str, str)> = []
+            for (id, own) in s.keys { if id != s.recording { kept.push((id.clone(), own.clone())) } }
+            kept.push((s.recording.clone(), combo))
+            s.keys = kept
+            s.recording = ""
+            s.todo.push(.SaveKeys)
+        },
+    }
+}
+
+priv fn cap_id(i: u64) -> ui.Id {
+    let panel = ui.key("root").child("settings").child("at").child("across").child("panel")
+    panel.child("split").child("page").child("scroll").child("Shortcuts").child("keys").child("key-$i").child("cap")
+}
+
+pub fn save_keys(home: str, keys: Vec<(str, str)>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let o = std.json.object()
+    for (id, combo) in keys { o.push(id, agent.text(combo)) }
+    save_field(home, "keybindings", o.finish())?
+}
+
+pub fn load_keys(home: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let kept = agent.child(json_at("$home/settings.json"), "keybindings")
+    let out: Vec<(str, str)> = []
+    for id in agent.keys_of(kept) { out.push((id.clone(), agent.field(kept, id))) }
+    out
+}
+
+pub fn shortcut_page(s: State, k: Look, mut v: ui.View<Msg>) {
+    card(mut v, "keys", k) { mut v =>
+        for i in 0..k.keys.len() {
+            let b = k.keys[i]
+            if i > 0 { line(mut v, "line-$i", k) }
+            setting(mut v, "key-$i", b.title, "", k) { mut v =>
+                let on = s.recording == b.id
+                let st = v.style(ui.Style { radius: 8.0, bg: .Some(k.p.fill), hover_bg: .Some(k.p.strong),
+                    border_w: 1.0, border: .Some(if on { k.p.accent } else { k.p.fill }),
+                    pad: ui.Insets.xy(12.0, 7.0) })
+                v.row("cap", ui.Box { w: .Hug, style: st }) { mut v =>
+                    v.on_click(if on { .Keys(.Cancel) } else { .Keys(.Record(b.id.clone())) })
+                    v.describe_label("${b.title}: ${b.combo}")
+                    v.text_box("text", if on { "Press keys…" } else { b.combo }, .Hug, .Hug, k.t13_strong)
+                }
+                if on {
+                    v.on_input { move e =>
+                        if e.kind is .Key { key, .. } { .Send(Msg.Keys(.Pressed { key, mods: e.mods })) } else { .Pass }
+                    }
+                }
+            }
+        }
+    }
+    v.row("foot", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        one_line(mut v, "how", "Choose one, then press the new keys. Esc keeps the old ones.", k.t13_muted)
+        push_button(mut v, "defaults", "Restore defaults", .Quiet, k, .Keys(.Defaults))
+    }
+    heading(mut v, "h1", "In the message box", k)
+    let all: Vec<(str, str)> = [("Send", "Enter"), ("New line in a message", "Shift+Enter"),
+        ("Send when the model is done", "Ctrl+Enter"), ("Commands and skills", "/"), ("A file of the project", "@"),
+        ("Close what is open", "Esc")]
+    card(mut v, "fixed", k) { mut v =>
+        for i in 0..all.len() {
+            if i > 0 { line(mut v, "line-$i", k) }
+            setting(mut v, "key-$i", all[i].0, "", k) { mut v =>
+                v.text_box("text", all[i].1, .Hug, .Hug, k.t13_muted)
+            }
+        }
+    }
+}

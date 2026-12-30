@@ -28,6 +28,8 @@ pub fn Worker.open(mut w: Worker, mut s: State, home: str) needs { Files } {
     s.terms.height = s.settings.drawer.to_f64().to_f32()
     s.now = std.time.wall_ns() / 1000000000
     s.side = load_side(home)
+    s.keys = load_keys(home)
+    s.zone = clock_offset()
     s.sessions = sessions(home)
     sweep_attached(home, s.now)
     // Old checkpoints. Without this, only disk space is lost.
@@ -101,6 +103,7 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
         },
         .Link(t) => do_links(mut s, t, w.clock.elapsed_ms()),
         .SaveLook => save_settings(s.home, s.settings)?,
+        .SaveKeys => save_keys(s.home, s.keys)?,
         .Use { model, effort } => {
             if s.current.is_empty() {
                 let offered = if s.links.answer(s.links.active) is .Some(x) { x.models.clone() } else { [] }
@@ -259,6 +262,7 @@ priv fn leave(mut s: State, message: str, after: bool) needs { Files } fails { s
 
 /// Reads the lists again: ages, usage and the trash.
 priv fn refresh(mut s: State) needs { std.sys.Clock, std.sys.Fs } {
+    s.zone = clock_offset()
     s.now = std.time.wall_ns() / 1000000000
     s.sessions = sessions(s.home)
     s.trash = sessions(s.home, "trash")
@@ -301,7 +305,9 @@ priv fn Worker.poll(mut w: Worker, mut s: State) needs { Files } fails { std.sys
                 s.todo.push(.Job(Job { chore: .Close, folder: x.folder.clone(), session: x.id.clone() }))
             }
         }
+        if done && r.stop_ms == 0 { tell_done(mut s, r.id) }
         if r.id != s.current { s.set_unread(r.id, true); continue }
+        if s.away { s.set_unread(r.id, true) }
         load(mut s)
         let why = if done { ended(dir) } else { "The agent stopped unexpectedly. Send a message to continue." }
         if !why.is_empty() { s.notice = why }

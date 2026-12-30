@@ -89,6 +89,9 @@ pub enum Msg {
     Manage(ManageMsg)
     /// The button of the word at the bottom of the window.
     ToastAct
+    Usage(UsageMsg)
+    Keys(KeyMsg)
+    Notify(bool)
 }
 
 pub enum Task {
@@ -105,6 +108,7 @@ pub enum Task {
     PasteFiles
     Stop(str)
     SaveLook
+    SaveKeys
     Use { model: str, effort: str }
     OpenFolder(str)
     ToTrash(str)
@@ -169,6 +173,14 @@ pub struct State {
     pub menu_more: bool = false,
     pub toast: Option<Toast> = .None,
     pub toasts: u64 = 0,
+    pub usage: UsagePage = UsagePage {},
+    /// This computer's distance from UTC, in seconds.
+    pub zone: i64 = 0,
+    /// The person's own shortcuts, and the one that is being changed.
+    pub keys: Vec<(str, str)> = [],
+    pub recording: str = "",
+    /// Another program's window has the keyboard.
+    pub away: bool = false,
     /// The time, in seconds since 1970, for the ages in the lists.
     pub now: i64 = 0,
     pub sessions: Vec<Session> = [],
@@ -281,13 +293,13 @@ pub fn State.found(s: State) -> Vec<Found> {
     all.push(Found { group: act.clone(), title: "New conversation", note: "Start without a project", msg: .NewIn("") })
     all.push(Found { group: act.clone(), title: "Activity", note: "Side panel", msg: .Activity })
     all.push(Found { group: act.clone(), title: "Files", note: "Side panel", msg: .Panel(.Files) })
-    all.push(Found { group: act.clone(), title: "Terminal", note: "Ctrl+J", msg: .Terminal(.Toggle) })
+    all.push(Found { group: act.clone(), title: "Terminal", note: combo_of(binds(s.keys), "terminal"), msg: .Terminal(.Toggle) })
     all.push(Found { group: act.clone(), title: "Git", note: "Side panel", msg: .Panel(.Git) })
     if !s.current.is_empty() {
         all.push(Found { group: act.clone(), title: "Changes", note: "Side panel",
             msg: .Review(.Turn { commit: "", to: "" }) })
     }
-    all.push(Found { group: act.clone(), title: "Show or hide the sidebar", note: "Ctrl+B", msg: .Sidebar })
+    all.push(Found { group: act.clone(), title: "Show or hide the sidebar", note: combo_of(binds(s.keys), "sidebar"), msg: .Sidebar })
     for i in 0..SECTIONS.len() {
         let (name, section) = SECTIONS[i]
         all.push(Found { group: act.clone(), title: name.clone(), note: "Settings", msg: .Settings(section) })
@@ -332,6 +344,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Settings(section) => {
             s.over = .Settings
             s.section = section
+            s.recording = ""
             s.notice = ""
             s.doomed = ""
             s.todo.push(.Refresh)
@@ -447,6 +460,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.over is .Settings { s.notice = "" }
             s.over = .None
             s.doomed = ""
+            s.recording = ""
             cmds.focus(draft_id())
         },
         .Sidebar => {
@@ -522,6 +536,12 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.discard(id)
         },
         .Restore(id) => s.todo.push(.Restore(id)),
+        .Usage(m) => s.on_usage(move m),
+        .Keys(m) => s.on_keys(move m, mut cmds),
+        .Notify(on) => {
+            s.settings.notify = on
+            s.todo.push(.SaveLook)
+        },
         .Manage(m) => s.on_manage(move m, mut cmds),
         .ToastAct => {
             let .Some(t) = s.toast.clone() else { return }

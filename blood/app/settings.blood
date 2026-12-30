@@ -72,14 +72,14 @@ priv fn section(s: State, k: Look, mut v: ui.View<Msg>) {
     v.text("lede", lede, k.t14_muted)
     v.spacer("gap", .Fixed(1.0), .Fixed(14.0))
     match s.section {
-        .General => general(k, mut v),
+        .General => general(s, k, mut v),
         .Appearance => appearance(s, k, mut v),
-        .Shortcuts => shortcut_list(k, mut v),
+        .Shortcuts => shortcut_page(s, k, mut v),
         .Models => models_page(s, k, mut v),
         .Context => summaries_page(s, k, mut v),
         .Servers => servers_page(s, k, mut v),
         .Skills => skills_page(s, k, mut v),
-        .Usage => usage(s, k, mut v),
+        .Usage => usage_view(s, k, mut v),
         .Workspaces => workspaces(s, k, mut v),
         .Trash => trash(s, k, mut v),
         .About => about(s, k, mut v),
@@ -125,12 +125,19 @@ priv fn later(mut v: ui.View<Msg>, k: Look) {
     v.row("later", ui.Box { w: .Hug, style: st }) { mut v => v.text_box("text", "Not yet", .Hug, .Hug, k.t12_muted) }
 }
 
-priv fn general(k: Look, mut v: ui.View<Msg>) {
+priv fn general(s: State, k: Look, mut v: ui.View<Msg>) {
     card(mut v, "commands", k) { mut v =>
         setting(mut v, "run", "Commands", agent.joined([
             "The agent runs commands on this computer as you, without asking first. Work in folders that you can ",
             "restore, such as a Git repository.",
         ]), k) { _v => () }
+    }
+    heading(mut v, "h0", "Notifications", k)
+    card(mut v, "notices", k) { mut v =>
+        let note = "A notification, while you are in another window or conversation"
+        setting(mut v, "ready", "When a reply is ready", note, k) { mut v =>
+            switch(mut v, "on", "When a reply is ready", s.settings.notify, k, .Notify(!s.settings.notify))
+        }
     }
     heading(mut v, "h1", "In FreeHand, not here yet", k)
     card(mut v, "missing", k) { mut v =>
@@ -139,10 +146,6 @@ priv fn general(k: Look, mut v: ui.View<Msg>) {
         }
         line(mut v, "l1", k)
         setting(mut v, "next", "Next question", "A suggested next message after a reply", k) { mut v =>
-            later(mut v, k)
-        }
-        line(mut v, "l2", k)
-        setting(mut v, "ready", "When a reply is ready", "A notification while you are elsewhere", k) { mut v =>
             later(mut v, k)
         }
     }
@@ -173,61 +176,6 @@ priv fn appearance(s: State, k: Look, mut v: ui.View<Msg>) {
                 if SIZES[i] == s.settings.size { at = i }
             }
             segments(mut v, "pick", sizes, at, false, k) { i => .Size(i) }
-        }
-    }
-}
-
-priv fn shortcut_list(k: Look, mut v: ui.View<Msg>) {
-    let all: Vec<(str, str)> = [("New conversation", "Ctrl+N"), ("Go anywhere", "Ctrl+K"), ("Settings", "Ctrl+,"),
-        ("Show or hide the sidebar", "Ctrl+B"), ("Side panel", "Ctrl+Alt+B"), ("Files", "Alt+1"),
-        ("Git", "Alt+2"), ("Terminal", "Ctrl+J"), ("Activity", "Alt+4"),
-        ("New line in a message", "Shift+Enter"),
-        ("Send when the model is done", "Ctrl+Enter"), ("Commands and skills", "/"), ("A file of the project", "@"),
-        ("Close what is open", "Esc")]
-    card(mut v, "keys", k) { mut v =>
-        for i in 0..all.len() {
-            if i > 0 { line(mut v, "line-$i", k) }
-            setting(mut v, "key-$i", all[i].0, "", k) { mut v =>
-                let st = v.style(ui.Style { radius: 8.0, bg: .Some(k.p.fill), pad: ui.Insets.xy(12.0, 7.0) })
-                v.row("cap", ui.Box { w: .Hug, style: st }) { mut v =>
-                    v.text_box("text", all[i].1, .Hug, .Hug, k.t13_strong)
-                }
-            }
-        }
-    }
-}
-
-priv fn usage(s: State, k: Look, mut v: ui.View<Msg>) {
-    let models: Vec<str> = []
-    let (sent, received, spent, priced) = (0u64, 0u64, 0.0f64, 0u64)
-    for x in s.sessions {
-        if !models.contains(x.model) { models.push(x.model.clone()) }
-        sent += x.sent
-        received += x.received
-        if x.cost is .Some(usd) { spent += usd; priced += 1 }
-    }
-    card(mut v, "total", k) { mut v =>
-        v.row("tiles", ui.Box { pad: ui.Insets.xy(20.0, 18.0), gap: 16.0 }) { mut v =>
-            tile(mut v, "count", "Conversations", "${s.sessions.len()}", k)
-            tile(mut v, "sent", "Input tokens", agent.grouped(sent), k)
-            tile(mut v, "received", "Output tokens", agent.grouped(received), k)
-            tile(mut v, "spent", "Spent", if priced > 0 { "$$${agent.fixed(spent, 2)}" } else { "No price" }, k)
-        }
-    }
-    v.text("note", agent.joined([
-        "Estimated from the list prices of the services that have them. A ChatGPT plan is not billed by use.",
-    ]), k.t13_muted)
-    if models.is_empty() { return }
-    heading(mut v, "h1", "By model", k)
-    card(mut v, "models", k) { mut v =>
-        for i in 0..models.len() {
-            if i > 0 { line(mut v, "line-$i", k) }
-            let (n, tokens) = (0u64, 0u64)
-            for x in s.sessions { if x.model == models[i] { n += 1; tokens += x.sent + x.received } }
-            let note = "$n ${if n == 1 { "conversation" } else { "conversations" }}"
-            setting(mut v, "model-$i", model_label(models[i]), note, k) { mut v =>
-                v.text_box("tokens", "${agent.grouped(tokens)} tokens", .Hug, .Hug, k.t13_muted)
-            }
         }
     }
 }

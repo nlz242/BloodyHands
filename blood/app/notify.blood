@@ -1,0 +1,48 @@
+/// Says that a conversation is done: in the window while the person looks at it, and by the system while they do not.
+namespace bloodyhands
+
+/// Shows the system's own notification. The words go by the environment, because they come from the conversation and
+/// PowerShell would run what a quoted text can hold.
+pub fn notify(title: str, body: str) needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let short = agent.head(title.replace("\n", " "), 60)
+    if std.os.target() is .Windows {
+        let c = std.sys.command("powershell.exe")
+        for x in ["-NoProfile", "-WindowStyle", "Hidden", "-Command", notify_script()] { std.sys.arg(mut c, x) }
+        let env: Vec<str> = ["${k}=${v}" for (k, v) in std.sys.Env.vars() if !k.is_empty()]
+        env.push("BLOODYHANDS_NOTE_TITLE=$short")
+        env.push("BLOODYHANDS_NOTE=$body")
+        c.env = .Some(env)
+        spawn_away(c)?
+        return
+    }
+    let c = std.sys.command("notify-send")
+    // "--" ends the options: a title may start with a dash.
+    for x in ["--app-name=BloodyHands", "--", short, body.clone()] { std.sys.arg(mut c, x) }
+    spawn_away(c)?
+}
+
+priv fn notify_script() -> str {
+    std.text.join([
+        "Add-Type -AssemblyName System.Windows.Forms, System.Drawing",
+        "$$n = New-Object System.Windows.Forms.NotifyIcon",
+        "$$n.Icon = [System.Drawing.SystemIcons]::Information",
+        "$$n.Visible = $$true",
+        "$$n.ShowBalloonTip(8000, $$env:BLOODYHANDS_NOTE_TITLE, $$env:BLOODYHANDS_NOTE, 'None')",
+        // It goes away with the process that shows it.
+        "Start-Sleep -Seconds 9",
+        "$$n.Dispose()",
+    ], "; ")
+}
+
+/// Tells the person that a turn ended in a conversation.
+pub fn tell_done(mut s: State, id: str) needs { Files } {
+    let good = agent.field(json_at("${session_dir(s.home, id)}/.state/done.json"), "status") != "error"
+    let title = if s.session(id) is .Some(x) { x.label() } else { return }
+    if !s.settings.notify { return }
+    if s.away {
+        // A system without notifications is no reason to disturb the person.
+        let _ = try notify(title, if good { "The model is done." } else { "The model stopped with an error." })
+        return
+    }
+    if id != s.current { s.say("“${agent.head(title, 60)}” is done", "Open", .Some(.Open(id.clone()))) }
+}

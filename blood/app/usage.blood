@@ -1,0 +1,357 @@
+/// What conversations used in a period: a figure with its change, a bar for each day or month, and each model's share.
+namespace bloodyhands
+
+@derive(Copy, Eq)
+pub enum Period { Week, Month, Year }
+
+pub enum UsageMsg { Period(Period), Service(str), Pick(u64) }
+
+pub struct UsagePage {
+    pub period: Period = .Week,
+    /// "" for every service. None until the person chooses: the one that new conversations use.
+    pub service: Option<str> = .None,
+    /// The bar that was clicked, for a screen without a pointer over it.
+    pub picked: Option<u64> = .None,
+}
+
+/// A day on the calendar.
+@derive(Copy, Eq, Show)
+pub struct Day { pub y: i64, pub m: i64, pub d: i64 }
+
+/// The day that is `n` days after 1 January 1970, by Howard Hinnant's method for the Gregorian calendar.
+pub fn day_of(n: i64) -> Day {
+    let z = n + 719468
+    let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    Day { y: yoe + era * 400 + (if m <= 2 { 1 } else { 0 }), m, d: doy - (153 * mp + 2) / 5 + 1 }
+}
+
+/// The other way round.
+pub fn days_to(at: Day) -> i64 {
+    let y = if at.m <= 2 { at.y - 1 } else { at.y }
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
+    let yoe = y - era * 400
+    let doy = (153 * (if at.m > 2 { at.m - 3 } else { at.m + 9 }) + 2) / 5 + at.d - 1
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+
+/// How far this computer's clock is from UTC, in seconds.
+pub fn clock_offset() -> i64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let t = std.time.local(now) catch { std.sys.IoError { .. } => return 0 }
+    let n: Vec<i64> = []
+    for p in std.time.format_civil(t, "%Y %m %d %H %M %S").split(" ") {
+        n.push((std.num.parse_u64(p) ?? 0).to_i64())
+    }
+    let days = days_to(Day { y: n[0], m: n[1], d: n[2] })
+    days * 86400 + n[3] * 3600 + n[4] * 60 + n[5] - now.ns / 1000000000
+}
+
+/// The first day of a period, or of the one before it.
+priv fn first_day(p: Period, today: i64, back: i64) -> i64 {
+    let at = day_of(today)
+    match p {
+        .Week => today - 7 * (back + 1),
+        .Month => {
+            let m = at.m - back
+            days_to(if m < 1 { Day { y: at.y - 1, m: m + 12, d: 1 } } else { Day { y: at.y, m, d: 1 } })
+        },
+        .Year => days_to(Day { y: at.y - back, m: 1, d: 1 }),
+    }
+}
+
+const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+pub struct Bar { pub label: str, pub cost: f64 = 0.0, pub total: f64 = 0.0 }
+
+/// The cost of each day of the period, or of each month of the year. `days` holds each conversation's day and cost.
+pub fn bars_of(p: Period, today: i64, days: Vec<(i64, f64)>) -> Vec<Bar> {
+    let out: Vec<Bar> = []
+    let now = day_of(today)
+    if p is .Year {
+        for m in MONTHS { out.push(Bar { label: m.clone() }) }
+        for (n, cost) in days { if day_of(n).y == now.y { out[(day_of(n).m - 1).to_u64()].cost += cost } }
+    } else {
+        let count = if p is .Week { 7 } else { now.d }
+        for i in 0..count.to_u64() {
+            let at = day_of(today - count + 1 + i.to_i64())
+            out.push(Bar { label: "${MONTHS[(at.m - 1).to_u64()]} ${at.d}" })
+        }
+        for (n, cost) in days {
+            let i = n - (today - count + 1)
+            if i >= 0 && i < count { out[i.to_u64()].cost += cost }
+        }
+    }
+    let sum = 0.0
+    for b in mut out { sum += b.cost; b.total = sum }
+    out
+}
+
+/// How much more or less than in the same stretch of the period before, in percent. None when nothing was used then.
+pub fn change_since(p: Period, now: i64, zone: i64, all: Vec<(i64, f64)>) -> Option<i64> {
+    let today = (now + zone) / 86400
+    let from = first_day(p, today, 0) * 86400 - zone
+    let start = first_day(p, today, 1) * 86400 - zone
+    let stop = if p is .Week { from } else { start + (now - from) }
+    let (cost, earlier) = (0.0f64, 0.0f64)
+    for (at, x) in all {
+        if at >= from { cost += x } else if at >= start && at < stop { earlier += x }
+    }
+    if earlier > 0.0 { .Some(((cost / earlier - 1.0) * 100.0 + 0.5).floor().to_i64()) } else { .None }
+}
+
+pub fn money(x: f64) -> str {
+    if x > 0.0 && x < 0.01 { return "<$$0.01" }
+    let text = agent.fixed(x, 2)
+    let whole = text[0..text.len() - 3].clone()
+    "$$${agent.grouped(std.num.parse_u64(whole) ?? 0)}${text[text.len() - 3..]}"
+}
+
+priv fn tokens(n: u64) -> str {
+    let x = n.to_f64()
+    if n >= 1000000000 { "${agent.fixed(x / 1e9, 1)}B" } else if n >= 1000000 { "${agent.fixed(x / 1e6, 1)}M" }
+    else if n >= 1000 { "${agent.fixed(x / 1e3, 0)}K" } else { "$n" }
+}
+
+/// The services of a subscription. It is not billed by use, so a cost there is what the same use would cost by key.
+priv fn is_plan(service: str) -> bool { service == "ChatGPT plan" || service == "GitHub Copilot" }
+
+/// Whose service answered a conversation, in a few words.
+pub fn service_label(config: std.json.Value, auth: str) -> str {
+    let provider = agent.field(config, "provider")
+    let base = plain_address(agent.field(config, "api_base"))
+    if provider == agent.COPILOT { return "GitHub Copilot" }
+    if auth == "chatgpt" { return "ChatGPT plan" }
+    if providers.service_of(if provider.is_empty() { providers.RESPONSES } else { provider }, base) is .Some(x) {
+        return "${x.name} API"
+    }
+    if base.is_empty() { "OpenAI API" } else { service_name(base) }
+}
+
+pub fn State.on_usage(mut s: State, move m: UsageMsg) {
+    match move m {
+        .Period(p) => { s.usage.period = p; s.usage.picked = .None },
+        .Service(name) => { s.usage.service = .Some(name); s.usage.picked = .None },
+        .Pick(i) => s.usage.picked = if s.usage.picked == .Some(i) { .None } else { .Some(i) },
+    }
+}
+
+/// The services with conversations, the one in use first.
+priv fn State.used_services(s: State) -> (Vec<str>, str) {
+    let out: Vec<str> = []
+    let latest = ""
+    if s.open() is .Some(x) { latest = x.service.clone() } else if s.sessions.len() > 0 {
+        latest = s.sessions[0].service.clone()
+    }
+    if !latest.is_empty() { out.push(latest.clone()) }
+    for x in s.sessions { if !x.service.is_empty() && !out.contains(x.service) { out.push(x.service.clone()) } }
+    (out, s.usage.service.clone() ?? latest)
+}
+
+pub fn usage_view(s: State, k: Look, mut v: ui.View<Msg>) {
+    let (names, service) = s.used_services()
+    if names.len() > 1 {
+        v.row("filter", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            v.scroll("names", ui.Box { h: .Fixed(38.0) }) { mut v =>
+                let all: Vec<str> = ["All services"]
+                for n in names { all.push(n.clone()) }
+                let at: u64 = 0
+                for i in 0..names.len() { if names[i] == service { at = i + 1 } }
+                segments(mut v, "pick", all, at, false, k) { i =>
+                    .Usage(.Service(if i == 0 { "" } else { names[i - 1].clone() }))
+                }
+            }
+        }
+    }
+    let p = s.usage.period
+    let today = (s.now + s.zone) / 86400
+    let from = first_day(p, today, 0) * 86400 - s.zone
+    let mine = [x.clone() for x in s.sessions if service.is_empty() || x.service == service]
+    let found = [x.clone() for x in mine if x.changed >= from]
+    let (cost, sent, received) = (0.0f64, 0u64, 0u64)
+    for x in found { cost += x.spent; sent += x.sent; received += x.received }
+    let bars = bars_of(p, today, [((x.changed + s.zone) / 86400, x.spent) for x in found])
+    let change = change_since(p, s.now, s.zone, [(x.changed, x.spent) for x in mine])
+    card(mut v, "overview", k) { mut v =>
+        v.col("inside", ui.Box { gap: 16.0, pad: ui.Insets.all(20.0) }) { mut v =>
+            v.row("head", ui.Box { gap: 12.0 }) { mut v =>
+                v.col("total", ui.Box { gap: 4.0 }) { mut v =>
+                    let plan = is_plan(service)
+                    let when = match p { .Week => "in the last 7 days", .Month => "this month", .Year => "this year" }
+                    let said = if plan { "Covered by your plan $when, at API prices" } else { "Spent $when" }
+                    one_line(mut v, "caption", said, k.t13_muted)
+                    v.text("figure", money(cost), k.t28_strong)
+                    if change is .Some(c) {
+                        let was = match p {
+                            .Week => "the 7 days before", .Month => "the same days last month",
+                            .Year => "the same days last year",
+                        }
+                        let size = if c < 0 { 0 - c } else { c }
+                        one_line(mut v, "change", "${if c < 0 { "↓" } else { "↑" }} $size% on $was", k.t12_muted)
+                    }
+                }
+                segments(mut v, "period", ["7 days", "This month", "This year"], match p {
+                    .Week => 0, .Month => 1, .Year => 2,
+                }, false, k) { i => .Usage(.Period(match i { 0 => .Week, 1 => .Month, _ => .Year })) }
+            }
+            if cost > 0.0 { chart(s, bars, k, mut v) } else {
+                v.row("nothing", ui.Box { h: .Fixed(90.0), align: .Center, justify: .Center }) { mut v =>
+                    let none = if is_plan(service) { "Nothing used on this plan in this period." } else {
+                        "Nothing spent in this period."
+                    }
+                    v.text_box("text", none, .Hug, .Hug, k.t13_muted)
+                }
+            }
+            v.row("tiles", ui.Box { gap: 16.0 }) { mut v =>
+                let each = if found.is_empty() { "—" } else { money(cost / found.len().to_f64()) }
+                tile(mut v, "count", "Conversations", agent.grouped(found.len()), k)
+                tile(mut v, "each", "Per conversation", each, k)
+                tile(mut v, "sent", "Input tokens", tokens(sent), k)
+                tile(mut v, "received", "Output tokens", tokens(received), k)
+            }
+        }
+    }
+    by_model(found, cost, k, mut v)
+    v.text("note", agent.joined([
+        "Local estimates from list prices, not an invoice. A conversation counts in the period it was last used in, ",
+        "whole.",
+    ]), k.t13_muted)
+}
+
+const CHART_H: f32 = 130.0
+
+priv fn chart(s: State, bars: Vec<Bar>, k: Look, mut v: ui.View<Msg>) {
+    let top = 0.01f64
+    for b in bars { if b.cost > top { top = b.cost } }
+    v.col("chart", ui.Box { gap: 6.0 }) { mut v =>
+        let on = s.usage.picked
+        let base = v.scope_id().child("bars")
+        for i in 0..bars.len() { if v.is_hovered(base.child("bar").index(i)) { on = .Some(i) } }
+        let said = if on is .Some(i) && i < bars.len() {
+            "${bars[i].label}: ${money(bars[i].cost)} · ${money(bars[i].total)} to date"
+        } else { "" }
+        one_line(mut v, "reading", said, k.t12_muted)
+        v.row("bars", ui.Box { h: .Fixed(CHART_H), gap: if bars.len() > 12 { 2.0 } else { 8.0 } }) { mut v =>
+            for i in 0..bars.len() {
+                let lit = on == .Some(i)
+                let slot = v.style(ui.Style { radius: 6.0, bg: if lit { .Some(k.p.hover) } else { .None } })
+                v.col_at("bar", i, ui.Box { h: .Fill, justify: .End, align: .Center, style: slot }) { mut v =>
+                    v.on_click(.Usage(.Pick(i)))
+                    v.describe_label("${bars[i].label}: ${money(bars[i].cost)}")
+                    let share = (bars[i].cost / top).to_f32()
+                    // A day with nothing keeps a line, so that the row of days can be read.
+                    let high = if bars[i].cost > 0.0 { 4.0 + share * (CHART_H - 14.0) } else { 2.0 }
+                    let ink = if bars[i].cost > 0.0 { hue((i.to_f64() + 0.5) / bars.len().to_f64()) } else { k.p.hair }
+                    let st = v.style(ui.Style { radius: if bars[i].cost > 0.0 { 4.0 } else { 1.0 }, bg: .Some(ink) })
+                    v.rect("fill", ui.Box { max_w: 34.0, h: .Fixed(high), style: st })
+                }
+            }
+        }
+        let n = bars.len()
+        v.row("axis", ui.Box {}) { mut v =>
+            v.text_box("first", bars[0].label, .Hug, .Hug, k.t12_faint)
+            v.spacer("s1", .Fill, .Fixed(1.0))
+            if n > 2 {
+                v.text_box("middle", bars[(n - 1) / 2].label, .Hug, .Hug, k.t12_faint)
+                v.spacer("s2", .Fill, .Fixed(1.0))
+            }
+            if n > 1 { v.text_box("last", bars[n - 1].label, .Hug, .Hug, k.t12_faint) }
+        }
+    }
+}
+
+/// FreeHand's spectrum, from yellow through red to cyan, for `t` from 0 to 1.
+priv fn hue(t: f64) -> ui.Color {
+    let stops: [u32; 8] = [0xffc42e, 0xff8a2a, 0xff4a4a, 0xff4d8d, 0xd43dd0, 0x7a4dff, 0x3a78ff, 0x22c3f3]
+    let x = (if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }) * 7.0
+    let i = std.num.min(x.floor().to_u64(), 6)
+    ui.Color.over_srgb(rgb(stops[i]), rgb(stops[i + 1]), (x - i.to_f64()).to_f32())
+}
+
+struct Share { name: str, cost: f64 = 0.0, count: u64 = 0, tokens: u64 = 0, priced: bool = false }
+
+priv fn by_model(found: Vec<Session>, cost: f64, k: Look, mut v: ui.View<Msg>) {
+    let all: Vec<Share> = []
+    for x in found {
+        let at: Option<u64> = .None
+        for i in 0..all.len() { if all[i].name == x.model { at = .Some(i) } }
+        if at.is_none() { all.push(Share { name: x.model.clone() }) }
+        let i = at ?? (all.len() - 1)
+        all[i].cost += x.spent
+        all[i].count += 1
+        all[i].tokens += x.sent + x.received
+        all[i].priced = all[i].priced || x.priced
+    }
+    if all.is_empty() { return }
+    all.sort_by({ (a: Share, b: Share) -> Ordering => if a.cost > b.cost { .Less } else if a.cost < b.cost { .Greater }
+        else { b.tokens.cmp(a.tokens) } })
+    heading(mut v, "h1", "By model", k)
+    let places: Vec<(f64, f64)> = []
+    let at: f64 = 0.0
+    for x in all {
+        let part = if cost > 0.0 { x.cost / cost } else { 0.0 }
+        places.push((at, at + part))
+        at += part
+    }
+    v.row("models", ui.Box { gap: 28.0, align: .Center }) { mut v =>
+        if cost > 0.0 {
+            v.stack("ring", ui.Box { w: .Fixed(170.0), h: .Fixed(170.0) }) { mut v =>
+                v.canvas_static("paint", ui.Size.new(170.0, 170.0)) { mut c => ring(places, mut c) }
+                v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 2.0 }) { mut v =>
+                    v.text_box("cost", money(cost), .Hug, .Hug, k.t16_strong)
+                    let count = if all.len() == 1 { "1 model" } else { "${all.len()} models" }
+                    v.text_box("count", count, .Hug, .Hug, k.t12_muted)
+                }
+            }
+        }
+        v.col("legend", ui.Box { gap: 10.0 }) { mut v =>
+            for i in 0..all.len() {
+                let x = all[i]
+                v.row_at("model", i, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    let (a, b) = places[i]
+                    let ink = if b > a { hue((a + b) / 2.0) } else { k.p.strong }
+                    let st = v.style(ui.Style { radius: 4.0, bg: .Some(ink) })
+                    v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: st })
+                    v.col("what", ui.Box { gap: 2.0 }) { mut v =>
+                        let name = model_label(x.name)
+                        one_line(mut v, "name", if name.is_empty() { "Unknown model" } else { name }, k.t13_strong)
+                        let count = "${x.count} ${if x.count == 1 { "conversation" } else { "conversations" }}"
+                        one_line(mut v, "count", "$count · ${tokens(x.tokens)} tokens", k.t12_muted)
+                    }
+                    if b > a {
+                        let share = std.num.max(((b - a) * 100.0 + 0.5).floor().to_u64(), 1)
+                        v.text_box("share", "$share%", .Hug, .Hug, k.t12_muted)
+                    }
+                    v.text_box("cost", if x.priced { money(x.cost) } else { "No price" }, .Hug, .Hug, k.t13)
+                }
+            }
+        }
+    }
+    if found.any({ x => !x.priced }) {
+        v.text("unpriced", "Some models have no known price, so the totals leave them out.", k.t13_muted)
+    }
+}
+
+/// Each model's stretch of one circle, with a small gap between them.
+priv fn ring(places: Vec<(f64, f64)>, mut c: ui.canvas.Ctx) {
+    let several = [p.0 for p in places if p.1 > p.0].len() > 1
+    let turn = 6.283185307179586
+    for (a, b) in places {
+        if b <= a { continue }
+        let gap = if several && b - a > 0.012 { 0.004 } else { 0.0 }
+        let (from, to) = (a + gap, b - gap)
+        let steps = std.num.max(((to - from) * 48.0).ceil().to_u64(), 1)
+        let step = (to - from) / steps.to_f64()
+        for i in 0..steps {
+            let x = from + step * i.to_f64()
+            // Pieces overlap a little, or thin lines show between them.
+            let end = x + step + (if i + 1 < steps { 0.002 } else { 0.0 })
+            let st = ui.canvas.StrokeStyle { width: 16.0, ink: hue(x + step / 2.0) }
+            c.arc(ui.canvas.Pt.new(85.0, 85.0), 74.0, ((x - 0.25) * turn).to_f32(), ((end - 0.25) * turn).to_f32(), st)
+        }
+    }
+}

@@ -32,8 +32,8 @@ priv fn over(mut v: ui.View<Msg>, key: str, x: f32, y: f32, up: bool, b: ui.Box,
     body: (mut ui.View<Msg>) -> ()) {
     let clear = v.style(ui.Style { overlay: true, blocks_input: true, bg: scrim })
     v.stack(key, ui.Box { h: .Fill, style: clear }) { mut v =>
-        shortcuts(mut v)
-        v.key(.Escape, ui.Mods {}, .Close)
+        shortcuts(k, mut v)
+        if k.recording.is_empty() { v.key(.Escape, ui.Mods {}, .Close) }
         behind(mut v)
         v.col("at", ui.Box { h: .Fill }) { mut v =>
             v.spacer("top", .Fixed(1.0), if up { .Fill } else { .Fixed(y) })

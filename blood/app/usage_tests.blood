@@ -1,0 +1,79 @@
+namespace bloodyhands
+
+priv fn noon(d: Day) -> i64 { days_to(d) * 86400 + 43200 }
+
+priv fn with_ctrl(x: str) -> Msg {
+    .Keys(.Pressed { key: .Char { ch: x.byte(0).to_u32() }, mods: ui.Mods { cmd: true } })
+}
+
+test "days of the calendar, both ways" {
+    assert day_of(0) == Day { y: 1970, m: 1, d: 1 } && day_of(19782) == Day { y: 2024, m: 2, d: 29 }
+    for n in [-800i64, -1, 59, 11016, 20817] { assert days_to(day_of(n)) == n }
+}
+
+test "the bars of a period, with a running total" {
+    let today = days_to(Day { y: 2026, m: 3, d: 5 })
+    let days: Vec<(i64, f64)> = [(today, 2.0), (today - 6, 1.0), (today - 7, 8.0), (today - 70, 4.0)]
+    let week = bars_of(.Week, today, days)
+    assert week.len() == 7 && week[0].label == "Feb 27" && week[0].cost == 1.0 && week[6].total == 3.0
+    assert bars_of(.Month, today, days).len() == 5
+    let year = bars_of(.Year, today, days)
+    assert year.len() == 12 && year[1].cost == 9.0 && year[2].total == 11.0
+}
+
+test "the change is from the same stretch of the period before" {
+    let now = days_to(Day { y: 2026, m: 3, d: 5 }) * 86400 + 3600
+    let all: Vec<(i64, f64)> = [(now - 60, 3.0), (noon(Day { y: 2026, m: 2, d: 2 }), 2.0),
+        (noon(Day { y: 2026, m: 2, d: 20 }), 50.0)]
+    assert change_since(.Month, now, 0, all) == .Some(50)
+    assert change_since(.Year, now, 0, all).is_none()
+    assert change_since(.Week, now, 0, [(now - 60, 1.0), (now - 8 * 86400, 4.0)]) == .Some(-75)
+}
+
+test "sums of money" {
+    assert money(0.0) == "$$0.00" && money(0.004) == "<$$0.01" && money(1234.5) == "$$1,234.50"
+}
+
+test "how shortcuts are written and read" {
+    let own: Vec<(str, str)> = [("files", "Ctrl+Shift+E"), ("git", "nonsense")]
+    let all = binds(own)
+    assert combo_of(all, "files") == "Ctrl+Shift+E" && combo_of(all, "git") == "Alt+2"
+    for b in all {
+        let .Some((key, mods)) = parsed(b.combo) else { assert false; return }
+        assert written(key, mods) == b.combo
+    }
+    for bad in ["", "E", "Shift+E", "Ctrl+", "Ctrl+Up"] { assert parsed(bad).is_none() }
+}
+
+test "a new shortcut is kept unless something else uses it" {
+    let s = sample()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Keys(.Record("files")), mut cmds)
+    update(mut s, with_ctrl("k"), mut cmds)
+    assert s.recording.is_empty() && s.keys.is_empty() && s.todo.is_empty()
+    update(mut s, .Keys(.Record("files")), mut cmds)
+    update(mut s, with_ctrl("c"), mut cmds)
+    assert s.keys.is_empty()
+    update(mut s, .Keys(.Record("files")), mut cmds)
+    update(mut s, with_ctrl("e"), mut cmds)
+    assert combo_of(binds(s.keys), "files") == "Ctrl+E" && s.todo.len() == 1
+    // Pressed without a wait for it: nothing changes.
+    update(mut s, with_ctrl("g"), mut cmds)
+    assert s.keys.len() == 1
+    update(mut s, .Keys(.Defaults), mut cmds)
+    assert s.keys.is_empty() && s.todo.len() == 2
+}
+
+test "the shortcuts and notification settings are kept" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("keys")?
+        defer std.test.TempDir.close_quiet(move t)
+        let home = agent.native("${t.path()}/home")
+        assert load_keys(home).is_empty() && load_settings(home).notify
+        save_keys(home, [("files", "Ctrl+E")])?
+        let quiet = load_settings(home)
+        quiet.notify = false
+        save_settings(home, quiet)?
+        assert load_keys(home) == [("files", "Ctrl+E")] && !load_settings(home).notify
+    }
+}

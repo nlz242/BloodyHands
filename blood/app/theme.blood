@@ -49,6 +49,9 @@ pub struct Look {
     pub t28_strong: ui.StyleId,
     /// Space above and below a row of a list.
     pub row_pad: f32,
+    pub keys: Vec<Bind>,
+    /// The shortcut whose new keys are being pressed, or "".
+    pub recording: str,
 }
 
 priv fn face(size: f32, f: u8, line: f32) -> ui.Font {
@@ -81,6 +84,7 @@ pub fn look(s: State, mut v: ui.View<Msg>) -> Look {
         t14_muted: v.style(ui.Style { color: .Some(p.muted), font: face(14.0, r, 21.0) }),
         t16_strong: v.style(inked(16.0, b, p.ink)), t28_strong: v.style(inked(28.0, b, p.ink)),
         row_pad: if s.settings.compact { 4.0 } else { 7.0 },
+        keys: binds(s.keys), recording: s.recording.clone(),
         p,
     }
 }
@@ -128,6 +132,20 @@ pub fn segments(mut v: ui.View<Msg>, key: str, labels: Vec<str>, picked: u64, wi
                 v.text_box("label", labels[i], .Hug, .Hug, if on { k.t12 } else { k.t12_muted })
             }
         }
+    }
+}
+
+/// A switch, on or off.
+pub fn switch(mut v: ui.View<Msg>, key: str, label: str, on: bool, k: Look, move msg: Msg) {
+    let tray = v.style(ui.Style { radius: 11.0, bg: .Some(if on { k.p.accent } else { k.p.edge }) })
+    let b = ui.Box { w: .Fixed(38.0), h: .Fixed(22.0), align: .Center, justify: if on { .End } else { .Start },
+        pad: ui.Insets.xy(3.0, 0.0), style: tray }
+    v.row(key, b) { mut v =>
+        v.on_click(msg.clone())
+        v.describe_label(label)
+        v.describe_switch(on)
+        let knob = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(0xffffff)) })
+        v.rect("knob", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), style: knob })
     }
 }
 

@@ -22,6 +22,8 @@ pub struct Settings {
     pub size: u64 = 14,
     /// The height of the terminal's drawer.
     pub drawer: u64 = 260,
+    /// Says so when a reply is ready while the person is elsewhere.
+    pub notify: bool = true,
 }
 
 pub const FIRST_MODEL: str = "gpt-6-astra"
@@ -52,6 +54,7 @@ pub fn load_settings(home: str) -> Settings needs { std.sys.Fs } {
     s.found = agent.field(v, "model_found")
     s.light = agent.field(v, "theme") == "light"
     s.compact = agent.field(v, "density") == "compact"
+    s.notify = agent.child(v, "notify").as_bool() ?? true
     let size = agent.whole(v, "font_size")
     for n in SIZES { if n == size { s.size = size } }
     let drawer = agent.whole(v, "terminal_height")
@@ -67,6 +70,7 @@ pub fn save_settings(home: str, s: Settings) needs { std.sys.Fs } fails { std.sy
     agent.put(mut v, "model_found", agent.text(s.found))
     agent.put(mut v, "theme", agent.text(if s.light { "light" } else { "dark" }))
     agent.put(mut v, "density", agent.text(if s.compact { "compact" } else { "comfortable" }))
+    agent.put(mut v, "notify", agent.flag(s.notify))
     agent.put(mut v, "font_size", agent.count(s.size))
     agent.put(mut v, "terminal_height", agent.count(s.drawer))
     let _ = agent.write_json("$home/settings.json", v)?
@@ -118,6 +122,10 @@ pub struct Session {
     pub cost: Option<f64> = .None,
     pub sent: u64 = 0,
     pub received: u64 = 0,
+    /// Whose service answered, and what its use costs at list prices, where those are known.
+    pub service: str = "",
+    pub spent: f64 = 0.0,
+    pub priced: bool = false,
     pub pinned: bool = false,
     pub archived: bool = false,
 }
@@ -145,8 +153,12 @@ pub fn sessions(home: str, part: str = "sessions") -> Vec<Session> needs { std.s
         let config = json_at("$dir/config.json")
         let changed = changed_at("$dir/log/journal.jsonl")
         let folder = agent.field(info, "cwd")
-        let priced = (agent.child(meta, "cost_known").as_bool() ?? false)
-            && has_prices(agent.field(config, "api_base"))
+        let auth = agent.field(meta, "auth")
+        let known = agent.child(meta, "cost_known").as_bool() ?? false
+        let priced = known && has_prices(agent.field(config, "api_base"))
+        // A plan has no bill, but its use can be compared with one.
+        let plan = auth == "chatgpt" || agent.field(config, "provider") == agent.COPILOT
+        let counted = priced || (known && plan)
         out.push(Session {
             id: id.clone(), title: agent.field(info, "title"), own: is_own(home, folder), folder,
             changed: if changed > 0 { changed } else { changed_at("$dir/session.json") },
@@ -154,6 +166,8 @@ pub fn sessions(home: str, part: str = "sessions") -> Vec<Session> needs { std.s
             model: agent.field(config, "model"),
             cost: if priced { .Some(agent.real(meta, "cost_usd")) } else { .None },
             sent: agent.whole(meta, "input_tokens"), received: agent.whole(meta, "output_tokens"),
+            service: service_label(config, auth), priced: counted,
+            spent: if counted { agent.real(meta, "cost_usd") } else { 0.0 },
             pinned: agent.truthy(agent.child(info, "pinned")), archived: agent.truthy(agent.child(info, "archived")),
         })
     }

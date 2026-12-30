@@ -6,7 +6,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let root = v.style(ui.Style { bg: .Some(k.p.bg) })
     v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
         // An open menu keeps keys from what is under it, so there it declares them itself.
-        if s.over is .None { shortcuts(mut v) }
+        if s.over is .None { shortcuts(k, mut v) }
         v.row("app", ui.Box { h: .Fill }) { mut v =>
             if s.sidebar { sidebar(s, k, mut v) }
             v.col("main", ui.Box { h: .Fill }) { mut v =>
@@ -32,20 +32,6 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-/// The keys that work everywhere, as listed under Settings.
-pub fn shortcuts(mut v: ui.View<Msg>) {
-    let ctrl = ui.Mods { cmd: true }
-    v.key(.Char { ch: 'n' }, ctrl, .NewIn(""))
-    v.key(.Char { ch: 'k' }, ctrl, .Search)
-    v.key(.Char { ch: 'b' }, ctrl, .Sidebar)
-    v.key(.Char { ch: ',' }, ctrl, .Settings(.General))
-    v.key(.Char { ch: 'b' }, ui.Mods { cmd: true, opt: true }, .TogglePanel)
-    v.key(.Char { ch: 'j' }, ctrl, .Terminal(.Toggle))
-    v.key(.Char { ch: '1' }, ui.Mods { opt: true }, .Panel(.Files))
-    v.key(.Char { ch: '2' }, ui.Mods { opt: true }, .Panel(.Git))
-    v.key(.Char { ch: '4' }, ui.Mods { opt: true }, .Activity)
-}
-
 pub const SIDE_W: f32 = 264.0
 pub const COLUMN_W: f32 = 760.0
 
@@ -60,8 +46,8 @@ priv fn sidebar(s: State, k: Look, mut v: ui.View<Msg>) {
             icon_button(mut v, "hide", "side", 30.0, "Hide the sidebar", false, k, .Sidebar)
         }
         let fresh = s.current.is_empty()
-        nav(mut v, "new", "plus", "New conversation", "Ctrl+N", fresh, k, .NewIn(""))
-        nav(mut v, "search", "search", "Search", "Ctrl+K", false, k, .Search)
+        nav(mut v, "new", "plus", "New conversation", combo_of(k.keys, "new"), fresh, k, .NewIn(""))
+        nav(mut v, "search", "search", "Search", combo_of(k.keys, "switcher"), false, k, .Search)
         let news = [x.id.clone() for x in s.sessions if s.working.contains(x.id) || s.is_unread(x.id)].len()
         nav(mut v, "activity", "activity", "Activity", if news > 0 { "$news" } else { "" }, s.panel is .Activity, k,
             .Activity)

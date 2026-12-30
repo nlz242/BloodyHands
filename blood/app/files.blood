@@ -306,6 +306,11 @@ pub fn read_page(root: str, path: str) -> (Page, Option<Fresh>) needs { std.sys.
 priv fn away(program: str, args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError } {
     let c = std.sys.command(program)
     for x in args { std.sys.arg(mut c, x) }
+    spawn_away(c)?
+}
+
+/// Starts a program that this one does not wait for.
+pub fn spawn_away(c: std.sys.Command) needs { std.sys.Process } fails { std.sys.IoError } {
     let child = std.sys.spawn_io(c, std.sys.SpawnOptions {
         stdin: .Null, stdout: .Null, stderr: .MergeStdout, own_group: true, reset_sigpipe: true,
     })?

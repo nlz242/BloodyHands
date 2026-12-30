@@ -80,7 +80,7 @@ blood = ["app/commands.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 # The window's look: colours, sizes, icons, layout and the names of its pages. The side panel has no web preview
-# yet, and diffs are not shown side by side. Context says that it is not here yet.
+# yet, and diffs are not shown side by side. The usage page does not show what a plan has left.
 [[port]]
 upstream = "src/freehand/web/app.css"
 blood = ["app/theme.blood", "app/view.blood", "app/chat.blood", "app/menus.blood", "app/settings.blood"]
@@ -90,7 +90,8 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 upstream = "src/freehand/web/app.js"
 blood = [
     "app/icons.blood", "app/view.blood", "app/chat.blood", "app/conversation.blood", "app/review.blood",
-    "app/ask.blood", "app/diff.blood", "app/connections.blood",
+    "app/ask.blood", "app/diff.blood", "app/connections.blood", "app/manage.blood", "app/usage.blood",
+    "app/keys.blood", "app/notify.blood",
 ]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
@@ -202,7 +203,7 @@ upstream = "src/freehand/control.py"
 blood = ["agent/inbox.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
-# Undo, going back to a message and the record of what a turn changed. Branching a conversation is not ported.
+# Undo, going back to a message and the record of what a turn changed. Branching is in app/manage.blood.
 [[port]]
 upstream = "src/freehand/control.py"
 blood = ["app/jobs.blood", "app/turns.blood"]
@@ -212,4 +213,10 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 [[port]]
 upstream = "src/freehand/web/workbench.js"
 blood = ["app/git_page.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# As Markdown only, not as a web page.
+[[port]]
+upstream = "src/freehand/export.py"
+blood = ["app/export.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"

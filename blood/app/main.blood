@@ -54,6 +54,11 @@ priv fn window() -> u8 needs { Files, pty.PtySys, std.os.Libc, std.sys.Stdio, ui
             r.restore_slot(ix, slot)
             if shown { r.invalidate(ui.app.MAIN) }
         }
+        if r.window(ui.app.MAIN) is .Some(at) {
+            // Coming back to the window is seeing the conversation in it.
+            if s.away && at.focused && !s.current.is_empty() { s.set_unread(s.current.clone(), false) }
+            s.away = !at.focused
+        }
         use_clipboard(mut r, mut s)
         if w.run(mut s) {
             r.invalidate(ui.app.MAIN)
