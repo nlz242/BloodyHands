@@ -1,0 +1,233 @@
+/// What the Git panel shows. Every read here leaves the repository alone and runs nothing that it names.
+namespace gitflow
+
+@derive(std.Json)
+pub struct Row {
+    /// The two letters of `git status --porcelain`: the index against HEAD, and the file against the index.
+    pub index: str,
+    pub worktree: str,
+    pub path: str,
+    /// The old name of a renamed file, or "".
+    pub from: str = "",
+    /// One of the repository's content filters was turned off for this look, so the file may not really have changed.
+    pub unchecked: bool = false,
+}
+
+@derive(std.Json)
+pub struct Commit { pub id: str, pub author: str, pub age: str, pub subject: str }
+
+@derive(std.Json)
+pub struct Worktree { pub path: str, pub branch: str = "", pub head: str = "" }
+
+@derive(std.Json)
+pub struct Status {
+    /// False for a folder outside any repository, which is an ordinary place to work.
+    pub repo: bool = false,
+    pub root: str = "",
+    pub branch: str = "",
+    pub branches: Vec<str> = [],
+    pub files: Vec<Row> = [],
+    pub log: Vec<Commit> = [],
+    pub upstream: str = "",
+    pub ahead: u64 = 0,
+    pub behind: u64 = 0,
+    pub worktrees: Vec<Worktree> = [],
+    /// Where a push goes, as "remote/branch", or "" without an upstream.
+    pub push_to: str = "",
+    pub remotes: Vec<str> = [],
+    pub stashes: Vec<str> = [],
+}
+
+@derive(std.Json)
+pub struct Patch { pub patch: str, pub cut: bool = false, pub path: str = "" }
+
+const PATCH_MAX: u64 = 400_000
+
+/// The lines of a text, without an empty one for a text that is empty.
+priv fn lines_of(s: str) -> Vec<str> { [l.trim() for l in s.lines() if !l.trim().is_empty()] }
+
+/// `git status`. Submodules are compared by the commit they are at, because looking inside each would read its own
+/// configuration.
+pub fn status_rows(root: str, names: Vec<str>) -> Vec<Row>
+    needs { std.sys.Env, std.sys.Process } fails { Refused } {
+    let out = read_git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=normal",
+        "--ignore-submodules=dirty"], names)?
+    let fields = out.split("\0")
+    let rows: Vec<Row> = []
+    let i: u64 = 0
+    while i < fields.len() {
+        let f = fields[i].clone()
+        i += 1
+        if f.len() < 4 { continue }
+        let row = Row { index: f[0..1].clone(), worktree: f[1..2].clone(), path: f[3..f.len()].clone() }
+        if "RC".contains(row.index) || "RC".contains(row.worktree) {
+            if i < fields.len() { row.from = fields[i].clone() }
+            i += 1
+        }
+        rows.push(row)
+    }
+    if names.is_empty() || rows.is_empty() { return rows }
+    let asked = ["check-attr", "-z", "filter", "--"]
+    let filtered: Set<str> = Set.new()
+    let all: Vec<str> = [r.path.clone() for r in rows]
+    for group in batches(words(words(words(GIT, read_only()), no_filters(names)), asked), all)? {
+        let found = read_git(root, words(asked, group), names)?.split("\0")
+        let j: u64 = 0
+        while j + 2 < found.len() {
+            if names.contains(found[j + 2]) { let _ = filtered.insert(found[j].clone()) }
+            j += 3
+        }
+    }
+    for r in mut rows { r.unchecked = filtered.contains(r.path) && !"?D".contains(r.worktree) }
+    rows
+}
+
+/// The remote and the ref there that a push of a branch with an upstream goes to: the remote that Git pushes to, and
+/// there the branch it tracks when that has this branch's name (or push.default says so), else the same name. A branch
+/// started from origin/main tracks main, and must not be pushed onto it. None without an upstream.
+pub fn push_target(root: str, branch: str) -> Option<(str, str)> needs { std.sys.Env, std.sys.Process } {
+    if branch.is_empty() || branch.starts_with("-") { return .None }
+    let upstream = look(root, ["config", "--get", "branch.$branch.remote"])
+    if upstream.is_empty() || upstream == "." { return .None }
+    let remote = look(root, ["config", "--get", "branch.$branch.pushRemote"])
+    if remote.is_empty() { remote = look(root, ["config", "--get", "remote.pushDefault"]) }
+    if remote.is_empty() { remote = upstream.clone() }
+    let merge = look(root, ["config", "--get", "branch.$branch.merge"])
+    let own = "refs/heads/$branch"
+    if remote == upstream && merge.starts_with("refs/heads/") {
+        let style = look(root, ["config", "--get", "push.default"])
+        if merge == own || style == "upstream" || style == "tracking" { return .Some((remote, merge)) }
+    }
+    .Some((remote, own))
+}
+
+priv fn short_ref(name: str) -> str {
+    if name.starts_with("refs/heads/") { name[11..name.len()].clone() } else { name.clone() }
+}
+
+/// How far HEAD and its upstream are apart: commits only here, and commits only there.
+priv fn distance(root: str) -> (u64, u64) needs { std.sys.Env, std.sys.Process } {
+    let parts = look(root, ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]).split("\t")
+    if parts.len() != 2 { return (0, 0) }
+    (std.num.parse_u64(parts[0]) ?? 0, std.num.parse_u64(parts[1]) ?? 0)
+}
+
+pub fn worktrees(root: str) -> Vec<Worktree> needs { std.sys.Env, std.sys.Process } fails { Refused } {
+    let out: Vec<Worktree> = []
+    for line in read_git(root, ["worktree", "list", "--porcelain"])?.lines() {
+        if line.starts_with("worktree ") {
+            out.push(Worktree { path: line[9..line.len()].clone() })
+        } else if out.len() > 0 {
+            let last = out.len() - 1
+            if line.starts_with("branch ") { out[last].branch = short_ref(line[7..line.len()].clone()) }
+            if line.starts_with("HEAD ") { out[last].head = line[5..line.len()].clone() }
+        }
+    }
+    out
+}
+
+/// Everything about the repository that `cwd` is in.
+pub fn git_status(cwd: str) -> Status needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
+    let root = git_root(cwd) catch {
+        Refused { message, status } => if message.contains("not a git repository") { return Status {} } else {
+            fail Refused { message, status }
+        },
+    }
+    let branches = lines_of(read_git(root, ["for-each-ref", "--format=%(refname:short)", "refs/heads"])?)
+    let log: Vec<Commit> = []
+    if !branches.is_empty() {
+        for line in look(root, ["log", "-30", "--format=%h%x09%an%x09%ar%x09%s"]).lines() {
+            let parts = line.split("\t")
+            if parts.len() < 4 { continue }
+            log.push(Commit {
+                id: parts[0].clone(), author: parts[1].clone(), age: parts[2].clone(),
+                subject: std.text.join(parts.slice(3, parts.len()), "\t"),
+            })
+        }
+    }
+    let branch = read_git(root, ["branch", "--show-current"])?.trim()
+    let upstream = look(root, ["rev-parse", "--abbrev-ref", "@{upstream}"])
+    let (ahead, behind): (u64, u64) = if upstream.is_empty() { (0, 0) } else { distance(root) }
+    let target: Option<(str, str)> = if upstream.is_empty() { .None } else { push_target(root, branch) }
+    let push_to = if target is .Some(t) { "${t.0}/${short_ref(t.1)}" } else { "" }
+    Status {
+        repo: true, files: status_rows(root, filters(root))?, worktrees: worktrees(root)?,
+        remotes: lines_of(read_git(root, ["remote"])?), stashes: lines_of(read_git(root, ["stash", "list"])?),
+        root, branch, branches, log, upstream, ahead, behind, push_to,
+    }
+}
+
+priv fn has_control(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) < 32 { return true } }
+    false
+}
+
+/// A path as Git names it, below `root`. Git tracks a link itself, so the link is not followed, but one on the way
+/// would lead out of the repository.
+pub fn git_entry(root: str, raw: str) -> str needs { std.sys.Fs } fails { Refused } {
+    require(!has_control(raw), "Invalid path.")?
+    let plain = if std.os.target() is .Windows { raw.replace("\\", "/") } else { raw.clone() }
+    let parts: Vec<str> = [p.clone() for p in plain.split("/") if !p.is_empty() && p != "."]
+    let outside = plain.starts_with("/") || parts.contains("..")
+        || (std.os.target() is .Windows && plain.contains(":"))
+    require(!outside, "That path is outside this working folder.", 403)?
+    if parts.is_empty() { return "." }
+    let at = root.clone()
+    for i in 0..parts.len() - 1 {
+        at = join(at, parts[i])
+        // Where nothing is, nothing leads elsewhere: a deleted file's folder can be gone too.
+        let info = std.sys.Fs.stat(at) catch { std.sys.IoError { .. } => break }
+        require(info.kind is .Dir, "Git does not traverse symbolic links.", 403)?
+    }
+    std.text.join(parts, "/")
+}
+
+priv fn patch_of(patch: str, path: str) -> Patch {
+    Patch { patch: beginning(patch, PATCH_MAX), cut: patch.len() > PATCH_MAX, path: path.clone() }
+}
+
+/// What a commit changed.
+pub fn commit_patch(cwd: str, id: str) -> Patch
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
+    require(id.len() >= 4 && id.len() <= 64 && is_hex(id), "Invalid commit ID.")?
+    let root = git_root(cwd)?
+    patch_of(read_git(root, ["show", "--no-ext-diff", "--no-textconv", "--no-color", id.clone(), "--"], filters(root))?, "")
+}
+
+pub fn is_hex(s: str) -> bool {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { return false }
+    }
+    !s.is_empty()
+}
+
+/// What changed in one file or folder: in the index (`staged`), or since then. An untracked file is shown whole.
+pub fn file_patch(cwd: str, raw: str, staged: bool, untracked: bool) -> Patch
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
+    let root = git_root(cwd)?
+    let path = git_entry(root, raw)?
+    if untracked { return patch_of(new_file(join(root, path))?, path) }
+    let args: Vec<str> = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=dirty"]
+    if staged { args.push("--cached") }
+    args.push("--")
+    args.push(path.clone())
+    patch_of(read_git(root, args, filters(root))?, path)
+}
+
+priv fn new_file(file: str) -> str needs { std.sys.Fs } fails { Refused } {
+    let info = std.sys.Fs.stat(file) catch {
+        std.sys.IoError { .. } => fail refused("That path no longer exists.", 404),
+    }
+    let unreadable = "This file cannot be read."
+    if info.kind is .Symlink {
+        let to = std.sys.Fs.read_link(file) catch { std.sys.IoError { .. } => fail refused(unreadable) }
+        return "+$to"
+    }
+    require(info.kind is .File && info.len <= 1_000_000, "This file is too large to show as a diff.")?
+    let body = std.sys.Fs.read_text(file) catch {
+        std.Malformed { .. } => return "Binary file. Open the file preview instead.",
+        std.sys.IoError { .. } => fail refused(unreadable),
+    }
+    std.text.join(["+$l" for l in body.lines()], "\n")
+}

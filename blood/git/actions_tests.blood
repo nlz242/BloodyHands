@@ -1,0 +1,89 @@
+namespace gitflow
+
+test "the panel's buttons" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("actions")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let work = place(t, "work")?
+        let home = place(t, "home")?
+        let _ = sh(work, ["init", "-q", "-b", "main"])?
+        identify(work)?
+        put(work, "a.txt", "one\n")?
+        let _ = act_on(home, work, Request { action: "stage", paths: ["a.txt"] })?
+        assert git_status(work)?.files[0].index == "A"
+        // Nothing has been committed yet, which `git restore --staged` cannot handle.
+        let _ = act_on(home, work, Request { action: "unstage", paths: ["a.txt"] })?
+        assert git_status(work)?.files[0].index == "?"
+        assert why(try act_on(home, work, Request { action: "commit-all", message: " " })) == "Write a commit message."
+        let _ = act_on(home, work, Request { action: "commit-all", message: "first" })?
+        put(work, "a.txt", "two\n")?
+        let discard = Request { action: "discard", paths: ["a.txt"] }
+        assert why(try act_on(home, work, discard)).starts_with("Confirm")
+        discard.confirmed = true
+        let _ = act_on(home, work, discard)?
+        assert read(work, "a.txt") == "one\n"
+        let _ = act_on(home, work, Request { action: "branch", branch: "topic" })?
+        assert git_status(work)?.branch == "topic"
+        let _ = act_on(home, work, Request { action: "switch", branch: "main" })?
+        let _ = act_on(home, work, Request { action: "branch-delete", branch: "topic", confirmed: true })?
+        assert git_status(work)?.branches == ["main"]
+        put(work, "new.txt", "x\n")?
+        let _ = act_on(home, work, Request { action: "stash" })?
+        assert !there(work, "new.txt") && git_status(work)?.stashes.len() == 1
+        let _ = act_on(home, work, Request { action: "stash-pop" })?
+        assert there(work, "new.txt")
+        assert !answer(home, work, Request { action: "gc" }).ok
+        assert why(try act_on(home, work, Request { action: "push" })) == "Confirm the push."
+    }
+}
+
+test "a worktree in use is not removed" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("actions")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let work = place(t, "work")?
+        repo(work)?
+        let made = act_on(place(t, "home")?, work, Request { action: "worktree-add", branch: "side" })?.path
+        let ask = Request { action: "worktree-remove", path: made.clone(), confirmed: true, in_use: [made.clone()] }
+        assert why(try act_on("", work, ask)).contains("trash")
+        ask.in_use = []
+        put(made, "a.txt", "changed\n")?
+        assert !why(try act_on("", work, ask)).is_empty() && there(made, "a.txt")
+        let _ = sh(made, ["checkout", "-q", "--", "a.txt"])?
+        let _ = act_on("", work, ask)?
+        assert !there(made, "a.txt")
+        assert why(try act_on("", work, Request { action: "worktree-remove", path: work.clone(), confirmed: true }))
+            == "Cannot remove the current worktree."
+    }
+}
+
+test "a link is staged itself and one on the way is refused" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("actions")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let work = place(t, "work")?
+        let outside = place(t, "outside")?
+        put(outside, "secret.txt", "s\n")?
+        repo(work)?
+        std.sys.Fs.symlink(outside, join(work, "link"))?
+        let _ = act_on("", work, Request { action: "stage", paths: ["link"] })?
+        assert git_status(work)?.files[0].path == "link"
+        assert why(try act_on("", work, Request { action: "stage", paths: ["link/secret.txt"] })).contains("symbolic")
+        assert file_patch(work, "link", false, true)?.patch == "+$outside"
+    }
+}
+
+test "addresses of remotes that may be added" {
+    for good in ["https://github.com/me/proj.git", "git@github.com:me/proj.git", "https://host:8443/x"] {
+        assert remote_address(good)
+    }
+    for bad in ["ext::sh -c id", "https://me:pw@host/x", "--upload-pack=x", "/tmp/x", "-o@host:x", "file:///x"] {
+        assert !remote_address(bad)
+    }
+}
+
+test "a request read from JSON can leave out what it does not use" {
+    let r: Request = std.json.decode("{\"action\": \"push\", \"expect\": \"origin/main\", \"confirmed\": true}")?
+    assert r.confirmed && r.expect == .Some("origin/main") && r.upstream.is_none() && r.paths.is_empty()
+}

@@ -1,0 +1,244 @@
+namespace gitflow
+
+/// A folder for one test, with its links followed as Git reports it.
+priv fn place(t: std.r#test.TempDir, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = join(real(t.path()), name)
+    std.sys.Fs.make_dir_all(dir)?
+    dir
+}
+
+priv fn put(dir: str, name: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = join(dir, name)
+    std.sys.Fs.make_dir_all(parent(path))?
+    std.sys.write_text(path, body)?
+}
+
+priv fn read(dir: str, name: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(join(dir, name)) catch { _ => "(missing)" }
+}
+
+priv fn there(dir: str, name: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(join(dir, name)) ?? false }
+
+/// Git with none of the machine's own identity or hooks.
+priv fn sh(dir: str, args: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails { Refused } { git(dir, args)? }
+
+priv fn identify(dir: str) needs { std.sys.Env, std.sys.Process } fails { Refused } {
+    let _ = sh(dir, ["config", "user.name", "Test"])?
+    let _ = sh(dir, ["config", "user.email", "test@example.invalid"])?
+    let _ = sh(dir, ["config", "commit.gpgsign", "false"])?
+    let _ = sh(dir, ["config", "core.autocrlf", "false"])?
+}
+
+priv fn repo(dir: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    let _ = sh(dir, ["init", "-q", "-b", "main"])?
+    identify(dir)?
+    put(dir, "a.txt", "one\n")?
+    let _ = sh(dir, ["add", "."])?
+    let _ = sh(dir, ["commit", "-qm", "initial"])?
+}
+
+priv fn with_remote(dir: str, remote: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    repo(dir)?
+    let _ = sh(remote, ["init", "-q", "--bare", "-b", "main"])?
+    let _ = sh(dir, ["remote", "add", "origin", remote.clone()])?
+    let _ = sh(dir, ["push", "-q", "-u", "origin", "main"])?
+}
+
+/// The message of what was refused, or "" when nothing was.
+priv fn why(r: Result<Done, Refused>) -> str { match r { .Ok(_) => "", .Err(e) => e.message.clone() } }
+
+test "the quick action follows the branch" {
+    let base = Summary { repo: true, branch: "feature", remote: "origin", upstream: "origin/x", base: "main" }
+    let open: Option<PullRequest> = .Some(PullRequest { state: "OPEN" })
+    let cases: Vec<(Summary, str)> = [
+        (Summary {}, ""),
+        (Summary { branch: "", changes: 1, ..base.clone() }, ""),
+        (Summary { changes: 2, remote: "", ..base.clone() }, "commit"),
+        (Summary { changes: 2, behind: 1, ..base.clone() }, "commit"),
+        (Summary { changes: 2, branch: "main", ..base.clone() }, "commit-push"),
+        (Summary { changes: 2, ..base.clone() }, "commit-push-pr"),
+        (Summary { changes: 2, pr: open.clone(), ..base.clone() }, "commit-push"),
+        (Summary { behind: 3, ..base.clone() }, "pull"),
+        (Summary { behind: 3, ahead: 1, ..base.clone() }, ""),
+        (Summary { ahead: 1, branch: "main", ..base.clone() }, "push"),
+        (Summary { ahead: 1, ..base.clone() }, "push-pr"),
+        (Summary { pr: open.clone(), ..base.clone() }, "view-pr"),
+        (base.clone(), "pr"),
+        (Summary { branch: "main", ..base.clone() }, ""),
+    ]
+    for (s, expected) in cases {
+        let found = quick_action(s)
+        assert found.action == expected
+        assert !found.label.is_empty()
+        assert !expected.is_empty() || !found.hint.is_empty()
+    }
+}
+
+test "the web addresses of remotes" {
+    assert web_url("git@github.com:me/proj.git") == "https://github.com/me/proj"
+    assert web_url("https://github.com/me/proj.git") == "https://github.com/me/proj"
+    assert web_url("https://someone:secret@github.com/me/proj") == "https://github.com/me/proj"
+    assert web_url("ssh://git@gitlab.example.com:22/team/proj.git") == "https://gitlab.example.com/team/proj"
+    assert web_url("/some/local/path") == ""
+    assert web_url("file:///some/local/path") == ""
+}
+
+test "a commit and a push, and only to the target that was confirmed" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("flow")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let work = place(t, "work")?
+        let remote = place(t, "remote.git")?
+        with_remote(work, remote)?
+        put(work, "b.txt", "two\n")?
+        let s = summary(work, false)?
+        assert s.branch == "main" && s.changes == 1 && s.changed == ["b.txt"]
+        assert s.quick.action == "commit-push" && s.push_to == "origin/main" && s.base == "main" && !s.worktree
+        let _ = commit_all(work, "add b")?
+        let moved = try push(work, .None, .Some("origin/other"))
+        assert moved is .Err(e) && e.status == 409
+        let _ = push(work, .None, .Some("origin/main"))?
+        assert sh(remote, ["log", "--format=%s", "-1", "main"])?.trim() == "add b"
+        let _ = sh(work, ["switch", "-q", "-c", "feature"])?
+        put(work, "c.txt", "three\n")?
+        assert summary(work, false)?.quick.action == "commit-push-pr"
+    }
+}
+
+test "a branch started from origin/main is not pushed onto main unless push.default says so" {
+    provide { std.sys.Host } {
+        for (style, into) in [("", "feature"), ("upstream", "main")] {
+            let t = std.r#test.TempDir.with_prefix("flow")?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let work = place(t, "work")?
+            let remote = place(t, "remote.git")?
+            with_remote(work, remote)?
+            let _ = sh(work, ["switch", "-q", "-c", "feature", "--track", "origin/main"])?
+            if !style.is_empty() { let _ = sh(work, ["config", "push.default", style.clone()])? }
+            put(work, "a.txt", "two\n")?
+            let _ = sh(work, ["commit", "-qam", "feature work"])?
+            let shown = summary(work, false)?.push_to
+            assert shown == "origin/$into"
+            let _ = push(work, .None, .Some(shown.clone()))?
+            assert sh(remote, ["log", "-1", "--format=%s", into.clone()])?.trim() == "feature work"
+            assert sh(work, ["rev-parse", "--abbrev-ref", "@{upstream}"])?.trim() == shown
+            if into == "feature" { assert sh(remote, ["log", "-1", "--format=%s", "main"])?.trim() == "initial" }
+        }
+    }
+}
+
+test "a push rejects a branch that Git would read as an option" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("flow")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let work = place(t, "work")?
+        repo(work)?
+        let _ = sh(work, ["update-ref", "refs/heads/--example", "HEAD"])?
+        let _ = sh(work, ["symbolic-ref", "HEAD", "refs/heads/--example"])?
+        let _ = sh(work, ["remote", "add", "origin", "."])?
+        assert (try push(work)) is .Err(e) && e.message == "Invalid branch name."
+        assert (try push(work, .Some("origin"))) is .Err(f) && f.message == "Invalid branch name."
+        assert (try remote_name("--all", ["--all"])).is_err()
+        assert (try remote_name("other", ["origin"])).is_err()
+    }
+}
+
+test "a worktree has its own branch and merges back only when both sides are clean" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("flow")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let main = place(t, "project")?
+        let home = place(t, "home")?
+        repo(main)?
+        let work = new_worktree(home, main, "fh/task")?.path
+        assert work.contains("fh-task-")
+        assert sh(work, ["branch", "--show-current"])?.trim() == "fh/task"
+        assert why(try new_worktree(home, main, "fh/task")).contains("already exists")
+        assert !why(try new_worktree(home, main, "--force")).is_empty()
+        put(work, "a.txt", "from the worktree\n")?
+        let s = summary(work, false)?
+        assert s.worktree && same_path(s.main, main)
+        assert why(try merge_back(work)).contains("Commit the worktree")
+        let _ = sh(work, ["commit", "-qam", "work"])?
+        put(main, "a.txt", "edited meanwhile\n")?
+        assert why(try merge_back(work)).contains("uncommitted changes")
+        let _ = sh(main, ["checkout", "-q", "--", "a.txt"])?
+        assert merge_back(work)?.into == "main"
+        assert read(main, "a.txt") == "from the worktree\n"
+        assert git_status(main)?.worktrees.len() == 2
+    }
+}
+
+test "a merge that conflicts is undone" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("flow")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let main = place(t, "project")?
+        repo(main)?
+        let work = new_worktree(place(t, "home")?, main, "task")?.path
+        put(work, "a.txt", "theirs\n")?
+        let _ = sh(work, ["commit", "-qam", "theirs"])?
+        put(main, "a.txt", "ours\n")?
+        let _ = sh(main, ["commit", "-qam", "ours"])?
+        assert why(try merge_back(work)).contains("it was undone")
+        assert read(main, "a.txt") == "ours\n"
+        assert sh(main, ["status", "--porcelain"])? == ""
+    }
+}
+
+test "the status names files as they are, renames included" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("flow")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let work = place(t, "work")?
+        assert !git_status(work)?.repo
+        repo(work)?
+        put(work, "notes 说明.md", "x\n")?
+        let _ = sh(work, ["mv", "a.txt", "b.txt"])?
+        let s = git_status(work)?
+        assert s.repo && s.branch == "main" && s.branches == ["main"]
+        assert s.log.len() == 1 && s.log[0].subject == "initial" && s.log[0].author == "Test"
+        assert s.files.len() == 2
+        assert s.files[0].path == "b.txt" && s.files[0].from == "a.txt" && s.files[0].index == "R"
+        assert s.files[1].path == "notes 说明.md" && s.files[1].index == "?"
+        let decoded: Status = std.json.decode(std.json.encode(s))?
+        assert decoded.files[1].path == "notes 说明.md"
+    }
+}
+
+test "patches of files and commits" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("flow")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let work = place(t, "work")?
+        repo(work)?
+        put(work, "a.txt", "two\n")?
+        put(work, "new.txt", "x\ny\n")?
+        assert file_patch(work, "a.txt", false, false)?.patch.contains("-one\n+two\n")
+        assert file_patch(work, "a.txt", true, false)?.patch == ""
+        assert file_patch(work, "new.txt", false, true)?.patch == "+x\n+y"
+        let id = git_status(work)?.log[0].id
+        assert commit_patch(work, id)?.patch.contains("+one")
+        assert (try commit_patch(work, "--output=x")).is_err()
+        assert (try file_patch(work, "../secret", false, true)) is .Err(e) && e.status == 403
+    }
+}
+
+test "looking at a repository runs nothing that its configuration names" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("flow")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let work = place(t, "work")?
+        repo(work)?
+        put(work, ".gitattributes", "*.txt filter=evil\n")?
+        let _ = sh(work, ["config", "filter.evil.clean", "touch ran; cat"])?
+        let _ = sh(work, ["config", "core.fsmonitor", "touch ran; false"])?
+        put(work, "a.txt", "two\n")?
+        let s = git_status(work)?
+        let _ = summary(work, false)?
+        let _ = file_patch(work, "a.txt", false, false)?
+        assert !there(work, "ran")
+        for r in s.files { assert r.unchecked == (r.path == "a.txt") }
+    }
+}

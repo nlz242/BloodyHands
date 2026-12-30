@@ -1,0 +1,195 @@
+/// Running Git, and what a repository's own configuration may not make it do.
+namespace gitflow
+
+pub bundle gitflow.Machine = { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random }
+
+/// Why something was not done, in words for the person. 400: the request is wrong; 403: outside the folder; 404: gone;
+/// 409: the repository's state does not allow it.
+pub struct Refused { pub message: str, pub status: u64 = 400 }
+
+pub fn refused(message: str, status: u64 = 400) -> Refused { Refused { message: message.clone(), status } }
+
+pub fn require(condition: bool, message: str, status: u64 = 400) fails { Refused } {
+    if !condition { fail refused(message, status) }
+}
+
+/// `core.fsmonitor` in a project's configuration names a command that Git would run.
+const GIT: [str; 5] = ["git", "-c", "core.fsmonitor=false", "-c", "credential.interactive=false"]
+const LONG_S: u64 = 120
+
+/// What reading a repository never needs, and what its configuration could otherwise make a read start: hooks (a status
+/// that refreshes the index runs post-index-change) and a signature check (log.showSignature runs gpg.program). A
+/// refresh only reads, so it takes no optional lock and writes no index either.
+priv fn read_only() -> Vec<str> {
+    let nowhere = if std.os.target() is .Windows { "nul" } else { "/dev/null" }
+    ["--no-optional-locks", "-c", "core.hooksPath=$nowhere", "-c", "log.showSignature=false"]
+}
+
+/// This process's environment without the variables that would point Git at another repository.
+priv fn clean_env() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for e in std.sys.Env.vars_bytes() {
+        let key = std.text.from_utf8_lossy(e.key.view_of())
+        if !std.text.ascii_upper_str(key).starts_with("GIT_") {
+            out.push("$key=${std.text.from_utf8_lossy(e.value.view_of())}")
+        }
+    }
+    out
+}
+
+/// Runs a program in `cwd` and returns what it printed. `literal`: Git takes paths as they are, not as patterns.
+pub fn run(cwd: str, args: Vec<str>, seconds: u64 = 20, literal: bool = true) -> str
+    needs { std.sys.Env, std.sys.Process } fails { Refused } {
+    let c = std.sys.command(args[0])
+    for i in 1..args.len() { std.sys.arg(mut c, args[i]) }
+    std.sys.in_dir(mut c, cwd)
+    std.sys.timeout(mut c, seconds * 1_000_000_000)
+    let env = clean_env()
+    if literal { env.push("GIT_LITERAL_PATHSPECS=1") }
+    env.push("GIT_TERMINAL_PROMPT=0")
+    c.env = .Some(move env)
+    let late = "The operation timed out. Check the terminal before trying it again."
+    let out = std.sys.Process.run_status(c) catch {
+        std.sys.IoError { kind, .. } => if kind is .TimedOut { fail refused(late, 409) } else {
+            fail refused("Could not start ${args[0]}. Is it installed?", 409)
+        },
+    }
+    if out.timed_out { fail refused(late, 409) }
+    if !succeeded(out.status) {
+        let said = if !out.stderr.is_empty() { out.stderr } else { out.stdout }
+        fail refused(if said.is_empty() { "The operation failed." } else { ending(said, 4000) }, 409)
+    }
+    beginning(out.stdout, 1_000_000)
+}
+
+pub fn succeeded(status: std.sys.Exit) -> bool { status is .Code { code } && code == 0 }
+
+/// The first bytes of a text, without cutting a character.
+pub fn beginning(s: str, bytes: u64) -> str {
+    if s.len() <= bytes { s.clone() } else { s[0..s.floor_char_boundary(bytes)].clone() }
+}
+
+priv fn ending(s: str, bytes: u64) -> str {
+    if s.len() <= bytes { s.clone() } else { s[s.floor_char_boundary(s.len() - bytes)..s.len()].clone() }
+}
+
+priv fn words(parts: [str], more: [str] = []) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in parts { out.push(p.clone()) }
+    for p in more { out.push(p.clone()) }
+    out
+}
+
+/// Git for what the person asked for (a commit, a push, a merge): their hooks, signing and credentials apply.
+pub fn git(cwd: str, args: Vec<str>, seconds: u64 = 20) -> str
+    needs { std.sys.Env, std.sys.Process } fails { Refused } {
+    run(cwd, words(GIT, args), seconds)?
+}
+
+/// The content filters that Git is configured with here (filter.<name>.clean, smudge or process), from any
+/// configuration file.
+pub fn filters(cwd: str) -> Vec<str> needs { std.sys.Env, std.sys.Process } {
+    let asked = words(GIT, ["config", "-z", "--includes", "--get-regexp", "^filter\\."])
+    let found = run(cwd, asked, 5) catch { Refused { .. } => return [] }
+    let names: Vec<str> = []
+    for entry in found.split("\0") {
+        let key = entry.split("\n")[0].clone()
+        if !key.starts_with("filter.") { continue }
+        let end = last_index(key, ".")
+        if end <= 6 { continue }
+        let name = key[7..end].clone()
+        if !names.contains(name) { names.push(name) }
+    }
+    names.sort()
+    names
+}
+
+/// Where `part` last begins in `s`, or 0.
+priv fn last_index(s: str, part: str) -> u64 {
+    let at: u64 = 0
+    let from: u64 = 0
+    while from < s.len() {
+        let found = s.find_from(part, from) ?? s.len()
+        if found < s.len() { at = found }
+        from = found + 1
+    }
+    at
+}
+
+priv fn no_filters(names: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in names {
+        for setting in ["clean=", "smudge=", "process=", "required=false"] {
+            out.push("-c")
+            out.push("filter.$name.$setting")
+        }
+    }
+    out
+}
+
+/// Git that only reads, for what the panels show by themselves: no command that the repository's configuration names is
+/// run. Content filters are turned off, so a file that one of them would convert may look changed; `status_rows` marks
+/// such files as not checked rather than guess.
+pub fn read_git(cwd: str, args: Vec<str>, names: Vec<str> = []) -> str
+    needs { std.sys.Env, std.sys.Process } fails { Refused } {
+    run(cwd, words(words(words(GIT, read_only()), no_filters(names)), args))?
+}
+
+/// A read whose failure means that there is nothing to show.
+priv fn look(root: str, args: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } {
+    let out = read_git(root, args) catch { Refused { .. } => return "" }
+    out.trim()
+}
+
+/// A path with its links followed, written as the system does.
+pub fn real(path: str) -> str needs { std.sys.Fs } {
+    let found = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => path.clone() }
+    if std.os.target() is .Windows { found.replace("/", "\\") } else { found }
+}
+
+pub fn same_path(a: str, b: str) -> bool {
+    if !(std.os.target() is .Windows) { return a == b }
+    std.text.ascii_lower_str(a.replace("/", "\\")) == std.text.ascii_lower_str(b.replace("/", "\\"))
+}
+
+pub fn join(a: str, b: str) -> str { std.path.join_in(std.path.host_flavor(), a, b) }
+pub fn parent(path: str) -> str { std.path.parent_in(std.path.host_flavor(), path) ?? "" }
+pub fn name_of(path: str) -> str { std.path.file_name_in(std.path.host_flavor(), path) ?? "" }
+
+/// The top of the repository that `cwd` is in.
+pub fn git_root(cwd: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
+    real(read_git(cwd, ["rev-parse", "--show-toplevel"])?.trim())
+}
+
+/// Splits paths into groups that fit on one command line. Windows takes 32767 characters, after quoting.
+pub fn batches(prefix: Vec<str>, paths: Vec<str>) -> Vec<Vec<str>> fails { Refused } {
+    let windows = std.os.target() is .Windows
+    let used: u64 = 0
+    for p in prefix { used += quoted_length(p) }
+    let available: u64 = if windows { 32767 - std.num.min(used, 32767) } else { std.u64.MAX }
+    let groups: Vec<Vec<str>> = []
+    let group: Vec<str> = []
+    let room = available
+    for p in paths {
+        let size = quoted_length(p)
+        if size > available {
+            fail refused("A path is too long for Git on Windows. Shorten the working or session folder path.", 409)
+        }
+        if group.len() >= 200 || size > room {
+            groups.push(move group)
+            group = []
+            room = available
+        }
+        room -= size
+        group.push(p.clone())
+    }
+    if !group.is_empty() { groups.push(move group) }
+    groups
+}
+
+/// At most how many UTF-16 units an argument takes, with quotes, escapes and the space after it.
+priv fn quoted_length(arg: str) -> u64 {
+    let n = arg.len() + 3
+    for i in 0..arg.len() { if arg.byte(i) == '"' || arg.byte(i) == '\\' { n += 1 } }
+    n
+}
