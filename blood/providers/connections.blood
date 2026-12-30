@@ -339,12 +339,12 @@ pub fn session_settings(c: Connection, model: str) -> std.json.Value {
 }
 
 /// The models that a connection's service offers now. Waits for the service, so call it outside the window's process.
-pub fn models_of(home: str, c: Connection) -> Vec<str>
+pub fn models_of(home: str, c: Connection) -> agent.Offer
     needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll,
             std.sys.Process }
     fails { agent.Attempt, agent.SignInError, std.sys.IoError } {
-    if !c.models.is_empty() { return c.models.clone() }
-    if c.provider() == agent.COPILOT { return copilot_models(home)? }
+    if !c.models.is_empty() { return agent.Offer { names: c.models.clone() } }
+    if c.provider() == agent.COPILOT { return agent.Offer { names: copilot_models(home)? } }
     let cfg = session_settings(c, "")
     if agent.plan_signs(cfg, home) {
         return agent.list_models(c.address(), agent.access_token(home, false)?)?

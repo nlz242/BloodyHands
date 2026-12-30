@@ -70,8 +70,6 @@ priv fn path_end(path: str) -> str {
     "…${path[skip..path.len()]}"
 }
 
-pub fn names_of_efforts() -> Vec<str> { [EFFORT_NAMES[i].clone() for i in 0..EFFORT_NAMES.len()] }
-
 priv fn place_menu(s: State, k: Look, mut v: ui.View<Msg>) {
     let (left, wide) = column(s, v.width())
     let top = HEADER_H + slack(s, mut v) + 71.0 + 40.0 + 40.0

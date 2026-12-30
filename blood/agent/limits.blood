@@ -1,0 +1,139 @@
+/// What each model takes: how much it can have in view, and which reasoning efforts. From upstream's own table first,
+/// then from the one that model_data.py copies.
+namespace agent
+
+priv const OWN_WINDOWS: str = """
+    1050000 gpt-6.2-astra gpt-6.2-sol gpt-6.1-terra
+    500000 gpt-6.1-sol grok-4.7 grok-4.6 grok-4.5
+    272000 gpt-6-astra gpt-6-sol gpt-6-luna gpt-5.6-sol gpt-5.6-terra gpt-5.6-luna
+    1000000 claude-fable-5-2 claude-fable-5-1 claude-fable-5 claude-opus-5-5 claude-opus-5 claude-opus-4-8
+    1000000 claude-opus-4-7 claude-opus-4-6 claude-sonnet-4-6 claude-sonnet-5-5 claude-sonnet-5 claude-haiku-5-5
+    1000000 qwen4-max qwen3.8-max qwen3.8-flash MiniMax-M3 minimax-m3
+    200000 claude-haiku-4-5 claude-sonnet-4-5 claude-opus-4-5 glm-5 glm-4.7
+    1048576 gemini-4-neon gemini-4-hydrogen gemini-4-carbon gemini-4-argon gemini-3.8-flash gemini-3.1-pro-preview
+    1048576 gemini-2.5-pro gemini-2.5-flash deepseek-v4-pro deepseek-v4.1-flash deepseek-v4-flash kimi-k3.1-pro
+    1048576 kimi-k3 glm-5.3 glm-5.3-flash MiniMax-M3.1-Flash minimax-m3.1-flash mistral-large-4 mistral-large-4-0
+    128000 deepseek-chat deepseek-reasoner
+    262144 kimi-k2.7-code kimi-k2.6 devstral-2512
+    131072 gpt-oss-120b
+    256000 grok-4
+    """
+
+/// Every level of reasoning effort, in order. "none" turns thinking off where a model allows that.
+pub const LEVELS: str = "none low medium high xhigh max"
+/// What a model is offered when nobody published its levels.
+priv const USUAL_LEVELS: str = "low medium high xhigh max"
+priv const MOST_TOKENS: u64 = 100000000
+
+/// The value of the line that has `name`, or "".
+priv fn value_for(table: str, name: str) -> str {
+    if name.is_empty() || name.contains(" ") { return "" }
+    for line in table.lines() {
+        if !line.contains(name) { continue }
+        let parts = line.trim().split(" ")
+        for i in 1..parts.len() { if parts[i] == name { return parts[0].clone() } }
+    }
+    ""
+}
+
+priv fn tokens(raw: str) -> u64 { std.num.parse_u64(raw) ?? 0 }
+
+/// How many tokens a model can have in view, or 0 when that is not known.
+pub fn known_window(model: str) -> u64 {
+    let base = base_model(model)
+    for name in [model.clone(), base.clone(), std.text.lower(base)] {
+        let n = tokens(value_for(OWN_WINDOWS, name))
+        if n > 0 { return n }
+    }
+    let n = tokens(value_for(MODEL_WINDOWS, model))
+    if n > 0 { n } else { tokens(value_for(MODEL_WINDOWS, base)) }
+}
+
+/// The names that a service's levels are kept under. Several can serve one host.
+priv fn service_names(host: str) -> Vec<str> {
+    let known: Vec<(str, str)> = [
+        ("api.openai.com", "openai"), ("chatgpt.com", "openai"), ("api.anthropic.com", "anthropic"),
+        ("generativelanguage.googleapis.com", "google"), ("api.x.ai", "xai"), ("api.groq.com", "groq"),
+        ("api.mistral.ai", "mistral"), ("amazonaws.com", "amazon-bedrock"), ("openai.azure.com", "azure"),
+        ("services.ai.azure.com", "azure-cognitive-services"), ("services.ai.azure.com", "azure"),
+        ("aiplatform.googleapis.com", "google-vertex"), ("aiplatform.googleapis.com", "google-vertex-anthropic"),
+    ]
+    let out: Vec<str> = [name.clone() for (suffix, name) in known if host == suffix || host.ends_with(".$suffix")]
+    out.push(host.clone())
+    out
+}
+
+/// The levels that a service publishes for a model: empty when they cannot be set, None when nothing is known.
+pub fn known_efforts(api_base: str, model: str) -> Option<Vec<str>> {
+    let host = host_of(api_base)
+    if host.is_empty() || model.is_empty() { return .None }
+    let plain = model.split("@")[0].clone()
+    let parts = plain.split("/")
+    let last = parts[parts.len() - 1].clone()
+    for service in service_names(host) {
+        let at = MODEL_EFFORTS.find("@$service\n") ?? MODEL_EFFORTS.len()
+        // A model's name can hold "@" as well, so the service must stand alone on its line.
+        if at == MODEL_EFFORTS.len() || (at > 0 && MODEL_EFFORTS[at - 1..at] != "\n") { continue }
+        let rest = MODEL_EFFORTS[at + service.len() + 2..MODEL_EFFORTS.len()]
+        let section = rest[0..rest.find("\n@") ?? rest.len()]
+        for name in [model.clone(), plain.clone(), last.clone(), "$plain@default"] {
+            let found = value_for(section, name)
+            if found == "-" { return .Some([]) }
+            if !found.is_empty() { return .Some([x.clone() for x in found.split(",")]) }
+        }
+    }
+    .None
+}
+
+/// The levels to offer for a model at a service: none when they cannot be set.
+pub fn efforts_for(api_base: str, model: str) -> Vec<str> {
+    known_efforts(api_base, model) ?? USUAL_LEVELS.split(" ")
+}
+
+priv fn level_of(name: str) -> i64 {
+    let all = LEVELS.split(" ")
+    for i in 0..all.len() { if all[i] == name { return i.to_i64() } }
+    3
+}
+
+/// The offered level nearest to `effort`, a higher one on a tie. Thinking is never turned off in its place.
+pub fn fit_effort(effort: str, offered: Vec<str>) -> str {
+    if offered.is_empty() || offered.contains(effort) { return effort.clone() }
+    let best = ""
+    let least: i64 = 100
+    for x in offered {
+        if x == "none" { continue }
+        let apart = level_of(x) - level_of(effort)
+        let far = if apart < 0 { 0 - apart } else { apart }
+        if far < least || (far == least && level_of(x) > level_of(best)) { best = x.clone(); least = far }
+    }
+    if best.is_empty() { "none" } else { best }
+}
+
+/// What changes in a conversation's settings when it uses `model`: its limits, and an effort that it takes. `reported`
+/// is the window that its service told, or 0. Only what the person set for the connection or the model comes first.
+pub fn model_changes(cfg: std.json.Value, model: str, reported: u64) -> std.json.Value {
+    // Copilot's "auto" picks a model by itself; it is not the model of that name.
+    let routed = field(cfg, "provider") == COPILOT && model == "auto"
+    let usual = child(cfg, "model_defaults")
+    let own = child(cfg, "model_options")
+    let out = std.json.object().finish()
+    if truthy(own) {
+        for k in "context_window max_output_tokens image_max_bytes request_extra service_tier".split(" ") {
+            put(mut out, k, child(usual, k))
+        }
+        put(mut out, "reasoning_effort", if has(usual, "reasoning_effort") { child(usual, "reasoning_effort") } else {
+            text("high")
+        })
+        let mine = child(own, model)
+        for k in keys_of(mine) { if !child(mine, k).is_null() { put(mut out, k, child(mine, k)) } }
+    } else { put(mut out, "context_window", child(usual, "context_window")) }
+    if !truthy(child(out, "context_window")) {
+        let n = if routed { 0 } else if reported > 0 && reported <= MOST_TOKENS { reported } else { known_window(model) }
+        if n > 0 || !routed || !truthy(own) { put(mut out, "context_window", if n > 0 { count(n) } else { .Null }) }
+    }
+    let effort = if has(out, "reasoning_effort") { field(out, "reasoning_effort") } else { field(cfg, "reasoning_effort") }
+    let fitted = fit_effort(effort, efforts_for(field(cfg, "api_base"), model))
+    if fitted != effort { put(mut out, "reasoning_effort", text(fitted)) }
+    out
+}

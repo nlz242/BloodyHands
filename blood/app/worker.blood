@@ -106,7 +106,8 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
                 let offered = if s.links.answer(s.links.active) is .Some(x) { x.models.clone() } else { [] }
                 s.settings.found = if offered.contains(model) { model.clone() } else { "" }
                 s.settings.model = model.clone()
-                s.settings.effort = effort.clone()
+                let levels = agent.efforts_for(s.settings.api_base, model)
+                s.settings.effort = agent.fit_effort(effort, levels)
                 save_settings(s.home, s.settings)?
                 do_links(mut s, .Read, 0)
             } else {

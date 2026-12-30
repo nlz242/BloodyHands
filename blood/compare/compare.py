@@ -579,6 +579,46 @@ def compare_prices(binary):
     return None
 
 
+def compare_models(binary):
+    """What a conversation takes over from its model. Every model has the same table behind it, so some of them do."""
+    from freehand import modelmetadata, session
+    addresses = {"openai": "https://api.openai.com/v1", "anthropic": "https://api.anthropic.com",
+                 "google": "https://generativelanguage.googleapis.com/v1beta/openai", "xai": "https://api.x.ai/v1",
+                 "amazon-bedrock": "https://bedrock-runtime.eu-west-1.amazonaws.com/openai/v1",
+                 "azure": "https://mine.openai.azure.com/openai/v1", "azure-cognitive-services":
+                 "https://mine.services.ai.azure.com/openai/v1", "groq": "https://api.groq.com/openai/v1",
+                 "mistral": "https://api.mistral.ai/v1", "google-vertex": "https://aiplatform.googleapis.com/v1",
+                 "google-vertex-anthropic": "https://europe-west1-aiplatform.googleapis.com/v1"}
+    local = "http://127.0.0.1:8080/v1"
+    cases = [({"api_base": local}, name) for name in [*session.CONTEXT_WINDOWS, *list(modelmetadata.bundled())[::9]]]
+    for service, models in modelmetadata.bundled_efforts().items():
+        if service not in addresses and service != "localhost" and ("." not in service or "$" in service):
+            continue        # a name that no address can have
+        base = addresses.get(service, f"https://{service}:443/v1")
+        cases += [({"api_base": base, "reasoning_effort": effort}, name) for i, name in enumerate(models)
+                  if len(models) < 12 or i % 12 == 0 for effort in (modelmetadata.LEVELS[i % 6],)]
+    openai = "https://api.openai.com/v1"
+    cases += [({"api_base": openai, "reasoning_effort": effort}, model) for effort in (*modelmetadata.LEVELS, "odd")
+              for model in ("gpt-6-astra", "gpt-5.6-luna", "gpt-4o", "o3", "x/gpt-6-astra@eu", "unheard-of", "")]
+    options = {"gpt-6-astra": {"context_window": 5000, "reasoning_effort": "low", "service_tier": None}, "b": {}}
+    for defaults in ({}, {"context_window": 7000}, {"max_output_tokens": 9, "reasoning_effort": "max"}):
+        for own in (None, {}, options):
+            cases += [({"provider": "openai-responses", "api_base": openai, "reasoning_effort": "medium",
+                        "model_defaults": defaults, "model_options": own}, model) for model in ("gpt-6-astra", "b")]
+            cases += [({"provider": "copilot", "api_base": COPILOT["api_base"], "reasoning_effort": "xhigh",
+                        "model_defaults": defaults, "model_options": own}, model) for model in ("auto", "gpt-6-astra")]
+    with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as file:
+        json.dump([{"cfg": cfg, "model": model} for cfg, model in cases], file)
+    out = subprocess.run([str(binary), "models", file.name], capture_output=True, encoding="utf-8", check=True).stdout
+    os.unlink(file.name)
+    problems = []
+    for (cfg, model), line in zip(cases, out.splitlines(), strict=True):
+        expected = session.model_changes(cfg, model)
+        if json.loads(line) != expected:
+            problems.append(f"{model} {cfg}: python {expected}, blood {line}")
+    return "\n".join(problems[:20]) or None
+
+
 TARGETS = [(host, model) for host in (
     "openrouter.ai", "api.deepseek.com", "api.moonshot.ai", "api.z.ai", "api.minimax.io", "dashscope.aliyuncs.com",
     "api.mistral.ai", "api.groq.com", "generativelanguage.googleapis.com", "127.0.0.1:8080", "notdeepseek.com")
@@ -749,7 +789,8 @@ def compare_device_sign_in(binary):
     return "\n".join(problems) or None
 
 
-TABLES = {"sign-in": compare_sign_in, "copilot sign-in": compare_device_sign_in, "prices": compare_prices, "request bodies": compare_bodies}
+TABLES = {"sign-in": compare_sign_in, "copilot sign-in": compare_device_sign_in, "prices": compare_prices,
+          "models": compare_models, "request bodies": compare_bodies}
 
 
 def main():

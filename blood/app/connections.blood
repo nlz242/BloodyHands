@@ -26,7 +26,7 @@ pub struct Links {
     pub place: ui.TextField = ui.TextField {},
     pub model: ui.TextField = ui.TextField {},
     pub key: ui.TextField = ui.TextField {},
-    pub effort: u64 = 2,
+    pub effort: str = "",
     /// A service of the person's own speaks Anthropic's API.
     pub claude: bool = false,
     pub use_it: bool = true,
@@ -65,7 +65,7 @@ pub enum LinkMsg {
     Model(ui.FieldChange)
     Key(ui.FieldChange)
     Find(ui.FieldChange)
-    Effort(u64)
+    Effort(str)
     Claude(bool)
     UseIt(bool)
     /// Opens a connection's settings, or closes them.
@@ -257,7 +257,7 @@ pub fn State.fill_form(mut s: State, id: str) {
     s.links.address.set(c.address())
     s.links.model.set(c.model())
     s.links.key.set("")
-    s.links.effort = effort_index(agent.field(c.config, "reasoning_effort"))
+    s.links.effort = agent.field(c.config, "reasoning_effort")
     s.ask(id)
 }
 
@@ -321,7 +321,8 @@ priv fn State.changed_link(s: State) -> LinkTask fails { providers.Refused } {
         agent.put(mut config, "model", agent.text(model))
         config
     }
-    agent.put(mut config, "reasoning_effort", agent.text(EFFORTS[l.effort]))
+    let effort = agent.fit_effort(l.effort, agent.efforts_for(c.address(), model))
+    if !effort.is_empty() { agent.put(mut config, "reasoning_effort", agent.text(effort)) }
     .Save { draft: providers.Draft { id: c.id.clone(), name: l.name.value.clone(), config, key }, later: false }
 }
 
@@ -566,6 +567,8 @@ priv fn change_links(mut s: State, t: LinkTask, now: u64) -> str
             s.chat.link = link.clone()
             s.chat.model = model.clone()
             s.chat.api_base = c.address()
+            // The model may not take the effort that the last one had.
+            s.chat.effort = agent.field(json_at("${session_dir(s.home, s.current)}/config.json"), "reasoning_effort")
             ""
         },
         .Remove(id) => {
@@ -682,8 +685,16 @@ pub fn look_up(id: str) -> u8 needs { agent.Machine } {
         let .Some(c) = providers.connections(home)?.find(id) else { fail providers.Refused.Invalid {
             reason: "Connection not found.",
         } }
-        let all: Vec<std.json.Value> = [agent.text(n) for n in providers.models_of(home, c)?]
+        let got = providers.models_of(home, c)?
+        let all: Vec<std.json.Value> = [agent.text(n) for n in got.names]
         o.push("models", agent.list(move all))
+        // Kept in a file of its own, which stays while the service is asked again.
+        if !got.windows.is_empty() && is_file_name(id) {
+            let told = std.json.object()
+            for (name, n) in got.windows { told.push(name, agent.count(n)) }
+            std.sys.Fs.make_dir_all("$home/models")?
+            let _ = agent.write_json(windows_file(home, id), told.finish())?
+        }
         ""
     } catch {
         agent.Attempt.Status { status, body, retry_after } =>
@@ -873,9 +884,13 @@ priv fn link_form(s: State, c: providers.Connection, k: Look, mut v: ui.View<Msg
     }
     labelled(mut v, "model", "Model", "", "Model", s.links.model, save, k) { move x => .Model(move x) }
     offered(s, c, k, mut v)
-    v.text("effort-name", "Reasoning effort", k.t14_strong)
-    segments(mut v, "effort", names_of_efforts(), s.links.effort, true, k) { i => .Link(.Effort(i)) }
-    v.spacer("effort-gap", .Fixed(1.0), .Fixed(8.0))
+    let levels = agent.efforts_for(c.address(), s.links.model.value.trim())
+    if !levels.is_empty() {
+        v.text("effort-name", "Reasoning effort", k.t14_strong)
+        let on = effort_index(agent.fit_effort(s.links.effort, levels), levels)
+        segments(mut v, "effort", effort_names(levels), on, true, k) { i => .Link(.Effort(levels[i].clone())) }
+        v.spacer("effort-gap", .Fixed(1.0), .Fixed(8.0))
+    }
     v.row("end", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         if c.id != s.links.active {
             let label = if s.links.sure == c.id { "Click again to delete" } else { "Delete connection" }
@@ -1113,15 +1128,18 @@ pub fn model_menu(s: State, k: Look, mut v: ui.View<Msg>) {
             v.on_key(.Char { ch: 'd' }, ui.Mods { cmd: true }, .Link(.Star))
         }
         model_list(s, k, mut v)
+        let on = s.active()
+        let levels = agent.efforts_for(on.api_base, on.model)
+        if levels.is_empty() { return }
         line(mut v, "line", k)
         v.row("effort-name", ui.Box { h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
             one_line(mut v, "text", "Reasoning effort", k.t12_muted)
         }
-        let on = s.active()
         let pad = ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 4.0, specified: true }
         v.row("effort-row", ui.Box { pad }) { mut v =>
-            segments(mut v, "effort", names_of_efforts(), effort_index(on.effort), true, k) { i =>
-                .Use { model: on.model.clone(), effort: EFFORTS[i].clone() }
+            let at = effort_index(agent.fit_effort(on.effort, levels), levels)
+            segments(mut v, "effort", effort_names(levels), at, true, k) { i =>
+                .Use { model: on.model.clone(), effort: levels[i].clone() }
             }
         }
     }
