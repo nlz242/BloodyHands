@@ -157,6 +157,12 @@ pub fn Agent.recover(mut a: Agent, e: ModelError) -> Option<Outcome>
         return .Some(outcome("error", a.failure_text(e)))
     }
     if e.overflows() { return .Some(a.context_full()) }
+    if e.code == USAGE_LIMIT {
+        return .Some(outcome("stopped_usage_limit", joined([
+            "Usage limit reached on your ChatGPT plan (or on BloodyHands' share of it). Manage usage: ",
+            "https://chatgpt.com/settings/usage",
+        ])))
+    }
     if e.status == 413 { return .Some(outcome("error", a.failure_text(e))) }
     let good = read_optional("${a.home}/.state/transcript.last_good.json")?
     if a.edited_pending && e.rejects_edit() && good.is_some() {

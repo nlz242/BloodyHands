@@ -71,7 +71,7 @@ priv fn new_meta(now: f64, id: str) -> std.json.Value {
 }
 
 /// 32 hexadecimal digits of a random (version 4) UUID.
-priv fn new_id() -> str needs { std.sys.Random } fails { std.sys.IoError } {
+pub fn new_id() -> str needs { std.sys.Random } fails { std.sys.IoError } {
     let raw = std.sys.Random.bytes(16) catch { std.os.Errno { code } => fail std.sys.io_of(code, "random") }
     raw[6] = (raw[6] & 0x0fu8) | 0x40u8
     raw[8] = (raw[8] & 0x3fu8) | 0x80u8

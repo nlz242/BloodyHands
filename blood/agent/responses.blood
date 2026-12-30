@@ -258,10 +258,12 @@ priv fn Agent.responses_body(a: Agent) -> std.json.Value {
     o.push("reasoning", reasoning.finish())
     o.push("store", flag(false))
     o.push("include", list([text("reasoning.encrypted_content")]))
-    o.push("stream", flag(child(cfg, "stream").as_bool() ?? true))
+    // A ChatGPT plan only streams, and takes no limit for a reply.
+    let plan = field(a.meta, "auth") == "chatgpt"
+    o.push("stream", flag(plan || (child(cfg, "stream").as_bool() ?? true)))
     if !child(cfg, "service_tier").is_null() { o.push("service_tier", child(cfg, "service_tier")) }
     if child(cfg, "prompt_cache_key").as_bool() ?? true { o.push("prompt_cache_key", child(a.meta, "session_id")) }
-    if whole(cfg, "max_output_tokens") > 0 { o.push("max_output_tokens", child(cfg, "max_output_tokens")) }
+    if whole(cfg, "max_output_tokens") > 0 && !plan { o.push("max_output_tokens", child(cfg, "max_output_tokens")) }
     o.finish()
 }
 
@@ -283,7 +285,7 @@ pub fn key_name(cfg: std.json.Value) -> str {
     }
 }
 
-priv fn dashed(id: str) -> str {
+pub fn dashed(id: str) -> str {
     if id.len() != 32 { return id.clone() }
     "${id[0..8]}-${id[8..12]}-${id[12..16]}-${id[16..20]}-${id[20..32]}"
 }

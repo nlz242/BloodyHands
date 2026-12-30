@@ -1,0 +1,10 @@
+/// Saved connections to model services, and signing in to them. It has no user interface.
+Package {
+    name: "providers"
+    version: "0.0.1"
+    deps: [
+        Dep { name: "agent", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+}

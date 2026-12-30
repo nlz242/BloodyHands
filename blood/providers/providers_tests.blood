@@ -1,0 +1,150 @@
+namespace providers
+
+priv fn parse(raw: str) -> std.json.Value { std.json.Value.parse(raw) ?? .Null }
+
+priv fn draft(name: str, config: str, key: str) -> Draft {
+    Draft { name: name.clone(), config: parse(config), key: key.clone() }
+}
+
+priv fn refused(home: str, d: Draft) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    try { let _ = save(home, d)?; false } catch {
+        Refused.Invalid { .. } => true,
+        std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
+    }
+}
+
+test "settings from before connections become the first one, and nothing is written for it" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("connections")?
+        defer dir.close_quiet()
+        let home = dir.path().clone()
+        let before = "{\"model\":\"qwen\",\"api_base\":\"http://127.0.0.1:8080/v1\",\"theme\":\"light\"}"
+        std.sys.write_text("$home/settings.json", before)?
+        let all = connections(home)?
+        assert all.items.len() == 1 && all.active == all.items[0].id
+        let c = all.items[0].clone()
+        assert c.model() == "qwen" && c.provider() == RESPONSES && c.address() == "http://127.0.0.1:8080/v1"
+        // A key saved under the address, as the app did until now, is still found.
+        assert c.key_name == "http://127.0.0.1:8080/v1" && c.signed_by.is_empty()
+        assert std.sys.Fs.read_text("$home/settings.json")? == before
+        let set = session_settings(c, "")
+        assert agent.field(set, "model") == "qwen" && agent.field(set, "provider") == RESPONSES
+    }
+}
+
+test "connections are added, used and removed, each with its own key" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("connections")?
+        defer dir.close_quiet()
+        let home = dir.path().clone()
+        std.sys.write_text("$home/settings.json", "{\"model\":\"qwen\",\"api_base\":\"http://127.0.0.1:8080/v1\",\"theme\":\"light\"}")?
+        let chat = "{\"provider\":\"openai-chat\",\"api_base\":\"https://api.example.com/v1/\"}"
+        let one = save(home, draft("One", chat, "key-one"))?
+        let two = save(home, draft("Two", chat, "key-two"))?
+        let all = connections(home)?
+        assert all.items.len() == 3 && all.active == "current"
+        let a = all.find(one) ?? all.items[0].clone()
+        let b = all.find(two) ?? all.items[0].clone()
+        assert a.signed_by == "saved" && agent.saved_key(home, a.key_name) == "key-one"
+        assert agent.saved_key(home, b.key_name) == "key-two" && a.address() == "https://api.example.com/v1"
+        // Without a model of its own, it needs one before it can be used.
+        let missing = try { activate(home, one, "")?; false } catch {
+            Refused.Invalid { .. } => true,
+            std.sys.IoError { .. } => false,
+        }
+        assert missing
+        activate(home, one, "m1")?
+        let flat = parse(std.sys.Fs.read_text("$home/settings.json")?)
+        assert agent.field(flat, "model") == "m1" && agent.field(flat, "theme") == "light"
+        assert agent.field(flat, "api_base") == "https://api.example.com/v1"
+        set_models(home, one, ["m1", " m2 ", "m1", ""])?
+        remove(home, two)?
+        let left = connections(home)?
+        assert left.active == one && left.items.len() == 2
+        assert (left.find(one) ?? b).models.len() == 2
+        // The one that was used before is as it was.
+        activate(home, "current", "")?
+        assert (connections(home)?.find("current") ?? b).model() == "qwen"
+    }
+}
+
+test "a key does not follow a connection to another address" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("connections")?
+        defer dir.close_quiet()
+        let home = dir.path().clone()
+        std.sys.write_text("$home/settings.json", "{}")?
+        let chat = "{\"provider\":\"openai-chat\",\"api_base\":\"https://api.example.com/v1\",\"model\":\"m\"}"
+        let id = save(home, Draft { name: "One", config: parse(chat), key: "secret", activate: true })?
+        // The app writes only the flat address when the person changes it.
+        let flat = parse(std.sys.Fs.read_text("$home/settings.json")?)
+        agent.put(mut flat, "api_base", agent.text("https://elsewhere.example/v1"))
+        std.sys.write_text("$home/settings.json", flat.encode())?
+        let c = connections(home)?.items[1].clone()
+        assert c.id == id && c.address() == "https://elsewhere.example/v1"
+        assert c.signed_by.is_empty() && agent.saved_key(home, c.key_name).is_empty()
+    }
+}
+
+test "what cannot work is refused" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("connections")?
+        defer dir.close_quiet()
+        let home = dir.path().clone()
+        for config in [
+            "{\"provider\":\"openai-chat\"}", "{\"provider\":\"x\",\"api_base\":\"https://a.example\"}",
+            "{\"provider\":\"openai-chat\",\"api_base\":\"http://a.example/v1\"}",
+            "{\"provider\":\"openai-chat\",\"api_base\":\"https://me:pass@a.example/v1\"}",
+            "{\"provider\":\"openai-chat\",\"api_base\":\"https://{region}.example/v1\"}",
+            "{\"provider\":\"anthropic\",\"auth\":\"none\"}",
+            "{\"auth\":\"chatgpt\",\"api_base\":\"https://a.example/v1\"}",
+        ] { assert refused(home, draft("Name", config, ""))? }
+        assert refused(home, draft(" ", "{}", ""))? && refused(home, draft("Name", "{}", "two words"))?
+        assert !refused(home, draft("Name", "{\"provider\":\"openai-chat\",\"api_base\":\"http://192.168.1.5:1234/v1\"}", ""))?
+        // A damaged file is not replaced.
+        std.sys.write_text("$home/settings.json", "{\"connections\":")?
+        assert refused(home, draft("Name", "{}", ""))?
+    }
+}
+
+test "services fill in their region, and only with a region" {
+    let all = keyed_services()
+    assert all.len() == 21
+    let bedrock = service_of("anthropic", "https://bedrock-runtime.eu-west-3.amazonaws.com/anthropic")
+    assert bedrock.is_some() && service_of(RESPONSES, "https://api.openai.com/v1").is_some()
+    assert service_of("anthropic", "https://bedrock-runtime.x.evil.example/anthropic").is_none()
+    if bedrock is .Some(s) {
+        assert s.fill("eu-west-3")? == "https://bedrock-runtime.eu-west-3.amazonaws.com/anthropic"
+        let moved = try { let _ = s.fill("evil.example/x-1")?; false } catch { Refused.Invalid { .. } => true }
+        assert moved
+    }
+}
+
+test "only this sign-in's own answer from the browser counts" {
+    assert !callback_fields("GET /favicon.ico HTTP/1.1", "s").done
+    assert !callback_fields("GET /auth/callback?state=other&code=c HTTP/1.1", "s").done
+    assert !callback_fields("POST /auth/callback?state=s&code=c HTTP/1.1", "s").done
+    let got = callback_fields("GET /auth/callback?state=s&code=a%2Fb&client_id=x HTTP/1.1", "s")
+    assert got.done && first(got.fields, "code") == "a/b"
+    assert first(callback_fields("GET /auth/callback?state=s HTTP/1.1", "s").fields, "error") == "missing_code"
+    assert first(callback_fields("GET /auth/callback?state=s&error=access_denied HTTP/1.1", "s").fields, "error")
+        == "access_denied"
+}
+
+priv fn id_token_with(claims: str) -> str {
+    "x.${std.enc.base64_str(std.bytes.of_str(claims), .UrlNoPad)}.y"
+}
+
+test "an ID token must be for this app and this sign-in" {
+    let good = "{\"iss\":\"i\",\"aud\":[\"c\"],\"sub\":\"u\",\"nonce\":\"n\",\"exp\":1000}"
+    assert agent.field(checked_claims(id_token_with(good), "c", "n", "i", 1000.0)?, "sub") == "u"
+    let others: Vec<(str, str, str, f64)> = [
+        ("d", "n", "i", 1000.0), ("c", "m", "i", 1000.0), ("c", "n", "j", 1000.0), ("c", "n", "i", 1061.0),
+    ]
+    for (client, nonce, issuer, now) in others {
+        let bad = try { let _ = checked_claims(id_token_with(good), client, nonce, issuer, now)?; false } catch {
+            agent.SignInError.Failed { .. } | agent.SignInError.NeedLogin { .. } => true,
+        }
+        assert bad
+    }
+}

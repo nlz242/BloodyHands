@@ -10,6 +10,7 @@ upstream merges cleanly.
 | --- | --- |
 | `agent/` | The model loop, the bash tool and the session files, with no interface |
 | `app/` | The window, and the process that it starts for each turn |
+| `providers/` | Saved connections, the services known by name, and the ChatGPT sign-in |
 | `compare/` | Runs the Python and Blood agents on the same scripted sessions and compares them |
 | `upstream/` | Lists the ported upstream files that changed since they were ported |
 | `ported.toml` | Which upstream files are ported, and the commit each port matches |
