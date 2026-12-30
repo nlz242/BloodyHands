@@ -1,0 +1,209 @@
+/// Questions before what cannot simply be done again: a confirmation, a name to type, and going back to a message.
+namespace bloodyhands
+
+pub enum Then { Git(gitflow.Request), Undo, Revert(str) }
+
+/// One question. With a `hint` it has a box to type in, whose text goes to the part of the request that `into` names.
+pub struct Ask {
+    pub title: str,
+    pub text: str = "",
+    /// The files that it is about.
+    pub list: Vec<str> = [],
+    pub button: str = "Continue",
+    pub danger: bool = false,
+    pub hint: str = "",
+    pub into: Into = .Branch,
+    pub field: ui.TextField = ui.TextField {},
+    pub then: Then,
+}
+
+@derive(Copy, Eq)
+pub enum Into { Branch, Upstream, Name, Url, Message }
+
+/// Going back to before a message.
+pub struct Back {
+    pub n: u64,
+    pub files: Vec<gitflow.FileChange> = [],
+    /// Whether the list of files was asked for, and has come.
+    pub asked: bool = false,
+    pub known: bool = false,
+    pub off: str = "",
+    pub revert: bool = false,
+}
+
+pub enum AskMsg { Type(ui.FieldChange), Yes, Back(u64), Files, Go }
+
+pub fn ask_field_id() -> ui.Id { ui.key("root").child("ask").child("at").child("across").child("panel").child("field") }
+
+/// Opens a question, with `value` in its box.
+pub fn State.put(mut s: State, move a: Ask, value: str = "") {
+    a.field.set(value)
+    s.ask = .Some(a)
+    s.over = .Ask
+}
+
+pub fn State.on_ask(mut s: State, move m: AskMsg) {
+    match move m {
+        .Type(change) => if s.ask.clone() is .Some(a) {
+            let next = a.clone()
+            let _ = next.field.apply_change(change)
+            s.ask = .Some(next)
+        },
+        .Yes => {
+            let .Some(a) = s.ask.clone() else { return }
+            let typed = a.field.value.trim()
+            if !a.hint.is_empty() && typed.is_empty() { return }
+            s.over = .None
+            s.ask = .None
+            match a.then {
+                .Undo => s.review_job(.Undo, ""),
+                .Revert(path) => s.review_job(.Revert, path),
+                .Git(asked) => {
+                    let r = asked.clone()
+                    if !a.hint.is_empty() {
+                        match a.into {
+                            .Branch => r.branch = typed,
+                            .Upstream => r.upstream = .Some(typed),
+                            .Name => r.name = typed,
+                            .Url => r.url = typed,
+                            .Message => r.message = typed,
+                        }
+                    }
+                    s.git_answered(r, a.into)
+                },
+            }
+        },
+        .Back(n) => {
+            if s.is_working() { s.notice = "This waits until the model is done."; return }
+            s.back = .Some(Back { n })
+            s.over = .Back
+        },
+        .Files => if s.back.clone() is .Some(b) {
+            let next = b.clone()
+            next.revert = !b.revert
+            if next.revert && !b.asked {
+                next.asked = true
+                s.todo.push(.Job(Job { chore: .Preview, folder: s.work_folder(), session: s.current.clone(), n: b.n }))
+            }
+            s.back = .Some(next)
+        },
+        .Go => if s.back.clone() is .Some(b) {
+            // Until the list has come, nobody has seen what would be replaced.
+            if b.revert && !b.known { return }
+            let files = b.revert && b.off.is_empty() && !b.files.is_empty()
+            if files && s.folder_busy() {
+                s.over = .None
+                s.notice = "Another conversation is working in this folder. Leave the files, or stop that one first."
+                return
+            }
+            let force = b.files.any({ f => f.conflict })
+            s.over = .None
+            s.todo.push(.Job(Job { chore: .Rewind, folder: s.work_folder(), session: s.current.clone(), n: b.n, files,
+                force }))
+        },
+    }
+}
+
+/// Whether a conversation is working in the folder in view.
+pub fn State.folder_busy(s: State) -> bool {
+    let here = s.work_folder()
+    s.sessions.any({ x => x.folder == here && s.working.contains(x.id) })
+}
+
+priv fn dialog_width(mut v: ui.View<Msg>) -> f32 { if v.width() < 508.0 { v.width() - 48.0 } else { 460.0 } }
+
+pub fn ask_dialog(s: State, k: Look, mut v: ui.View<Msg>) {
+    let .Some(a) = s.ask else { return }
+    let wide = dialog_width(mut v)
+    let b = ui.Box { w: .Fixed(wide), gap: 12.0, pad: ui.Insets.all(24.0) }
+    over(mut v, "ask", (v.width() - wide) / 2.0, 160.0, false, b, k, .Some(k.p.scrim)) { mut v =>
+        v.text("title", a.title, k.t16_strong)
+        if !a.text.is_empty() { v.text("text", a.text, k.t13_muted) }
+        if !a.list.is_empty() {
+            v.scroll("list", ui.Box { h: .Fixed(list_height(a.list.len(), 22.0)) }) { mut v =>
+                for i in 0..a.list.len() {
+                    v.row_ix(i, ui.Box { h: .Fixed(22.0) }) { mut v => one_line(mut v, "path", a.list[i], k.code) }
+                }
+            }
+        }
+        if !a.hint.is_empty() {
+            let st = field_style(mut v, a.field.value.is_empty(), k)
+            v.text_field("field", a.hint, a.field, ui.FieldSpec { h: .Fixed(36.0), style: st }) { move c =>
+                Msg.Ask(.Type(move c))
+            }
+            v.on_key(.Escape, ui.Mods {}, .Close)
+            v.on_key(.Enter, ui.Mods {}, .Ask(.Yes))
+        } else { v.key(.Enter, ui.Mods {}, .Ask(.Yes)) }
+        v.row("answers", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+            push_button(mut v, "no", "Cancel", .Quiet, k, .Close)
+            push_button(mut v, "yes", a.button, if a.danger { .Danger } else { .Primary }, k, .Ask(.Yes))
+        }
+    }
+}
+
+/// Room for a list of rows, up to eight of them.
+priv fn list_height(n: u64, row: f32) -> f32 { std.num.min(n, 8).to_f64().to_f32() * row }
+
+pub fn back_dialog(s: State, k: Look, mut v: ui.View<Msg>) {
+    let .Some(b) = s.back else { return }
+    let wide = dialog_width(mut v)
+    let box_of = ui.Box { w: .Fixed(wide), gap: 12.0, pad: ui.Insets.all(24.0) }
+    over(mut v, "back", (v.width() - wide) / 2.0, 160.0, false, box_of, k, .Some(k.p.scrim)) { mut v =>
+        v.text("title", "Go back to before this message?", k.t16_strong)
+        let what = "The conversation goes back to before this message, whose text returns to the box."
+        v.text("text", what, k.t13_muted)
+        let none = b.known && (b.files.is_empty() || !b.off.is_empty())
+        tick(mut v, "files", "Put the files back too", b.revert && !none, k, .Ask(.Files))
+        let conflicts = [f.path.clone() for f in b.files if f.conflict].len()
+        if b.revert {
+            if !b.known { v.text("wait", "Looking at the files…", k.t12_muted) }
+            if none {
+                v.text("off", if b.off.is_empty() { "No file changes to put back." } else { b.off }, k.t12_muted)
+            }
+            if b.known && !none {
+                v.scroll("list", ui.Box { h: .Fixed(list_height(b.files.len(), 26.0)) }) { mut v =>
+                    for i in 0..b.files.len() { back_row(b.files[i], i, k, mut v) }
+                }
+                if conflicts > 0 {
+                    v.text("warning", agent.joined([
+                        "$conflicts of these files also changed after the agent edited them, in the same places. ",
+                        "Those changes are replaced; you can put them back afterwards.",
+                    ]), k.t12_muted)
+                }
+            }
+        }
+        v.key(.Enter, ui.Mods {}, .Ask(.Go))
+        v.row("answers", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+            push_button(mut v, "no", "Cancel", .Quiet, k, .Close)
+            let over_theirs = b.revert && conflicts > 0
+            push_button(mut v, "yes", if over_theirs { "Go back anyway" } else { "Go back" },
+                if over_theirs { .Danger } else { .Primary }, k, .Ask(.Go))
+        }
+    }
+}
+
+priv fn back_row(f: gitflow.FileChange, i: u64, k: Look, mut v: ui.View<Msg>) {
+    v.row_ix(i, ui.Box { h: .Fixed(26.0), gap: 8.0, align: .Center }) { mut v =>
+        icon(mut v, "icon", "file", 14.0, k.p.muted)
+        one_line(mut v, "path", f.path, k.t12)
+        if f.conflict { v.text_box("theirs", "Replaces your changes", .Hug, .Hug, k.t12_muted) }
+        else if f.kept { v.text_box("theirs", "Keeps your changes", .Hug, .Hug, k.t12_muted) }
+        if f.status == "A" { v.text_box("does", "Delete", .Hug, .Hug, k.t12_muted) }
+        else if f.status == "D" || f.binary { v.text_box("does", "Restore", .Hug, .Hug, k.t12_muted) }
+        else { counts_of(mut v, f.added, f.deleted, k) }
+    }
+}
+
+/// A box to tick, with its label.
+pub fn tick(mut v: ui.View<Msg>, key: str, label: str, on: bool, k: Look, move msg: Msg) {
+    v.row(key, ui.Box { w: if label.is_empty() { .Hug } else { .Fill }, h: .Fixed(26.0), gap: 8.0, align: .Center }) {
+        mut v =>
+        v.on_click(msg.clone())
+        if !label.is_empty() { v.describe_label(label) }
+        let st = v.style(ui.Style { radius: 4.0, border_w: 1.0, border: .Some(if on { k.p.ink } else { k.p.edge }),
+            bg: if on { .Some(k.p.ink) } else { .None } })
+        let b = ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center, style: st }
+        v.row("box", b) { mut v => if on { icon(mut v, "icon", "check", 12.0, k.p.bg) } }
+        if !label.is_empty() { one_line(mut v, "label", label, k.t13) }
+    }
+}

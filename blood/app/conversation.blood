@@ -2,7 +2,10 @@
 namespace bloodyhands
 
 pub enum Entry {
-    User { text: str }
+    /// `n` counts the messages that began a turn; one that was added to a turn under way has none.
+    User { text: str, n: Option<u64> }
+    /// The files that a turn changed, from its checkpoint to its end.
+    Changed { files: Vec<gitflow.FileChange>, commit: str, to: str }
     /// `at` is the time of day, for the last reply of a turn.
     Reply { text: str, at: str }
     Command(Command)
@@ -57,6 +60,8 @@ pub fn entries(dir: str, journal: str, working: bool) -> Vec<Entry>
     let turn: u64 = 0
     let k: u64 = 0
     let open: Option<Command> = .None
+    // Where each message that began a turn stands, for going back to it.
+    let starts: Vec<u64> = []
     for line in journal.lines() {
         let r = std.json.Value.parse(line) ?? .Null
         let kind = agent.field(r, "kind")
@@ -65,7 +70,24 @@ pub fn entries(dir: str, journal: str, working: bool) -> Vec<Entry>
         match kind {
             "user" => {
                 close(mut out, mut open)
-                out.push(.User { text: without_context(agent.field(r, "text")) })
+                let n: Option<u64> = if begins_turn(r) { .Some(starts.len()) } else { .None }
+                if n.is_some() { starts.push(out.len()) }
+                out.push(.User { text: without_context(agent.field(r, "text")), n })
+            },
+            "rewind" => {
+                close(mut out, mut open)
+                let n = agent.whole(r, "users")
+                if n < starts.len() {
+                    out = out.slice(0, starts[n])
+                    starts = starts.slice(0, n)
+                }
+            },
+            "changes" => {
+                close(mut out, mut open)
+                let files: Vec<gitflow.FileChange> = std.json.decode(agent.child(r, "files").encode()) catch {
+                    std.json.Bad { .. } => [],
+                }
+                out.push(.Changed { files, commit: agent.field(r, "commit"), to: agent.field(r, "to") })
             },
             "assistant" => {
                 close(mut out, mut open)

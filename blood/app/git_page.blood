@@ -1,0 +1,527 @@
+/// The Git page of the side panel: what is changed, staged and committed in the folder, its branches, remotes and
+/// worktrees, and the usual steps from a commit to a pull request.
+namespace bloodyhands
+
+pub struct GitPage {
+    /// The folder that `status` is about.
+    pub folder: str = "",
+    pub status: Option<gitflow.Status> = .None,
+    pub sum: Option<gitflow.Summary> = .None,
+    pub problem: str = "",
+    pub tab: u64 = 0,
+    /// The files that are ticked.
+    pub chosen: Vec<str> = [],
+    /// The file whose patch is in view, and whether it is the staged one.
+    pub open: str = "",
+    pub staged: bool = false,
+    /// The commit whose patch is in view.
+    pub commit: str = "",
+    pub parts: Vec<FileDiff> = [],
+    pub cut: bool = false,
+    pub reading: bool = false,
+    pub long: Vec<str> = [],
+    pub message: ui.TextField = ui.TextField {},
+    /// The action that is under way.
+    pub busy: str = "",
+    /// What the last one said, and whether it went wrong.
+    pub said: str = "",
+    pub failed: bool = false,
+}
+
+pub enum GitMsg {
+    Tab(u64)
+    Tick(str)
+    Look { path: str, staged: bool }
+    Commit(str)
+    Long(str)
+    Type(ui.FieldChange)
+    /// A button: an action, with the branch, remote or folder that it is for.
+    Do { action: str, name: str }
+    Menu
+    Site
+}
+
+const TABS: [str; 5] = ["Changes", "History", "Branches", "Remotes", "Worktrees"]
+
+pub fn State.git_job(mut s: State, move j: Job) {
+    j.folder = s.work_folder()
+    s.todo.push(.Job(j))
+}
+
+/// Reads the folder's repository again.
+pub fn State.read_git(mut s: State) {
+    let here = s.work_folder()
+    if s.git.folder != here { s.git = GitPage { folder: here.clone(), tab: s.git.tab } }
+    if here.is_empty() { return }
+    s.git_job(Job { chore: .Status })
+    s.git_job(Job { chore: .Summary })
+}
+
+priv fn row_of(st: gitflow.Status, path: str) -> Option<gitflow.Row> {
+    for f in st.files { if f.path == path { return .Some(f.clone()) } }
+    .None
+}
+
+priv fn State.look_at(mut s: State, path: str, staged: bool) {
+    let .Some(st) = s.git.status else { return }
+    let .Some(f) = row_of(st, path) else { return }
+    s.git.open = path.clone()
+    s.git.staged = staged
+    s.git.reading = true
+    s.git_job(Job { chore: .FilePatch, path: path.clone(), staged, untracked: f.index == "?" })
+}
+
+pub fn State.on_git(mut s: State, move m: GitMsg) {
+    match move m {
+        .Tab(i) => {
+            s.git.tab = i
+            s.git.parts = []
+            s.git.commit = ""
+            if i == 0 { let (path, staged) = (s.git.open.clone(), s.git.staged); s.look_at(path, staged) }
+        },
+        .Tick(path) => {
+            let c = s.git.chosen.clone()
+            s.git.chosen = if c.contains(path) { [x.clone() for x in c if x != path] } else { c.push(path); c }
+        },
+        .Look { path, staged } => s.look_at(path, staged),
+        .Commit(id) => {
+            s.git.parts = []
+            s.git.commit = if s.git.commit == id { "" } else { id }
+            if !s.git.commit.is_empty() { s.git_job(Job { chore: .CommitPatch, commit: s.git.commit.clone() }) }
+        },
+        .Long(path) => s.git.long.push(path),
+        .Type(change) => { let _ = s.git.message.apply_change(change) },
+        .Do { action, name } => s.do_git(action, name),
+        .Menu => s.over = if s.over is .GitMenu { .None } else { .GitMenu },
+        .Site => if s.git.sum is .Some(sum) && sum.pr is .Some(pr) { s.todo.push(.OpenSite(pr.url.clone())) },
+    }
+}
+
+/// The remote branch that a push goes to, for the person to check.
+priv fn target_of(x: gitflow.Summary) -> str {
+    if !x.push_to.is_empty() { return x.push_to.clone() }
+    if x.upstream.is_empty() { "${x.remote}/${x.branch}" } else { x.upstream.clone() }
+}
+
+/// The message to start from: the conversation's title, or the files that changed.
+priv fn State.first_message(s: State, x: gitflow.Summary) -> str {
+    if s.open() is .Some(c) { if !c.title.is_empty() { return c.title.clone() } }
+    let names = [folder_name(p) for p in x.changed.slice(0, std.num.min(x.changed.len(), 3))]
+    if names.is_empty() { return "" }
+    let more = if x.changes > 3 { " and ${x.changes - 3} more" } else { "" }
+    "Update ${std.text.join(names, ", ")}$more"
+}
+
+/// Carries out a button, after a question where the step is hard to take back or leaves this computer.
+priv fn State.do_git(mut s: State, action: str, name: str) {
+    s.over = .None
+    let .Some(st) = s.git.status else { return }
+    let x = s.git.sum.clone() ?? gitflow.Summary {}
+    let to = target_of(x)
+    let expect: Option<str> = if x.push_to.is_empty() { .None } else { .Some(x.push_to.clone()) }
+    let sure = gitflow.Request { action: action.clone(), confirmed: true }
+    match action {
+        "stage" | "unstage" | "discard" => {
+            let paths: Vec<str> = []
+            for p in s.git.chosen {
+                let .Some(f) = row_of(st, p) else { continue }
+                // Unstaging only the new name would leave the old one's deletion staged.
+                if action == "unstage" && f.index == "R" { paths.push(f.from.clone()) }
+                paths.push(p.clone())
+            }
+            if paths.is_empty() { return }
+            let r = gitflow.Request { paths: paths.clone(), ..sure }
+            if action == "discard" {
+                s.put(Ask { title: "Discard unstaged changes?", list: paths, button: "Discard", danger: true,
+                    text: "The files go back to what is staged. This cannot be undone.", then: .Git(r) })
+            } else { s.run_git(r) }
+        },
+        "commit" => {
+            let message = s.git.message.value.trim()
+            if message.is_empty() { s.git.said = "Write a commit message first."; s.git.failed = true; return }
+            s.put(Ask { title: "Commit staged files?", button: "Commit",
+                text: "Git hooks and signing run as configured. Only what is staged is committed.",
+                then: .Git(gitflow.Request { message, ..sure }) })
+        },
+        "commit-all" => s.put(Ask { title: "Commit message", hint: "What changed", into: .Message, button: "Commit",
+            text: "Commits all ${x.changes} changed files on ${x.branch}.", then: .Git(sure) }, s.first_message(x)),
+        "commit-push" => s.put(Ask { title: "Commit and push?", hint: "What changed", into: .Message,
+            button: "Commit & push", text: "All changes are committed on ${x.branch} and pushed to $to.",
+            then: .Git(gitflow.Request { expect, ..sure }) }, s.first_message(x)),
+        "commit-push-pr" | "push-pr" | "pr" => {
+            let how = if x.gh { "with the GitHub CLI (gh)" } else { "on the repository's web page, where you write it" }
+            let r = gitflow.Request { action: "create-pr", confirmed: true, expect }
+            let ask = Ask { title: "Open a pull request?", then: .Git(r),
+                text: "${x.branch} is pushed to ${x.remote} and a pull request into ${x.base} is opened $how." }
+            if action != "commit-push-pr" { s.put(ask); return }
+            ask.text = "All changes are committed. ${ask.text}"
+            ask.hint = "What changed"
+            ask.into = .Message
+            s.put(ask, s.first_message(x))
+        },
+        "push" => {
+            if st.upstream.is_empty() && x.push_to.is_empty() {
+                let first = if st.remotes.is_empty() { "origin" } else { st.remotes[0].clone() }
+                s.put(Ask { title: "Push to which remote?", hint: "Name of the remote", into: .Upstream, button: "Push",
+                    text: "${st.branch} has no upstream yet. It is pushed there and follows it from then on.",
+                    then: .Git(sure) }, first)
+                return
+            }
+            let commits = if st.ahead == 1 { "1 commit" } else { "${st.ahead} commits" }
+            s.put(Ask { title: "Push?", text: "$commits on ${st.branch}: to $to. A push never forces.", button: "Push",
+                then: .Git(gitflow.Request { expect, ..sure }) })
+        },
+        "fetch" => s.put(Ask { title: "Fetch?", button: "Fetch", then: .Git(sure),
+            text: "Uses this branch's remote, and Git's own credentials and hooks." }),
+        "pull" => s.put(Ask { title: "Pull?", button: "Pull", then: .Git(sure),
+            text: "Fast-forwards ${st.branch} to ${st.upstream}. It never makes a merge." }),
+        "merge-back" => s.put(Ask { title: "Merge into the main folder?", button: "Merge", then: .Git(sure),
+            text: agent.joined([
+                "The commits of ${x.branch} are merged into the branch checked out in ${x.main}. ",
+                "A merge that conflicts is undone.",
+            ]) }),
+        "view-pr" => s.on_git(.Site),
+        "switch" | "stash" | "stash-pop" => s.run_git(gitflow.Request { branch: name.clone(), ..sure }),
+        "branch-delete" => s.put(Ask { title: "Delete branch $name?", button: "Delete", danger: true,
+            text: "Only merged branches can be deleted here. Worktrees are kept.",
+            then: .Git(gitflow.Request { branch: name.clone(), ..sure }) }),
+        "merge" => s.put(Ask { title: "Merge branch?", text: "Merge $name into ${st.branch}?", button: "Merge",
+            then: .Git(gitflow.Request { branch: name.clone(), ..sure }) }),
+        "branch" => s.put(Ask { title: "New branch", text: "From ${st.branch}; your changes come along.",
+            hint: "Branch name", button: "Create and switch", then: .Git(sure) }),
+        "worktree-add" => s.put(Ask { title: "New worktree", hint: "New branch name", button: "Create",
+            text: "A folder of its own for a new branch. The app keeps it under its own worktrees folder.",
+            then: .Git(sure) }),
+        "worktree-remove" => {
+            let in_use = [c.folder.clone() for c in s.sessions]
+            s.put(Ask { title: "Remove worktree?", list: [name.clone()], button: "Remove", danger: true,
+                text: "Only a clean worktree without conversations can be removed. The branch and history are kept.",
+                then: .Git(gitflow.Request { path: name.clone(), in_use, ..sure }) })
+        },
+        "remote-add" => s.put(Ask { title: "Add remote", text: "Its name, for example origin.", hint: "Remote name",
+            into: .Name, then: .Git(sure) }),
+        "remote-remove" => s.put(Ask { title: "Remove remote $name?", button: "Remove", danger: true,
+            text: "Local branches and commits are kept.", then: .Git(gitflow.Request { name: name.clone(), ..sure }) }),
+        _ => (),
+    }
+}
+
+/// Goes on once a question was answered. A remote takes two: its name and its address.
+pub fn State.git_answered(mut s: State, r: gitflow.Request, into: Into) {
+    if r.action == "remote-add" && into is .Name {
+        s.put(Ask { title: "Remote URL", hint: "HTTPS or git@host:repository", into: .Url, button: "Add",
+            text: "Do not put a password in it: Git uses its own credentials.", then: .Git(r.clone()) })
+        return
+    }
+    s.run_git(r)
+}
+
+priv fn State.run_git(mut s: State, r: gitflow.Request) {
+    s.git.failed = true
+    if !s.git.busy.is_empty() { s.git.said = "Wait until the last action is done."; return }
+    if s.folder_busy() { s.git.said = "A conversation is working in this folder. Wait until it is done."; return }
+    s.git.failed = false
+    s.git.said = ""
+    s.git.busy = r.action.clone()
+    s.git_job(Job { chore: .Act, request: .Some(r.clone()) })
+}
+
+/// Takes what a job found out about the folder's repository.
+pub fn State.take_git(mut s: State, j: Job, move a: Answer) {
+    if j.chore is .Act { s.git.busy = "" }
+    // The person has gone to another folder meanwhile.
+    if j.folder != s.git.folder { return }
+    match j.chore {
+        .Status => {
+            s.git.problem = a.problem.clone()
+            let .Some(st) = a.status else { return }
+            s.git.chosen = [p.clone() for p in s.git.chosen if row_of(st, p).is_some()]
+            let (path, staged) = (s.git.open.clone(), s.git.staged)
+            if row_of(st, path).is_none() {
+                path = if st.files.is_empty() { "" } else { st.files[0].path.clone() }
+                staged = false
+            }
+            s.git.open = path.clone()
+            s.git.status = .Some(st.clone())
+            if s.git.tab == 0 {
+                if path.is_empty() { s.git.parts = [] } else { s.look_at(path, staged) }
+            }
+        },
+        .Summary => s.git.sum = a.sum.clone(),
+        .FilePatch | .CommitPatch => {
+            let wanted = if j.chore is .FilePatch {
+                s.git.tab == 0 && s.git.open == j.path && s.git.staged == j.staged
+            } else { s.git.commit == j.commit }
+            if !wanted { return }
+            s.git.reading = false
+            s.git.parts = if a.patch is .Some(p) { read_patch(p.patch) } else { [] }
+            s.git.cut = if a.patch is .Some(p) { p.cut } else { false }
+            if !a.problem.is_empty() { s.git.said = a.problem.clone(); s.git.failed = true }
+        },
+        .Act => s.acted(j, a),
+        _ => (),
+    }
+}
+
+priv fn State.acted(mut s: State, j: Job, a: Answer) {
+    let .Some(r) = j.request else { return }
+    s.git.failed = !a.problem.is_empty()
+    s.git.said = a.problem.clone()
+    if a.done is .Some(d) {
+        if r.action == "commit" { s.git.message.set("") }
+        s.git.said = match r.action {
+            "commit" | "commit-all" => "Committed.",
+            "commit-push" => "Committed and pushed.",
+            "push" => "Pushed.",
+            "pull" => "Pulled.",
+            "create-pr" => if d.created { "Pull request opened." } else { "Opened the pull request page." },
+            "merge-back" => "Merged into ${d.into}.",
+            _ => last_lines(d.output.trim(), 3),
+        }
+        if r.action == "create-pr" && !d.url.is_empty() { s.todo.push(.OpenSite(d.url.clone())) }
+        if r.action == "worktree-add" && !d.path.is_empty() {
+            s.current = ""
+            s.place = d.path.clone()
+            s.reset_view()
+            s.git.said = "Worktree created. New conversations here have an isolated working folder."
+            return
+        }
+    }
+    // An action that failed half way, such as a commit whose push was refused, changed something too.
+    s.read_git()
+    s.read_changes()
+}
+
+// ---- drawing
+
+pub fn git_page(s: State, k: Look, mut v: ui.View<Msg>) {
+    let g = s.git
+    if !g.problem.is_empty() { empty_page(mut v, "branch", "Git cannot be read here", g.problem, k); return }
+    if s.work_folder().is_empty() {
+        empty_page(mut v, "branch", "No folder yet", "Choose a project, or send a first message.", k)
+        return
+    }
+    let .Some(st) = g.status else {
+        v.row("wait", ui.Box { pad: ui.Insets.all(20.0) }) { mut v => v.text("text", "Reading…", k.t13_muted) }
+        return
+    }
+    if !st.repo {
+        empty_page(mut v, "branch", "Not a Git repository",
+            "This conversation's folder is not inside a Git repository, so there are no changes or history to show.", k)
+        return
+    }
+    v.row("where", ui.Box { h: .Fixed(46.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
+        icon(mut v, "icon", "branch", 15.0, k.p.muted)
+        one_line(mut v, "branch", if st.branch.is_empty() { "Detached HEAD" } else { st.branch }, k.t13_strong)
+        let sync = if st.ahead > 0 || st.behind > 0 { "↑${st.ahead} ↓${st.behind}" }
+            else if st.upstream.is_empty() { "No upstream" } else { "Up to date" }
+        v.text_box("sync", sync, .Hug, .Hug, k.t12_muted)
+        if !g.busy.is_empty() { ui.kit.spinner(mut v, "busy", 13.0, k.p.muted) }
+        else if g.sum is .Some(x) && !x.quick.action.is_empty() {
+            push_button(mut v, "quick", x.quick.label, .Quiet, k, act(quick_name(x.quick.action), ""))
+        }
+        icon_button(mut v, "more", "more", 30.0, "Git actions", s.over is .GitMenu, k, .Git(.Menu))
+    }
+    if !g.said.is_empty() {
+        let ink = if g.failed { k.problem } else { k.t12_muted }
+        v.row("said", ui.Box { pad: ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: 10.0, specified: true } }) {
+            mut v => v.text("text", g.said, ink)
+        }
+    }
+    v.row("tabs", ui.Box { pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+        segments(mut v, "tabs", [t.clone() for t in TABS], g.tab, true, k) { i => .Git(.Tab(i)) }
+    }
+    let pad = ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 0.0, specified: true }
+    v.scroll("view-${g.tab}", ui.Box { h: .Fill, gap: 4.0, pad }) { mut v =>
+        match g.tab {
+            0 => changed_files(g, st, k, mut v),
+            1 => history(g, st, k, mut v),
+            2 => branch_list(st, k, mut v),
+            3 => remote_list(st, k, mut v),
+            _ => worktree_list(st, k, mut v),
+        }
+        v.spacer("end", .Fixed(1.0), .Fixed(14.0))
+    }
+    if g.tab == 0 && !st.files.is_empty() {
+        line(mut v, "above-commit", k)
+        v.row("commit", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+            let look_of = field_style(mut v, g.message.value.is_empty(), k)
+            v.text_field("message", "Commit message", g.message, ui.FieldSpec { h: .Fixed(34.0), style: look_of }) {
+                move c => Msg.Git(.Type(move c))
+            }
+            v.on_key(.Escape, ui.Mods {}, .Close)
+            v.on_key(.Enter, ui.Mods {}, .Git(.Do { action: "commit", name: "" }))
+            let ready = st.files.any({ f => is_staged(f) })
+            push_button(mut v, "do", "Commit staged", if ready { .Primary } else { .Quiet }, k,
+                .Git(.Do { action: "commit", name: "" }))
+        }
+    }
+}
+
+/// The quick action's name for `do_git`: a commit from there takes everything.
+pub fn quick_name(action: str) -> str { if action == "commit" { "commit-all" } else { action.clone() } }
+
+priv fn is_staged(f: gitflow.Row) -> bool { f.index != " " && f.index != "?" }
+
+/// The letter of a file's state. Git's own "??" says nothing to a person.
+pub fn state_code(f: gitflow.Row) -> str {
+    let code = "${f.index}${f.worktree}".trim()
+    if code.is_empty() { "M" } else if code.starts_with("?") { "U" } else { code }
+}
+
+priv fn changed_files(g: GitPage, st: gitflow.Status, k: Look, mut v: ui.View<Msg>) {
+    if st.files.is_empty() { empty_page(mut v, "check", "Nothing to commit", "Working tree clean", k); return }
+    for i in 0..st.files.len() {
+        let f = st.files[i]
+        let on = f.path == g.open
+        let style = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(6.0, 0.0), hover_bg: .Some(k.p.hover),
+            bg: if on { .Some(k.p.fill) } else { .None } })
+        v.row_at("file", i, ui.Box { h: .Fixed(30.0), gap: 8.0, align: .Center, style }) { mut v =>
+            v.on_click(.Git(.Look { path: f.path.clone(), staged: false }))
+            tick(mut v, "tick", "", g.chosen.contains(f.path), k, .Git(.Tick(f.path.clone())))
+            let code = state_code(f)
+            letter(mut v, agent.head(code, 1), k)
+            one_line(mut v, "path", f.path, k.t12)
+            if f.unchecked { v.text_box("unchecked", "not checked", .Hug, .Hug, k.t12_faint) }
+            if is_staged(f) {
+                quiet_link(mut v, "staged", "Staged", k, .Git(.Look { path: f.path.clone(), staged: true }))
+            }
+        }
+    }
+    if !g.chosen.is_empty() {
+        v.row("selected", ui.Box { h: .Fixed(42.0), gap: 6.0, align: .Center }) { mut v =>
+            push_button(mut v, "stage", "Stage", .Quiet, k, .Git(.Do { action: "stage", name: "" }))
+            push_button(mut v, "unstage", "Unstage", .Quiet, k, .Git(.Do { action: "unstage", name: "" }))
+            push_button(mut v, "discard", "Discard unstaged…", .Danger, k, .Git(.Do { action: "discard", name: "" }))
+        }
+    }
+    if st.files.any({ f => is_conflict(f) }) {
+        v.text("conflict", "Resolve conflicting files in your editor, then stage.", k.t12_muted)
+    }
+    if g.open.is_empty() { return }
+    v.row("patch-of", ui.Box { h: .Fixed(34.0), gap: 8.0, align: .Center }) { mut v =>
+        one_line(mut v, "path", g.open, k.t12)
+        v.text_box("which", if g.staged { "Staged" } else { "Working tree" }, .Hug, .Hug, k.t12_muted)
+        quiet_link(mut v, "look", "Preview", k, .LookAt(agent.native("${st.root}/${g.open}")))
+    }
+    patch_view(g, k, mut v)
+}
+
+priv fn is_conflict(f: gitflow.Row) -> bool {
+    let code = "${f.index}${f.worktree}"
+    code.contains("U") || code == "AA" || code == "DD"
+}
+
+priv fn patch_view(g: GitPage, k: Look, mut v: ui.View<Msg>) {
+    if g.parts.is_empty() {
+        v.text("none", if g.reading { "Reading…" } else { "No textual difference." }, k.t12_muted)
+        return
+    }
+    for i in 0..g.parts.len() {
+        let p = g.parts[i]
+        v.col_ix(i, ui.Box { gap: 6.0 }) { mut v =>
+            if g.tab == 1 { v.text("path", p.path, k.t12) }
+            let most = if g.long.contains(p.path) { p.lines.len() } else { DIFF_LINES }
+            diff_lines(p, most, k, mut v, .Git(.Long(p.path.clone())))
+        }
+    }
+    if g.cut { v.text("cut", "The diff is long; only its beginning is shown.", k.t12_faint) }
+}
+
+priv fn history(g: GitPage, st: gitflow.Status, k: Look, mut v: ui.View<Msg>) {
+    if st.log.is_empty() { v.text("none", "No commits yet.", k.t12_muted) }
+    for c in st.log {
+        v.col("commit-${c.id}", ui.Box { gap: 6.0 }) { mut v =>
+            let on = g.commit == c.id
+            let style = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 6.0), hover_bg: .Some(k.p.hover),
+                bg: if on { .Some(k.p.fill) } else { .None } })
+            v.col("row", ui.Box { gap: 2.0, style }) { mut v =>
+                v.on_click(.Git(.Commit(c.id.clone())))
+                one_line(mut v, "subject", c.subject, k.t13)
+                one_line(mut v, "about", "${agent.head(c.id, 8)} · ${c.author} · ${c.age}", k.t12_muted)
+            }
+            if on { v.col("patch", ui.Box { gap: 8.0 }) { mut v => patch_view(g, k, mut v) } }
+        }
+    }
+    v.spacer("gap", .Fixed(1.0), .Fixed(10.0))
+    v.text("stashes", "Stashes", k.t13_strong)
+    if st.stashes.is_empty() { v.text("no-stash", "No stashes", k.t12_muted) }
+    for i in 0..st.stashes.len() {
+        v.row_at("stash", i, ui.Box { h: .Fixed(24.0) }) { mut v =>
+            one_line(mut v, "text", st.stashes[i], k.t12_muted)
+        }
+    }
+}
+
+priv fn act(action: str, name: str) -> Msg { .Git(.Do { action: action.clone(), name: name.clone() }) }
+
+priv fn branch_list(st: gitflow.Status, k: Look, mut v: ui.View<Msg>) {
+    for b in st.branches {
+        v.row("branch-$b", ui.Box { h: .Fixed(32.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+            let here = b == st.branch
+            one_line(mut v, "name", b, if here { k.t13_strong } else { k.t13 })
+            if here { v.text_box("here", "Checked out", .Hug, .Hug, k.t12_muted); return }
+            quiet_link(mut v, "switch", "Switch", k, act("switch", b))
+            quiet_link(mut v, "merge", "Merge…", k, act("merge", b))
+            quiet_link(mut v, "delete", "Delete…", k, act("branch-delete", b))
+        }
+    }
+    v.spacer("gap", .Fixed(1.0), .Fixed(8.0))
+    push_button(mut v, "new", "Create and switch branch…", .Quiet, k, act("branch", ""))
+}
+
+priv fn remote_list(st: gitflow.Status, k: Look, mut v: ui.View<Msg>) {
+    v.text("about", "Git uses its own credentials. Do not put passwords in remote URLs.", k.t12_muted)
+    for r in st.remotes {
+        v.row("remote-$r", ui.Box { h: .Fixed(32.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+            one_line(mut v, "name", r, k.t13)
+            quiet_link(mut v, "remove", "Remove…", k, act("remote-remove", r))
+        }
+    }
+    v.spacer("gap", .Fixed(1.0), .Fixed(8.0))
+    push_button(mut v, "add", "Add remote…", .Quiet, k, act("remote-add", ""))
+}
+
+priv fn worktree_list(st: gitflow.Status, k: Look, mut v: ui.View<Msg>) {
+    v.text("about", agent.joined([
+        "Conversations that work at the same time in one folder can overlap. A worktree gives each its own files, ",
+        "with one shared history.",
+    ]), k.t12_muted)
+    for w in st.worktrees {
+        v.col("worktree-${w.path}", ui.Box { gap: 2.0, pad: ui.Insets.xy(6.0, 6.0) }) { mut v =>
+            one_line(mut v, "name", if w.branch.is_empty() { "Detached HEAD" } else { w.branch }, k.t13)
+            one_line(mut v, "path", w.path, k.t12_muted)
+            v.row("does", ui.Box { gap: 4.0 }) { mut v =>
+                quiet_link(mut v, "open", "New conversation here", k, .NewIn(agent.native(w.path)))
+                quiet_link(mut v, "remove", "Remove…", k, act("worktree-remove", w.path))
+            }
+        }
+    }
+    v.spacer("gap", .Fixed(1.0), .Fixed(8.0))
+    push_button(mut v, "new", "New isolated worktree…", .Quiet, k, act("worktree-add", ""))
+}
+
+/// The page's "more" menu: the steps that apply to the branch as it is.
+pub fn git_menu(s: State, k: Look, mut v: ui.View<Msg>) {
+    let .Some(st) = s.git.status else { return }
+    let x = s.git.sum.clone() ?? gitflow.Summary {}
+    let rows: Vec<(str, Msg)> = []
+    if x.changes > 0 { rows.push(("Commit all changes…", act("commit-all", ""))) }
+    if x.changes > 0 && !x.remote.is_empty() { rows.push(("Commit and push…", act("commit-push", ""))) }
+    if !st.remotes.is_empty() {
+        rows.push(("Fetch…", act("fetch", "")))
+        if !st.upstream.is_empty() { rows.push(("Pull…", act("pull", ""))) }
+        rows.push(("Push…", act("push", "")))
+    }
+    if x.pr is .Some(_) { rows.push(("View pull request", .Git(.Site))) }
+    else if !x.remote.is_empty() && !x.branch.is_empty() && x.branch != x.base {
+        rows.push(("Create pull request…", act("pr", "")))
+    }
+    if x.worktree { rows.push(("Merge into the main folder…", act("merge-back", ""))) }
+    rows.push(("Stash, with untracked files", act("stash", "")))
+    if !st.stashes.is_empty() { rows.push(("Pop stash", act("stash-pop", ""))) }
+    let b = ui.Box { w: .Fixed(250.0), pad: ui.Insets.all(6.0) }
+    over(mut v, "git-menu", v.width() - 250.0 - 20.0, 98.0, false, b, k, .None) { mut v =>
+        for i in 0..rows.len() { choice_row(mut v, i, "", rows[i].0, "", false, k, rows[i].1.clone()) }
+    }
+}

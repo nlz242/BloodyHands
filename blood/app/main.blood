@@ -4,11 +4,13 @@ namespace bloodyhands
 pub fn main() -> u8 needs { std.sys.Env } {
     let args = std.os.args()
     provide { std.sys.Host, http.tls.Live, http.DnsLookup, ui.WindowHost, pty.PtySys, std.os.Libc } {
-        // The window starts this program again for each turn and for each list of models.
+        // The window starts this program again for each turn, list of models, checkpoint and use of Git.
         if args.len() == 2 && args[0] == "--turn" { return work(args[1]) }
         if args.len() == 2 && args[0] == "--models" { return look_up(args[1]) }
         // The model reaches MCP servers with this.
         if args.len() >= 1 && args[0] == "mcp" { return mcp.command(args.slice(1, args.len()), app_home()) }
+        if args.len() == 2 && args[0] == "--job" { return do_job(args[1]) }
+        if args.len() == 4 && args[0] == "--checkpoint" { return save_files(args[1], args[2], args[3]) }
         window()
     }
 }
@@ -27,7 +29,7 @@ priv fn window() -> u8 needs { Files, pty.PtySys, std.os.Libc, std.sys.Stdio, ui
         mut s,
         { s, mut sh =>
             sh.window(ui.app.MAIN, "BloodyHands", 1280.0, 860.0)
-            if !s.working.is_empty() || s.choosing || s.looking || !s.servers.asking.is_empty() {
+            if !s.working.is_empty() || s.choosing || s.looking || s.jobs > 0 || !s.servers.asking.is_empty() {
                 sh.every("tick", std.time.millis(150), .Tick)
             }
             if !s.greeted { sh.every("greet", std.time.millis(1), .Greet) }

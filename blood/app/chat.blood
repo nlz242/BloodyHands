@@ -40,6 +40,7 @@ priv fn header(s: State, k: Look, mut v: ui.View<Msg>) {
         if !s.current.is_empty() {
             icon_button(mut v, "more", "more", 32.0, "More", s.over is .Menu, k, .Menu)
         }
+        change_chip(s, k, mut v)
         icon_button(mut v, "panel", "panel", 32.0, "Side panel", s.has_panel(), k, .TogglePanel)
     }
 }
@@ -168,7 +169,10 @@ priv fn send_button(s: State, k: Look, mut v: ui.View<Msg>) {
 
 priv fn entry(s: State, e: Entry, k: Look, mut v: ui.View<Msg>) {
     match e {
-        .User { text } => v.row("user", ui.Box { justify: .End }) { mut v =>
+        .User { text, n } => v.row("user", ui.Box { justify: .End, align: .Center, gap: 6.0 }) { mut v =>
+            if n is .Some(at) && !s.is_working() {
+                icon_button(mut v, "rewind", "rewind", 26.0, "Go back to before this message", false, k, .Ask(.Back(at)))
+            }
             let st = v.style(ui.Style { radius: 16.0, bg: .Some(k.p.strong), pad: ui.Insets.xy(15.0, 9.0) })
             v.col("bubble", ui.Box { w: .Hug, max_w: 600.0, style: st }) { mut v =>
                 v.text_box("text", text, .Hug, .Hug, k.body)
@@ -184,6 +188,10 @@ priv fn entry(s: State, e: Entry, k: Look, mut v: ui.View<Msg>) {
                     v.text_box("at", at, .Hug, .Hug, k.t12_faint)
                 }
             }
+        },
+        .Changed { files, commit, to } => v.row("changed", ui.Box {}) { mut v =>
+            let label = if files.len() == 1 { "1 file changed" } else { "${files.len()} files changed" }
+            chip(mut v, "chip", label, files, k, .Review(.Turn { commit: commit.clone(), to: to.clone() }))
         },
         .Note { text } => v.text("note", text, k.t13_muted),
         .Problem { text } => v.text("problem", text, k.problem),

@@ -1,0 +1,144 @@
+/// What a turn does for undo: a checkpoint of the files before it, and the record of how it left them.
+namespace bloodyhands
+
+/// Notes that wait for the model's next turn, which another process runs.
+pub fn tell_model(dir: str, words: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all = agent.elements(json_at("$dir/.state/notes.json"))
+    all.push(agent.text(words))
+    std.sys.Fs.write_atomic("$dir/.state/notes.json", std.bytes.of_str(agent.list(all).encode()))?
+}
+
+/// Hands the waiting notes to the agent, before its next message.
+pub fn take_notes(dir: str, mut a: agent.Agent) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for x in agent.elements(json_at("$dir/.state/notes.json")) { a.note(x.as_str() ?? "") }
+    forget("$dir/.state/notes.json")?
+}
+
+/// The turn's side of a checkpoint that another process takes.
+pub struct Saving { pub dir: str, pub folder: str, pub name: str = "", pub calls: u64 = 0 }
+
+@derive(std.Json)
+priv struct Saved { commit: str = "", off: str = "" }
+
+/// Records the message, and starts saving the files while the model already answers. The first command waits for it.
+pub fn before_turn(dir: str, message: str, mut a: agent.Agent) -> Saving needs { Files } fails { std.sys.IoError } {
+    let folder = agent.field(a.cfg, "workdir")
+    let s = Saving { dir: dir.clone(), folder: folder.clone(), calls: agent.whole(a.meta, "tool_calls") }
+    let time = agent.seconds_now()
+    let held = hold_asked(dir)?
+    let noted = try {
+        let all = asked(dir)
+        all.push(Asked { items: a.items.len(), text: agent.head(message, 4000), time })
+        save_asked(dir, all)?
+    }
+    std.sys.Fs.close_quiet(move held)
+    if noted is .Err(e) { fail e }
+    for e in std.sys.Fs.list("$dir/.state")? {
+        let name = e.name.split(".")[0].clone()
+        if e.name.starts_with("save-") && !locked("$dir/.state/$name.lock") { forget("$dir/.state/${e.name}")? }
+    }
+    s.name = "$dir/.state/save-${std.time.wall_ns()}"
+    let c = std.sys.command(std.sys.Process.self_path()?)
+    for x in ["--checkpoint", dir.clone(), s.name.clone(), "$time"] { std.sys.arg(mut c, x) }
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .MergeStdout, own_group: true, reset_sigpipe: true,
+    })?
+    let _ = release(move child)?
+    a.gate = "${s.name}.gate"
+    a.gate_passed = ""
+    s
+}
+
+/// One process at a time changes messages.json: a checkpoint can end after its turn, when the next one has begun.
+priv fn hold_asked(dir: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open("$dir/.state/messages.lock", .ReadWriteCreate)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.lock(fd, .Exclusive)?
+    fd
+}
+
+/// Notes the checkpoint of the message sent at `time`, unless the conversation went back before it since.
+priv fn note_checkpoint(dir: str, time: str, commit: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let held = hold_asked(dir)?
+    defer std.sys.Fs.close_quiet(move held)
+    let all = asked(dir)
+    for x in mut all { if "${x.time}" == time { x.commit = .Some(commit.clone()) } }
+    save_asked(dir, all)?
+}
+
+/// The checkpoint's process. `time` tells which message it belongs to.
+pub fn save_files(dir: str, name: str, time: str) -> u8 needs { agent.Machine } {
+    try {
+        let held = std.sys.Fs.open("$name.lock", .ReadWriteCreate)?
+        defer std.sys.Fs.close_quiet(move held)
+        std.sys.Fs.lock(held, .ExclusiveNonBlocking)?
+        let label = ""
+        for x in asked(dir) { if "${x.time}" == time { label = title_of(x.text) } }
+        let s = gitflow.Snapshots.open(app_home(), dir, agent.field(json_at("$dir/config.json"), "workdir"))
+        s.gate = "$name.gate"
+        let commit = s.checkpoint(label) ?? ""
+        if !commit.is_empty() { note_checkpoint(dir, time, commit)? }
+        let saved = Saved { commit: commit.clone(), off: s.off.clone() }
+        std.sys.Fs.write_atomic("$name.json", std.bytes.of_str(std.json.encode(saved)))?
+        // The turn ended without a command and did not wait, so what is edited from now on is not its work.
+        if !commit.is_empty() && std.sys.Fs.exists("$name.over")? { let _ = try s.finish(commit, false) }
+        0u8
+    } catch { std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("${kind.message()}: $path"); 1 } }
+}
+
+/// How long the end of a turn waits for a checkpoint that nothing holds up any more, such as one that failed to start.
+const SAVED_MS: u64 = 5000
+
+/// Records what the turn left. Returns why it cannot be undone, or "". A turn that ran commands waits for its
+/// checkpoint; one that only answered changed nothing, and its reply is not held up.
+pub fn after_turn(s: Saving, a: agent.Agent) -> str needs { agent.Machine } fails { std.sys.IoError } {
+    let ran = agent.whole(a.meta, "tool_calls") > s.calls
+    if !ran {
+        std.sys.write_text("${s.name}.over", "")?
+        if !(std.sys.Fs.exists("${s.name}.json")?) { return "" }
+    }
+    let since = std.time.Timer.start()
+    while !(std.sys.Fs.exists("${s.name}.json")?) {
+        if since.elapsed_ms() > SAVED_MS && !locked("${s.name}.lock") { return "" }
+        std.time.sleep(std.time.millis(20))
+    }
+    let saved = json_at("${s.name}.json")
+    let commit = agent.field(saved, "commit")
+    if commit.is_empty() {
+        return if a.gate_passed.is_empty() { agent.field(saved, "off") } else { a.gate_passed.clone() }
+    }
+    record_end(s.dir, s.folder, commit, ran, a)
+}
+
+/// Records how a turn left the files, for undo and for the conversation's list of changed files.
+priv fn record_end(dir: str, folder: str, commit: str, ran: bool, a: agent.Agent) -> str needs { agent.Machine } {
+    let s = gitflow.Snapshots.open(app_home(), dir, folder)
+    try {
+        let end = s.finish(commit, ran)?
+        if !ran || end.is_empty() { return "" }
+        let d = s.diff(commit, end, 0)?
+        if d.files.is_empty() { return "" }
+        let o = std.json.object()
+        let shown = d.files.slice(0, std.num.min(d.files.len(), 200))
+        o.push("files", std.json.Value.parse(std.json.encode(shown)) ?? .Null)
+        o.push("commit", agent.text(commit))
+        o.push("to", agent.text(end))
+        a.journal("changes", o.finish())?
+        ""
+    } catch {
+        gitflow.Trouble { message, .. } => message,
+        std.sys.IoError { path, kind } => "${kind.message()}: $path",
+    }
+}
+
+/// Records the end of a turn whose process was ended: without one, its changes could not be undone.
+pub fn close_turn(dir: str, folder: str) needs { agent.Machine } {
+    let s = gitflow.Snapshots.open(app_home(), dir, folder)
+    let all = s.entries()
+    if s.never || all.is_empty() || !all[all.len() - 1].end.is_empty() { return }
+    let _done: Option<str> = try {
+        let a = agent.Agent.open(dir)?
+        let _ = a.start()?
+        record_end(dir, folder, all[all.len() - 1].commit, true, a)
+    }
+}

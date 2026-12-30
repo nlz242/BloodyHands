@@ -4,7 +4,7 @@ namespace bloodyhands
 
 /// What is open on top of the conversation.
 @derive(Copy, Eq)
-pub enum Over { None, Search, Models, Places, Menu, Settings, Trust }
+pub enum Over { None, Search, Models, Places, Menu, Settings, Trust, Ask, Back, GitMenu }
 
 @derive(Copy, Eq)
 pub enum Section {
@@ -50,6 +50,11 @@ pub enum Msg {
     Panel(Panel)
     TogglePanel
     Files(FileMsg)
+    /// Opens a file in the Files page.
+    LookAt(str)
+    Review(ReviewMsg)
+    Git(GitMsg)
+    Ask(AskMsg)
     /// Whether the folder of the new conversation is trusted.
     Trust(bool)
     HintUp
@@ -97,6 +102,9 @@ pub enum Task {
     Paste
     Copy(str)
     Files(FileTask)
+    Job(Job)
+    /// Opens a web page in the browser.
+    OpenSite(str)
     Trust { folder: str, yes: bool }
     /// Reads the commands and the files that can be named in a message.
     Hints(str)
@@ -121,6 +129,12 @@ pub struct State {
     pub terms: terminals.Terminals = terminals.Terminals {},
     /// A terminal, and not a message, waits for its conversation.
     pub shell_waits: bool = false,
+    pub review: Review = Review {},
+    pub git: GitPage = GitPage {},
+    pub ask: Option<Ask> = .None,
+    pub back: Option<Back> = .None,
+    /// How many jobs with Git and checkpoints are under way.
+    pub jobs: u64 = 0,
     pub showing: Shown = .Running,
     /// The time, in seconds since 1970, for the ages in the lists.
     pub now: i64 = 0,
@@ -235,6 +249,11 @@ pub fn State.found(s: State) -> Vec<Found> {
     all.push(Found { group: act.clone(), title: "Activity", note: "Side panel", msg: .Activity })
     all.push(Found { group: act.clone(), title: "Files", note: "Side panel", msg: .Panel(.Files) })
     all.push(Found { group: act.clone(), title: "Terminal", note: "Ctrl+J", msg: .Terminal(.Toggle) })
+    all.push(Found { group: act.clone(), title: "Git", note: "Side panel", msg: .Panel(.Git) })
+    if !s.current.is_empty() {
+        all.push(Found { group: act.clone(), title: "Changes", note: "Side panel",
+            msg: .Review(.Turn { commit: "", to: "" }) })
+    }
     all.push(Found { group: act.clone(), title: "Show or hide the sidebar", note: "Ctrl+B", msg: .Sidebar })
     for i in 0..SECTIONS.len() {
         let (name, section) = SECTIONS[i]
@@ -420,6 +439,16 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
             s.terms.focus = .None
         },
+        .LookAt(path) => {
+            s.show_panel(.Files)
+            s.on_files(.Look(path))
+        },
+        .Review(m) => s.on_review(move m),
+        .Git(m) => s.on_git(move m),
+        .Ask(m) => {
+            s.on_ask(move m)
+            if s.over is .Ask { cmds.focus(ask_field_id()) }
+        },
         .Show(which) => s.showing = which,
         .Up => if s.picked > 0 { s.picked -= 1 },
         .Down => if s.picked + 1 < s.found().len() { s.picked += 1 },
@@ -478,6 +507,15 @@ priv fn State.own_command(mut s: State, message: str, mut cmds: ui.Cmds<Msg>) ->
         "context" => .Settings(.Context),
         "help" => .Settings(.Shortcuts),
         "files" => .Panel(.Files),
+        "git" => .Panel(.Git),
+        "diff" => .Review(.Turn { commit: "", to: "" }),
+        "undo" => .Review(.Undo),
+        "rewind" => {
+            let last: Option<u64> = .None
+            for e in s.entries { if e is .User { n, .. } && n.is_some() { last = n } }
+            let .Some(n) = last else { return false }
+            .Ask(.Back(n))
+        },
         "copy" => {
             let last = ""
             for e in s.entries { if e is .Reply { text, .. } { last = text.clone() } }
@@ -550,5 +588,8 @@ pub fn State.reset_view(mut s: State) {
     s.opened = []
     s.shown = PAGE
     s.follow = true
+    s.review = Review {}
     if s.panel is .Files { s.list_files() }
+    if s.panel is .Git { s.read_git() }
+    s.read_changes()
 }

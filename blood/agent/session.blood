@@ -22,6 +22,10 @@ pub struct Agent {
     /// Whether a window follows this session: the reply is then written to live.txt as it arrives, and the turn ends
     /// when a file named `stop` appears.
     pub watched: bool = false,
+    /// The gate that a turn's first command waits at while the files are saved for undo, or "" for none.
+    pub gate: str = "",
+    /// Why the turn cannot be undone, when its first command did not wait any longer.
+    pub gate_passed: str = "",
     priv transcript_sha: str = "",
     /// How many items the transcript file that we last wrote holds, and its size.
     priv saved_len: u64 = 0,
@@ -365,6 +369,33 @@ pub fn Agent.repair_tool_pairs(mut a: Agent) -> u64
         a.save_meta()?
     }
     added
+}
+
+/// Tells the model something with the next message.
+pub fn Agent.note(mut a: Agent, words: str) { a.notes.push("[harness] $words") }
+
+/// Goes back to before the item `at`, where the person's message number `users` began. The session must have been
+/// started.
+pub fn Agent.rewind(mut a: Agent, at: u64, users: u64)
+    needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, SessionBusy } {
+    let held = a.hold()?
+    defer std.sys.Fs.close_quiet(move held)
+    let at = std.num.min(at, a.items.len())
+    // What a rejected edit would put back must not bring the dropped items back.
+    let i = a.items.len()
+    while i > at {
+        i -= 1
+        let n = a.edit_tail.len()
+        if n > 0 && a.edit_tail[n - 1] == a.items[i] { a.edit_tail = a.edit_tail.slice(0, n - 1) }
+    }
+    a.items = a.items.slice(0, at)
+    a.save_transcript(true)?
+    put(mut a.meta, "status", text("idle"))
+    put(mut a.meta, "finish_summary", .Null)
+    let o = std.json.object()
+    o.push("users", count(users))
+    a.journal("rewind", o.finish())?
+    a.save_meta()?
 }
 
 pub fn Agent.flush_notes(mut a: Agent) {
