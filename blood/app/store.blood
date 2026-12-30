@@ -14,6 +14,8 @@ pub struct Settings {
     /// The model that was chosen because the service offers it. Unlike a name that the person typed, it can be replaced
     /// when the service offers another.
     pub found: str = "",
+    /// The connection of a conversation. New ones use the active connection.
+    pub link: str = "",
     pub light: bool = false,
     pub compact: bool = false,
     /// The size of conversation text, in pixels.
@@ -58,9 +60,7 @@ pub fn load_settings(home: str) -> Settings needs { std.sys.Fs } {
 }
 
 pub fn save_settings(home: str, s: Settings) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all(home)?
-    let v = json_at("$home/settings.json")
-    if !v.is_object() { v = std.json.object().finish() }
+    let v = settings_file(home)?
     agent.put(mut v, "model", agent.text(s.model))
     agent.put(mut v, "reasoning_effort", agent.text(s.effort))
     agent.put(mut v, "api_base", agent.text(s.api_base))
@@ -72,6 +72,23 @@ pub fn save_settings(home: str, s: Settings) needs { std.sys.Fs } fails { std.sy
     let _ = agent.write_json("$home/settings.json", v)?
 }
 
+/// What settings.json holds. A file that cannot be read is not replaced, because the connections are in it.
+priv fn settings_file(home: str) -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(home)?
+    let path = "$home/settings.json"
+    let raw = agent.read_optional(path)? ?? "{}"
+    let v = std.json.Value.parse(raw) ?? .Null
+    if !v.is_object() { fail std.sys.IoError { path, kind: .Invalid } }
+    v
+}
+
+/// Sets one field of settings.json.
+pub fn save_field(home: str, name: str, x: std.json.Value) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let v = settings_file(home)?
+    agent.put(mut v, name, x)
+    let _ = agent.write_json("$home/settings.json", v)?
+}
+
 /// An address without the slashes at its end, so that two ways to write it compare equal.
 pub fn plain_address(address: str) -> str {
     let base = address.trim()
@@ -79,15 +96,11 @@ pub fn plain_address(address: str) -> str {
     base
 }
 
-/// The name a key is kept under: another service's is its address, so that no key is ever sent to a second service.
-pub fn key_name(api_base: str) -> str {
-    let base = plain_address(api_base)
-    if base == OPENAI { "OPENAI_API_KEY" } else { base }
-}
-
-pub fn has_key(home: str, api_base: str) -> bool needs { std.sys.Env, std.sys.Fs } {
-    let name = key_name(api_base)
-    !(std.sys.Env.var(name) ?? "").trim().is_empty() || !agent.saved_key(home, name).is_empty()
+/// Whether a service bills by its list of prices. The same model can be free at an address of the person's own.
+pub fn has_prices(address: str) -> bool {
+    let at = plain_address(address)
+    for x in providers.keyed_services() { if x.place.is_empty() && x.api_base == at { return true } }
+    false
 }
 
 pub struct Session {
@@ -127,9 +140,8 @@ pub fn sessions(home: str, part: str = "sessions") -> Vec<Session> needs { std.s
         let config = json_at("$dir/config.json")
         let changed = changed_at("$dir/log/journal.jsonl")
         let folder = agent.field(info, "cwd")
-        // Prices are OpenAI's, so they say nothing about a model that another service runs.
         let priced = (agent.child(meta, "cost_known").as_bool() ?? false)
-            && key_name(agent.field(config, "api_base")) == "OPENAI_API_KEY"
+            && has_prices(agent.field(config, "api_base"))
         out.push(Session {
             id: id.clone(), title: agent.field(info, "title"), own: folder == workspace_dir(home, id), folder,
             changed: if changed > 0 { changed } else { changed_at("$dir/session.json") },
@@ -167,8 +179,9 @@ pub fn title_of(message: str) -> str {
     if agent.char_count(line) > 80 { "${agent.head(line, 79)}…" } else { line }
 }
 
-/// Makes a conversation that works in `folder`, or in a workspace of its own when that is empty.
-pub fn create_session(home: str, folder: str, title: str, s: Settings) -> Session
+/// Makes a conversation that works in `folder`, or in a workspace of its own when that is empty. `run` holds the
+/// settings of its connection.
+pub fn create_session(home: str, folder: str, title: str, s: Settings, run: std.json.Value) -> Session
     needs { Files } fails { std.sys.IoError } {
     let at = std.time.format_civil(std.time.local(std.sys.Clock.wall())?, "%Y%m%d-%H%M%S")
     let raw = std.sys.Random.bytes(3) catch { std.os.Errno { code } => fail std.sys.io_of(code, "random") }
@@ -185,7 +198,7 @@ pub fn create_session(home: str, folder: str, title: str, s: Settings) -> Sessio
     agent.put(mut cfg, "model", agent.text(s.model))
     agent.put(mut cfg, "reasoning_effort", agent.text(s.effort))
     agent.put(mut cfg, "api_base", agent.text(s.api_base))
-    agent.put(mut cfg, "api_key_env", agent.text(key_name(s.api_base)))
+    run_with(mut cfg, run)
     agent.put(mut cfg, "workdir", agent.text(folder))
     // The person can stop a turn at any time.
     agent.put(mut cfg, "max_turns", .Null)
@@ -212,11 +225,23 @@ pub fn name_session(home: str, id: str, title: str) needs { std.sys.Fs } fails {
     let _ = agent.write_json(path, info)?
 }
 
-/// Changes the model and effort of an open conversation, which its next turn reads.
-pub fn change_model(home: str, id: str, model: str, effort: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Puts a connection's settings in a conversation's. One that it does not have goes back to its default.
+priv fn run_with(mut cfg: std.json.Value, run: std.json.Value) {
+    let start = agent.default_config()
+    for key in agent.keys_of(run) {
+        let x = agent.child(run, key)
+        if x.is_null() { x = agent.child(start, key) }
+        if !x.is_null() || agent.has(cfg, key) { agent.put(mut cfg, key, x) }
+    }
+}
+
+/// Changes the model and effort of an open conversation, which its next turn reads, and its connection with `run`.
+pub fn change_model(home: str, id: str, model: str, effort: str, run: std.json.Value = .Null)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
     let path = "${session_dir(home, id)}/config.json"
     let cfg = json_at(path)
     if !cfg.is_object() { return }
+    run_with(mut cfg, run)
     agent.put(mut cfg, "model", agent.text(model))
     agent.put(mut cfg, "reasoning_effort", agent.text(effort))
     let _ = agent.write_json(path, cfg)?
@@ -245,37 +270,9 @@ pub fn start_turn(dir: str, message: str, pictures: Vec<str> = []) -> u32
     release(move child)?
 }
 
-/// Asks a service for its models in a process of its own, which leaves the answer in models.json.
-pub fn start_lookup(home: str, address: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all(home)?
-    forget("$home/models.json")?
-    let c = std.sys.command(std.sys.Process.self_path()?)
-    std.sys.arg(mut c, "--models")
-    std.sys.arg(mut c, address)
-    let child = std.sys.spawn_io(c, std.sys.SpawnOptions {
-        stdin: .Null, stdout: .Null, stderr: .MergeStdout, own_group: true, reset_sigpipe: true,
-    })?
-    let _ = release(move child)?
-}
-
-/// The lookup's process. The key is the one saved for exactly this address.
-pub fn look_up(address: str) -> u8 needs { agent.Machine } {
-    let home = app_home()
-    let name = key_name(address)
-    let key = (std.sys.Env.var(name) ?? "").trim()
-    if key.is_empty() { key = agent.saved_key(home, name).trim() }
-    let o = std.json.object()
-    o.push("address", agent.text(address))
-    match try agent.list_models(plain_address(address), key) {
-        .Ok(names) => {
-            let all: Vec<std.json.Value> = [agent.text(n) for n in names]
-            o.push("models", agent.list(move all))
-        },
-        .Err(e) => o.push("problem", agent.text(agent.no_models_text(e))),
-    }
-    try { let _ = agent.write_json("$home/models.json", o.finish())?; 0u8 } catch {
-        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("${kind.message()}: $path"); 1 },
-    }
+/// Starts this program again for something that waits for a service, so that the window keeps working.
+pub fn start_self(args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError } {
+    away(std.sys.Process.self_path()?, args)?
 }
 
 /// Lets a process run on without this one waiting for it, and returns its number.

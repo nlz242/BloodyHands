@@ -71,7 +71,15 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 [[port]]
 upstream = "src/freehand/web/app.js"
-blood = ["app/icons.blood", "app/view.blood", "app/chat.blood", "app/conversation.blood"]
+blood = ["app/icons.blood", "app/view.blood", "app/chat.blood", "app/conversation.blood",
+    "app/connections.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# The Models page only. Icons of services and models, the list of models to offer and the advanced settings are not
+# ported.
+[[port]]
+upstream = "src/freehand/web/workbench.js"
+blood = ["app/connections.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 [[port]]

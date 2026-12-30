@@ -93,7 +93,7 @@ priv fn same_service(a: std.json.Value, b: std.json.Value) -> bool {
 priv fn label(config: std.json.Value) -> str {
     match service_of(api(config), address_of(config)) {
         .Some(s) => s.name.clone(),
-        .None => agent.host_of(address_of(config)),
+        .None => address_of(config).replace("https://", "").replace("http://", "").split("/")[0].clone(),
     }
 }
 
@@ -241,7 +241,13 @@ pub fn save(home: str, d: Draft) -> str
         for b in raw { hex.push_hex(b.to_u64(), 2, .Lower) }
         id = hex.into_str_lossy()
         before = std.json.object().finish()
-    } else if !before.is_object() { fail refuse("Connection not found.") }
+    } else if !before.is_object() { fail refuse("Connection not found.") } else {
+        // A key belongs to the address that it was saved for.
+        let old = agent.child(before, "config")
+        if address_of(old) != address_of(config) && key_name_of(old) == key_name_of(config) {
+            config = agent.without(config, "api_key_env")
+        }
+    }
     let mode = agent.field(config, "auth")
     let uses_key = mode != "none" && mode != "chatgpt"
     // Two connections to one address can hold two keys, so each new connection has a name of its own for it.

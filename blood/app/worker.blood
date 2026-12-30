@@ -5,9 +5,6 @@ namespace bloodyhands
 const STOP_MS: u64 = 5000
 /// A new process holds its conversation's lock well before this.
 const START_MS: u64 = 15000
-/// How long the typing of an address must pause before the service is asked, and how long it may take to answer.
-const PAUSE_MS: u64 = 600
-const LOOK_MS: u64 = 15000
 /// How long reading a picture from the clipboard may take.
 const PASTE_MS: u64 = 20000
 
@@ -16,11 +13,6 @@ struct Running { id: str, pid: u32, since_ms: u64, stop_ms: u64 = 0 }
 pub struct Worker {
     running: Vec<Running> = [],
     clock: std.time.Timer,
-    /// The address being asked for its models, the last one that was wanted, and when each began.
-    asked: str = "",
-    asked_ms: u64 = 0,
-    wanted: str = "",
-    wanted_ms: u64 = 0,
     /// When to stop waiting for the clipboard, or 0 for a dialog, which can take as long as the person likes.
     fetch_ms: u64 = 0,
 }
@@ -30,12 +22,14 @@ pub fn Worker.open(mut w: Worker, mut s: State, home: str) needs { Files } {
     s.home = home.clone()
     s.settings = load_settings(home)
     s.terms.height = s.settings.drawer.to_f64().to_f32()
-    s.has_key = has_key(home, s.settings.api_base)
     s.now = std.time.wall_ns() / 1000000000
     s.sessions = sessions(home)
     sweep_attached(home, s.now)
-    // Another model may have been loaded since the last time.
-    if key_name(s.settings.api_base) != "OPENAI_API_KEY" { s.look_up(s.settings.api_base) }
+    do_links(mut s, .Read, 0)
+    s.links.adding = ""
+    // Another model may have been loaded in the person's own server since the last time.
+    let on = s.links.active.clone()
+    if s.links.find_link(on) is .Some(c) && service_for(c).is_none() && is_ready(c) { do_links(mut s, .Ask(on), 0) }
     for x in s.sessions {
         if busy(session_dir(home, x.id)) {
             s.working.push(x.id.clone())
@@ -98,14 +92,16 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
             stop_turn(session_dir(s.home, s.current))?
             for r in mut w.running { if r.id == s.current { r.stop_ms = w.clock.elapsed_ms() } }
         },
-        .Save => save(mut s)?,
+        .Link(t) => do_links(mut s, t, w.clock.elapsed_ms()),
         .SaveLook => save_settings(s.home, s.settings)?,
         .Use { model, effort } => {
             if s.current.is_empty() {
-                s.settings.found = if s.models.contains(model) { model.clone() } else { "" }
+                let offered = if s.links.answer(s.links.active) is .Some(x) { x.models.clone() } else { [] }
+                s.settings.found = if offered.contains(model) { model.clone() } else { "" }
                 s.settings.model = model.clone()
                 s.settings.effort = effort.clone()
                 save_settings(s.home, s.settings)?
+                do_links(mut s, .Read, 0)
             } else {
                 change_model(s.home, s.current, model, effort)?
                 load(mut s)
@@ -178,9 +174,9 @@ priv fn begin(mut s: State, folder: str, message: str, title: str) -> Option<str
         .Err(why) => { s.notice = why; return .None },
     }
     if s.current.is_empty() {
-        let made = create_session(s.home, place, title, s.settings)?
+        let made = create_session(s.home, place, title, s.settings, s.run_on())?
         s.current = made.id.clone()
-        s.chat = s.settings.clone()
+        s.chat = Settings { link: s.links.active.clone(), ..s.settings.clone() }
         let all: Vec<Session> = [made]
         for x in s.sessions { all.push(x.clone()) }
         s.sessions = all
@@ -195,8 +191,8 @@ priv fn begin(mut s: State, folder: str, message: str, title: str) -> Option<str
 }
 
 priv fn Worker.start(mut w: Worker, mut s: State, message: str, folder: str) needs { Files } fails { std.sys.IoError } {
-    if !has_key(s.home, s.active().api_base) && key_name(s.active().api_base) == "OPENAI_API_KEY" {
-        s.notice = "Add your OpenAI API key in Settings first."
+    if s.links.find_link(s.link()) is .Some(c) && !is_ready(c) {
+        s.notice = "${c.name}: ${missing(c)}. Open Models in Settings first."
         return
     }
     let title = if !message.is_empty() { title_of(message) } else if s.attached.is_empty() { "" } else {
@@ -258,7 +254,7 @@ priv fn Worker.poll(mut w: Worker, mut s: State) needs { Files } fails { std.sys
     if s.choosing { chosen_folder(mut s)? }
     if s.fetching { w.fetched(mut s)? }
     if !s.servers.asking.is_empty() { hear_servers(mut s, w.clock.elapsed_ms()) }
-    if s.looking || !w.asked.is_empty() { w.look(mut s)? }
+    if s.links.is_busy() { hear_links(mut s, w.clock.elapsed_ms()) }
     let now = w.clock.elapsed_ms()
     let left: Vec<Running> = []
     for r in w.running {
@@ -306,37 +302,6 @@ priv fn Worker.fetched(mut w: Worker, mut s: State) needs { Files } fails { std.
     } else if w.fetch_ms > 0 && w.clock.elapsed_ms() > w.fetch_ms { s.fetching = false }
 }
 
-/// Asks for a service's models, one service at a time, and takes the answer.
-priv fn Worker.look(mut w: Worker, mut s: State) needs { Files } fails { std.sys.IoError } {
-    let now = w.clock.elapsed_ms()
-    if !w.asked.is_empty() {
-        let raw = agent.read_optional("${s.home}/models.json")? ?? ""
-        if raw.is_empty() && now < w.asked_ms + LOOK_MS { return }
-        let v = std.json.Value.parse(raw) ?? .Null
-        let names: Vec<str> = [x.as_str() ?? "" for x in agent.elements(agent.child(v, "models"))]
-        // The address may have been edited meanwhile: then this answer is about another one.
-        if w.asked == s.wanted {
-            if s.offer(w.asked, names) { save_settings(s.home, s.settings)? }
-            if names.is_empty() {
-                let why = agent.field(v, "problem")
-                s.models_problem = if why.is_empty() { "The service did not answer in time." } else { why }
-            }
-        }
-        w.asked = ""
-        w.wanted = ""
-        return
-    }
-    if s.wanted != w.wanted {
-        w.wanted = s.wanted.clone()
-        w.wanted_ms = now
-        return
-    }
-    if now < w.wanted_ms + PAUSE_MS { return }
-    start_lookup(s.home, s.wanted)?
-    w.asked = s.wanted.clone()
-    w.asked_ms = now
-}
-
 /// What the person should know about how a turn ended, beyond what the conversation shows.
 priv fn ended(dir: str) -> str needs { std.sys.Fs } {
     let raw = agent.read_optional("$dir/.state/done.json") catch { std.sys.IoError { .. } => .None }
@@ -373,16 +338,21 @@ priv fn load(mut s: State) needs { std.sys.Clock, std.sys.Fs } {
     }
     let config = json_at("$dir/config.json")
     s.chat = Settings { model: agent.field(config, "model"), effort: agent.field(config, "reasoning_effort"),
-        api_base: agent.field(config, "api_base") }
+        api_base: agent.field(config, "api_base"), link: agent.field(config, "connection_id") }
+    if s.links.find_link(s.chat.link).is_none() {
+        // From before connections, or its connection was removed: another one to the same address will do.
+        s.chat.link = ""
+        for c in s.links.all { if c.address() == plain_address(s.chat.api_base) { s.chat.link = c.id.clone() } }
+    }
     let meta = json_at("$dir/.state/meta.json")
     let known = agent.child(meta, "cost_known").as_bool() ?? false
     s.cost = cost_text(s.chat.api_base, if known { .Some(agent.real(meta, "cost_usd")) } else { .None })
 }
 
-/// What a conversation cost. The amount comes from OpenAI's list prices for the model's name, so it means nothing at
-/// another address, where a model of the same name can be free.
+/// What a conversation cost. The amount comes from list prices for the model's name, so it means nothing at an address
+/// of the person's own, where a model of the same name can be free.
 pub fn cost_text(address: str, cost: Option<f64>) -> str {
-    if key_name(address) == "OPENAI_API_KEY" && cost is .Some(usd) { "$$${agent.fixed(usd, 2)}" } else { "" }
+    if has_prices(address) && cost is .Some(usd) { "$$${agent.fixed(usd, 2)}" } else { "" }
 }
 
 /// Which service answers: its host, and its port where the address has one.
@@ -429,34 +399,17 @@ priv fn chosen_folder(mut s: State) needs { std.sys.Fs } fails { std.sys.IoError
     }
 }
 
-priv fn save(mut s: State) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
-    let address = s.address.value.trim()
-    if address.is_empty() { address = OPENAI }
-    if !address.starts_with("https://") && !address.starts_with("http://") {
-        s.notice = "The address must start with https:// or http://."
-        return
-    }
-    let model = s.model.value.trim()
-    if model.is_empty() {
-        s.notice = "Enter a model."
-        return
-    }
-    let found = if s.models_at == plain_address(address) && s.models.contains(model) { model.clone() } else { "" }
-    s.settings = Settings { model, effort: EFFORTS[s.effort].clone(), api_base: address.clone(), found, ..s.settings }
-    save_settings(s.home, s.settings)?
-    if !s.key.value.trim().is_empty() {
-        agent.save_api_key(s.home, key_name(address), s.key.value.trim())?
-        s.key.set("")
-    }
-    s.has_key = has_key(s.home, address)
-    // The key may be what the service was waiting for.
-    if s.models_at != plain_address(address) { s.look_up(address) }
-    s.notice = "Saved. New conversations use these settings."
-}
-
 /// Whether the folder in view may add its own instructions, skills and commands.
 priv fn State.is_trusted(s: State) -> bool needs { std.sys.Fs } {
     if s.current.is_empty() { return !s.place.is_empty() && (trust(s.home, s.place) ?? false) }
     let config = json_at("${session_dir(s.home, s.current)}/config.json")
     agent.child(config, "project_instructions").as_bool() ?? false
+}
+
+/// The settings that a new conversation takes from its connection.
+pub fn State.run_on(s: State) -> std.json.Value {
+    match s.links.find_link(s.links.active) {
+        .Some(c) => providers.session_settings(c, s.settings.model),
+        .None => .Null,
+    }
 }

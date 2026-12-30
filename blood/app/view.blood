@@ -79,7 +79,7 @@ priv fn sidebar(s: State, k: Look, mut v: ui.View<Msg>) {
             v.text_box("label", "Settings", .Hug, .Hug, k.t13)
             let right = v.style(ui.Style { color: .Some(k.p.muted), text_align: .Some(.Right),
                 font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Right) })
-            one_line(mut v, "service", service_name(s.settings.api_base), right)
+            one_line(mut v, "service", s.active_name(), right)
         }
     }
     let edge = v.style(ui.Style { bg: .Some(k.p.hair) })

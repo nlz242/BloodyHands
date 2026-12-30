@@ -6,7 +6,7 @@ priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg>
 }
 
 priv fn sample() -> State {
-    let s = State { has_key: true }
+    let s = State {}
     s.place = "/work"
     s.sessions.push(Session { id: "a", title: "First", folder: "/one", own: true })
     s.sessions.push(Session { id: "b", title: "Second", folder: "/two" })
@@ -285,19 +285,15 @@ test "without a project, a message asks for a workspace" {
     assert s.todo[0] is .Start { folder, .. } && folder.is_empty()
 }
 
-test "the settings draw, every page, and save" {
+test "every page of the settings draws" {
     let s = sample()
     let cmds = ui.Cmds.new<Msg>()
     s.trash.push(Session { id: "c", title: "Third", folder: "/two" })
     for i in 0..SECTIONS.len() {
         update(mut s, .Settings(SECTIONS[i].1), mut cmds)
         let _ = scene(s)
+        assert s.over is .Settings && s.section == SECTIONS[i].1
     }
-    update(mut s, .Settings(.Models), mut cmds)
-    s.todo = []
-    assert s.model.value == "gpt-6-astra" && s.address.value == OPENAI && s.effort == 2
-    update(mut s, .Save, mut cmds)
-    assert s.todo.len() == 1 && s.todo[0] is .Save
 }
 
 test "the search finds conversations, projects and pages, and opens the chosen one" {
@@ -352,8 +348,8 @@ test "a deleted conversation takes its own workspace with it, but never a projec
         let home = "${t.path()}/home"
         let project = agent.native("${t.path()}/project")
         std.sys.Fs.make_dir_all(project)?
-        let one = create_session(home, "", "One", Settings {})?
-        let two = create_session(home, project, "Two", Settings {})?
+        let one = create_session(home, "", "One", Settings {}, .Null)?
+        let two = create_session(home, project, "Two", Settings {}, .Null)?
         assert one.own && !two.own && std.sys.Fs.exists(one.folder)?
         change_model(home, two.id, "other", "low")?
         for x in sessions(home) { assert x.own == (x.id == one.id) && (x.model == "other") == !x.own }
@@ -441,7 +437,7 @@ test "the folder dialog's answer goes in the folder box" {
     }
 }
 
-test "an amount is shown only for OpenAI's own service" {
+test "an amount is shown only for services with a list of prices" {
     assert cost_text(OPENAI, .Some(0.021)) == "$$0.02"
     assert cost_text(OPENAI, .None).is_empty()
     assert cost_text("http://localhost:11434/v1", .Some(0.021)).is_empty()
@@ -455,50 +451,181 @@ test "the lists of models that services send are read" {
     assert agent.model_names("<html>").is_empty()
 }
 
+priv fn json(raw: str) -> std.json.Value { std.json.Value.parse(raw) ?? .Null }
+priv fn names(all: Vec<Choice>) -> Vec<str> { [x.model.clone() for x in all] }
+
+/// Three connections: the person's own server, which is in use, a service with a key and one without.
+priv fn linked() -> State {
+    let s = sample()
+    s.links.active = "current"
+    s.links.all = [
+        providers.Connection { id: "current", name: "127.0.0.1:8080",
+            config: json("{\"api_base\":\"http://127.0.0.1:8080/v1\",\"model\":\"qwen\"}") },
+        providers.Connection { id: "b1", name: "OpenRouter", signed_by: "saved", key_name: "OPENROUTER_API_KEY", config:
+            json("{\"provider\":\"openai-chat\",\"api_base\":\"https://openrouter.ai/api/v1\",\"model\":\"acme/glm-5\"}") },
+        providers.Connection { id: "c1", name: "Anthropic", key_name: "ANTHROPIC_API_KEY", config:
+            json("{\"provider\":\"anthropic\",\"api_base\":\"https://api.anthropic.com\"}") },
+    ]
+    s.settings.model = "qwen"
+    s.settings.api_base = "http://127.0.0.1:8080/v1"
+    s
+}
+
 test "the only model of a service is chosen, but not over a name that was typed" {
-    let local = "http://127.0.0.1:8080/v1"
-    let s = State { settings: Settings { api_base: "$local/" } }
-    let cmds = ui.Cmds.new<Msg>()
-    update(mut s, .Settings(.Models), mut cmds)
-    assert s.looking && s.wanted == local
-    assert s.offer(local, ["qwen"])
-    assert s.settings.model == "qwen" && s.model.value == "qwen" && !s.looking
+    let s = linked()
+    s.settings.model = FIRST_MODEL
+    assert s.offer("current", ["qwen"], "") && s.settings.model == "qwen"
     // Another model was loaded since.
-    assert s.offer(local, ["gemma"]) && s.settings.model == "gemma"
-    // The address is edited to another service's, before anything is saved.
-    s.address.set("http://127.0.0.1:9090")
-    assert !s.offer("http://127.0.0.1:9090", ["phi"]) && s.model.value == "phi" && s.settings.model == "gemma"
+    assert s.offer("current", ["gemma"], "") && s.settings.model == "gemma"
+    // What another connection offers changes nothing.
+    assert !s.offer("b1", ["phi"], "") && s.settings.model == "gemma"
     s.settings.model = "mine"
-    assert !s.offer(local, ["qwen"]) && s.settings.model == "mine"
+    assert !s.offer("current", ["qwen"], "") && s.settings.model == "mine"
 }
 
 test "among several models the person chooses" {
     assert choice(FIRST_MODEL, "", ["a", "b"]) == FIRST_MODEL
     assert choice("a", "a", ["b", FIRST_MODEL]) == FIRST_MODEL
     assert choice("b", "", ["a", "b"]) == "b"
-    let s = State {}
+    let s = linked()
     let cmds = ui.Cmds.new<Msg>()
     update(mut s, .Settings(.Models), mut cmds)
-    assert !s.looking
-    s.address.set("http://localhost:1234/v1")
-    assert !s.offer("http://localhost:1234/v1", ["a", "b"])
-    let w = scene(s)
-    let list = page("Models").child("form").child("rows").child("models")
-    w.input_with(mut s, .Activate { id: list.child("choice").index(1) }, draw, on)
-    assert s.model.value == "b"
+    update(mut s, .Link(.Open("current")), mut cmds)
+    assert s.links.model.value == "qwen" && s.todo[s.todo.len() - 1] is .Link(.Ask(id)) && id == "current"
+    let _ = s.offer("current", ["qwen", "gemma"], "")
+    let _ = scene(s)
+    update(mut s, .Link(.Offered("gemma")), mut cmds)
+    assert s.links.model.value == "gemma"
+    s.todo = []
+    update(mut s, .Link(.Save), mut cmds)
+    assert s.todo[0] is .Link(.Save { draft, .. }) && draft.id == "current" && draft.name == "127.0.0.1:8080"
+        && agent.field(draft.config, "model") == "gemma"
 }
 
-test "each service keeps its own key" {
+test "every service has a form, and a local server is used once it says what it has" {
+    let s = linked()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Settings(.Models), mut cmds)
+    update(mut s, .Link(.Add("pick")), mut cmds)
+    let _ = scene(s)
+    for x in providers.services() {
+        update(mut s, .Link(.Add(x.id.clone())), mut cmds)
+        let _ = scene(s)
+    }
+    update(mut s, .Link(.Add("ollama")), mut cmds)
+    s.todo = []
+    update(mut s, .Link(.Create), mut cmds)
+    assert s.todo[0] is .Link(.Save { draft, later }) && later && !draft.activate && draft.name == "Ollama"
+        && agent.field(draft.config, "api_base") == "http://localhost:11434/v1"
+    // A connection that never worked is finished, and a second one to the same service gets a name of its own.
+    s.todo = []
+    update(mut s, .Link(.Add("anthropic")), mut cmds)
+    s.links.key.set("k")
+    update(mut s, .Link(.Create), mut cmds)
+    assert s.todo[0] is .Link(.Save { draft, later }) && !later && draft.id == "c1" && draft.key == "k"
+    s.todo = []
+    update(mut s, .Link(.Add("openrouter")), mut cmds)
+    update(mut s, .Link(.Create), mut cmds)
+    assert s.todo[0] is .Link(.Save { draft, .. }) && draft.id.is_empty() && draft.name == "OpenRouter 2"
+    s.todo = []
+    update(mut s, .Link(.Add("azure")), mut cmds)
+    update(mut s, .Link(.Create), mut cmds)
+    assert s.todo.is_empty() && s.notice.contains("resource")
+}
+
+test "the model menu shows one connection, and a search all that are ready" {
+    let s = linked()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Models, mut cmds)
+    let _ = s.offer("current", ["gemma", "qwen"], "")
+    let _ = s.offer("b1", ["acme/glm-5", "acme/gemma-9"], "")
+    assert names(s.choices()) == ["gemma", "qwen"] && s.picked_choice(s.choices()) == 1
+    update(mut s, .Link(.Mark { link: "current", model: "qwen" }), mut cmds)
+    let all = s.choices()
+    assert names(all) == ["qwen", "gemma"] && all[0].heading == "Favorites" && all[1].heading == "All models"
+    let _ = scene(s)
+    s.links.find.set("GEMMA")
+    let hits = s.choices()
+    assert names(hits) == ["gemma", "acme/gemma-9"] && hits[1].link == "b1" && s.picked_choice(hits) == 0
+    let _ = scene(s)
+    s.todo = []
+    update(mut s, .Link(.Down), mut cmds)
+    update(mut s, .Link(.Enter), mut cmds)
+    assert s.over is .None && s.todo.len() == 1
+    assert s.todo[0] is .Link(.Default { link, model }) && link == "b1" && model == "acme/gemma-9"
+    // In a conversation, it is the conversation that moves.
+    s.current = "a"
+    s.chat = Settings { model: "qwen", link: "current" }
+    s.todo = []
+    update(mut s, .Link(.Use { link: "b1", model: "acme/glm-5" }), mut cmds)
+    assert s.todo[0] is .Link(.Move { link, .. }) && link == "b1"
+    // A name that no service lists can be used all the same, and a service without a key cannot.
+    update(mut s, .Models, mut cmds)
+    s.links.find.set("My-Model")
+    assert s.choices().len() == 1 && s.choices()[0].model == "My-Model" && s.choices()[0].link == "current"
+    s.todo = []
+    update(mut s, .Link(.Use { link: "c1", model: "x" }), mut cmds)
+    assert s.todo.is_empty() && s.notice == "Anthropic: Needs an API key."
+    update(mut s, .Link(.Switch), mut cmds)
+    let _ = scene(s)
+}
+
+test "settings from before connections work without a click, and moving a conversation keeps the default" {
     provide { std.sys.Host } {
-    let t = std.test.TempDir.with_prefix("keys")?
-    defer std.test.TempDir.close_quiet(move t)
-    let home = "${t.path()}/home"
-    agent.save_api_key(home, key_name("$OPENAI/"), "one")?
-    agent.save_api_key(home, key_name("http://localhost:4000/v1"), "two")?
-    agent.save_api_key(home, key_name(OPENAI), "three")?
-    assert agent.saved_key(home, "OPENAI_API_KEY") == "three"
-    assert agent.saved_key(home, "http://localhost:4000/v1") == "two"
-    assert agent.saved_key(home, key_name("https://elsewhere.example/v1")).is_empty()
+        let t = std.test.TempDir.with_prefix("links")?
+        defer std.test.TempDir.close_quiet(move t)
+        let home = agent.native("${t.path()}/home")
+        std.sys.Fs.make_dir_all(home)?
+        let local = "http://127.0.0.1:8080/v1"
+        let raw = "{\"model\":\"old\",\"model_found\":\"old\",\"api_base\":\"$local\",\"theme\":\"light\"}"
+        std.sys.write_text("$home/settings.json", raw)?
+        let s = State { home: home.clone(), settings: load_settings(home) }
+        do_links(mut s, .Read, 0)
+        assert s.notice.is_empty() && s.link_name() == "127.0.0.1:8080" && is_ready(s.links.all[0])
+        // The model that the server has now replaces the one that was found before.
+        s.links.asking = [(s.links.active.clone(), 0)]
+        std.sys.Fs.make_dir_all("$home/models")?
+        std.sys.write_text("$home/models/${s.links.active}.json", "{\"models\":[\"qwen\"]}")?
+        hear_links(mut s, 1)
+        assert s.settings.model == "qwen" && load_settings(home).model == "qwen" && load_settings(home).light
+        let made = create_session(home, "", "One", s.settings, s.run_on())?
+        let path = "${session_dir(home, made.id)}/config.json"
+        let cfg = json_at(path)
+        assert agent.field(cfg, "model") == "qwen" && agent.field(cfg, "api_base") == local
+        assert agent.field(cfg, "provider") == providers.RESPONSES && agent.field(cfg, "api_key_env") == local
+        // Another service, added without being used for new conversations.
+        s.links.adding = "openrouter"
+        s.links.use_it = false
+        s.links.key.set("sk-1")
+        s.todo = []
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .Link(.Create), mut cmds)
+        assert s.todo.len() == 1
+        for t in s.todo.clone() { if t is .Link(x) { do_links(mut s, x, 2) } }
+        assert s.notice == "Connection added." && s.links.all.len() == 2 && s.settings.model == "qwen"
+        let other = s.links.open.clone()
+        assert agent.saved_key(home, "OPENROUTER_API_KEY") == "sk-1"
+        s.current = made.id.clone()
+        s.chat = Settings { model: "qwen", effort: "low", link: s.links.active.clone() }
+        do_links(mut s, .Move { link: other.clone(), model: "acme/glm-5" }, 3)
+        let moved = json_at(path)
+        assert agent.whole(moved, "image_max_bytes") == 4000000
+        assert agent.field(moved, "provider") == agent.CHAT && agent.field(moved, "model") == "acme/glm-5"
+        assert agent.field(moved, "api_key_env") == "OPENROUTER_API_KEY" && agent.field(moved, "connection_id") == other
+        assert agent.field(moved, "reasoning_effort") == "low" && load_settings(home).model == "qwen"
+        s.links.stars = [(other.clone(), "acme/glm-5")]
+        do_links(mut s, .Stars, 4)
+        // Making it the default keeps how the app looks, and the first connection as it was.
+        s.current = ""
+        do_links(mut s, .Default { link: other.clone(), model: "acme/glm-5" }, 5)
+        assert s.settings.light && s.settings.api_base == "https://openrouter.ai/api/v1" && s.links.stars.len() == 1
+        do_links(mut s, .Default { link: "current", model: "qwen" }, 6)
+        do_links(mut s, .Remove(other.clone()), 7)
+        assert s.settings.api_base == local && s.links.all.len() == 1
+        // A damaged file is left as it is.
+        std.sys.write_text("$home/settings.json", "{\"model\":")?
+        assert (try save_settings(home, s.settings)) is .Err(_)
+        assert std.sys.Fs.read_text("$home/settings.json")? == "{\"model\":"
     }
 }
 
@@ -507,7 +634,7 @@ test "a new conversation has the settings, the folder and its title" {
     let t = std.test.TempDir.with_prefix("new")?
     defer std.test.TempDir.close_quiet(move t)
     let home = t.path()
-    let made = create_session(home, "/work", title_of("\n Fix it \nplease"), Settings { model: "m" })?
+    let made = create_session(home, "/work", title_of("\n Fix it \nplease"), Settings { model: "m" }, .Null)?
     let all = sessions(home)
     assert all.len() == 1 && all[0].id == made.id && all[0].title == "Fix it" && all[0].folder == "/work"
     let raw = agent.read_optional("${session_dir(home, made.id)}/config.json")? ?? ""
