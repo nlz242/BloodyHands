@@ -301,7 +301,8 @@ priv fn ended(dir: str) -> str needs { std.sys.Fs } {
     let raw = agent.read_optional("$dir/.state/done.json") catch { std.sys.IoError { .. } => .None }
     let v = std.json.Value.parse(raw ?? "") ?? .Null
     let status = agent.field(v, "status")
-    if status == "replied" || status == "interrupted" { "" } else { agent.field(v, "summary") }
+    let undo = agent.read_optional("$dir/.state/undo.txt") catch { std.sys.IoError { .. } => .None }
+    if status == "replied" || status == "interrupted" { undo ?? "" } else { agent.field(v, "summary") }
 }
 
 /// Gives an answer to the part of the window that asked.

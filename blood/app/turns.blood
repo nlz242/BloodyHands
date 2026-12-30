@@ -24,6 +24,7 @@ priv struct Saved { commit: str = "", off: str = "" }
 pub fn before_turn(dir: str, message: str, mut a: agent.Agent) -> Saving needs { Files } fails { std.sys.IoError } {
     let folder = agent.field(a.cfg, "workdir")
     let s = Saving { dir: dir.clone(), folder: folder.clone(), calls: agent.whole(a.meta, "tool_calls") }
+    forget("$dir/.state/undo.txt")?
     let time = agent.seconds_now()
     let held = hold_asked(dir)?
     let noted = try {
@@ -78,7 +79,7 @@ pub fn save_files(dir: str, name: str, time: str) -> u8 needs { agent.Machine } 
         s.gate = "$name.gate"
         let commit = s.checkpoint(label) ?? ""
         if !commit.is_empty() { note_checkpoint(dir, time, commit)? }
-        let saved = Saved { commit: commit.clone(), off: s.off.clone() }
+        let saved = Saved { commit: commit.clone(), off: if s.never { "" } else { s.off.clone() } }
         std.sys.Fs.write_atomic("$name.json", std.bytes.of_str(std.json.encode(saved)))?
         // The turn ended without a command and did not wait, so what is edited from now on is not its work.
         if !commit.is_empty() && std.sys.Fs.exists("$name.over")? { let _ = try s.finish(commit, false) }
@@ -89,25 +90,41 @@ pub fn save_files(dir: str, name: str, time: str) -> u8 needs { agent.Machine } 
 /// How long the end of a turn waits for a checkpoint that nothing holds up any more, such as one that failed to start.
 const SAVED_MS: u64 = 5000
 
-/// Records what the turn left. Returns why it cannot be undone, or "". A turn that ran commands waits for its
+/// Waits for a checkpoint that outlives its turn, before anything reads or changes what it is about.
+pub fn settle(dir: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list("$dir/.state")? {
+        if !e.name.starts_with("save-") || !e.name.ends_with(".over") { continue }
+        let _ = await_save("$dir/.state/${e.name.split(".")[0]}")?
+    }
+}
+
+/// Returns whether the checkpoint's process has written what came of it, and has ended.
+priv fn await_save(name: str) -> bool needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let since = std.time.Timer.start()
+    loop {
+        // In this order: it writes the file before it lets go of the lock.
+        let busy_still = locked("$name.lock")
+        if !busy_still && std.sys.Fs.exists("$name.json")? { return true }
+        if !busy_still && since.elapsed_ms() > SAVED_MS { return false }
+        std.time.sleep(std.time.millis(20))
+    }
+}
+
+/// Records what the turn left, or in undo.txt why it cannot be undone. A turn that ran commands waits for its
 /// checkpoint; one that only answered changed nothing, and its reply is not held up.
-pub fn after_turn(s: Saving, a: agent.Agent) -> str needs { agent.Machine } fails { std.sys.IoError } {
+pub fn after_turn(s: Saving, a: agent.Agent) needs { agent.Machine } fails { std.sys.IoError } {
     let ran = agent.whole(a.meta, "tool_calls") > s.calls
     if !ran {
         std.sys.write_text("${s.name}.over", "")?
-        if !(std.sys.Fs.exists("${s.name}.json")?) { return "" }
+        if !(std.sys.Fs.exists("${s.name}.json")?) { return }
     }
-    let since = std.time.Timer.start()
-    while !(std.sys.Fs.exists("${s.name}.json")?) {
-        if since.elapsed_ms() > SAVED_MS && !locked("${s.name}.lock") { return "" }
-        std.time.sleep(std.time.millis(20))
-    }
+    if !await_save(s.name)? { return }
     let saved = json_at("${s.name}.json")
     let commit = agent.field(saved, "commit")
-    if commit.is_empty() {
-        return if a.gate_passed.is_empty() { agent.field(saved, "off") } else { a.gate_passed.clone() }
-    }
-    record_end(s.dir, s.folder, commit, ran, a)
+    let why = if commit.is_empty() {
+        if a.gate_passed.is_empty() { agent.field(saved, "off") } else { a.gate_passed.clone() }
+    } else { record_end(s.dir, s.folder, commit, ran, a) }
+    if !why.is_empty() { std.sys.write_text("${s.dir}/.state/undo.txt", why)? }
 }
 
 /// Records how a turn left the files, for undo and for the conversation's list of changed files.

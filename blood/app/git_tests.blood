@@ -1,0 +1,162 @@
+namespace bloodyhands
+
+/// An open conversation in /work, with its Git page read.
+priv fn working_on(files: Vec<gitflow.Row>) -> State {
+    let s = State { current: "a", panel: .Git }
+    s.sessions.push(Session { id: "a", title: "First", folder: "/work" })
+    s.sessions.push(Session { id: "b", title: "Second", folder: "/work" })
+    s.read_git()
+    s.todo = []
+    let st = gitflow.Status { repo: true, root: "/work", branch: "main", files: files.clone(), remotes: ["origin"] }
+    s.take_answer(Job { chore: .Status, folder: "/work" }, Answer { status: .Some(st) })
+    s
+}
+
+priv fn row(index: str, worktree: str, path: str) -> gitflow.Row {
+    gitflow.Row { index: index.clone(), worktree: worktree.clone(), path: path.clone() }
+}
+
+priv fn panel() -> ui.Id { ui.key("root").child("app").child("panel") }
+
+test "a patch is read by its counts, whatever its lines look like" {
+    let patch = """
+diff --git a/one two.sql b/one two.sql
+index 1..2 100644
+--- a/one two.sql\t
++++ b/one two.sql\t
+@@ -1,2 +1,2 @@
+ keep
+--- a comment
++++ more
+@@ -9 +9,2 @@
+ x
++y
+\\ No newline at end of file
+diff --git a/gone.txt b/gone.txt
+deleted file mode 100644
+--- a/gone.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-bye
+diff --git a/p.png b/p.png
+Binary files a/p.png and b/p.png differ
+"""
+    let f = read_patch(patch)
+    assert [x.path.clone() for x in f] == ["one two.sql", "gone.txt", "p.png"]
+    let marks = [l.mark for l in f[0].lines]
+    assert marks == [Mark.Same, Mark.Removed, Mark.Added, Mark.Gap, Mark.Same, Mark.Added]
+    assert f[0].lines[1].text == "-- a comment" && f[0].lines[1].old == 2
+    assert f[0].lines[5].new == 10 && f[1].lines.len() == 1 && f[2].note == "Binary file"
+}
+
+test "going back takes the later part of the conversation away" {
+    provide { std.sys.Host } {
+        let journal = """
+            {"kind": "user", "text": "one"}
+            {"kind": "assistant", "text": "1"}
+            {"kind": "user", "text": "two"}
+            {"kind": "user", "text": "and this", "queued": true}
+            {"kind": "changes", "commit": "c", "to": "d", "files": [{"path": "a", "status": "M", "added": 2}]}
+        """
+        let e = entries("/nowhere", journal, false)
+        assert e[2] is .User { n, .. } && n == Option<u64>.Some(1)
+        assert e[3] is .User { n: m, .. } && m.is_none()
+        assert e[4] is .Changed { files, commit, .. } && files[0].added == 2 && commit == "c"
+        let more = """
+            {"kind": "rewind", "users": 1}
+            {"kind": "user", "text": "3"}
+        """
+        let after = entries("/nowhere", "$journal\n$more", false)
+        assert after.len() == 3 && after[2] is .User { text, n: k } && text == "3" && k == Option<u64>.Some(1)
+    }
+}
+
+priv fn item(text: str) -> std.json.Value {
+    let part = "{\"type\": \"input_text\", \"text\": \"$text\"}"
+    std.json.Value.parse("{\"role\": \"user\", \"content\": [$part]}") ?? .Null
+}
+
+test "the message is found in the transcript, also after an edit moved it" {
+    let items: Vec<std.json.Value> = [item("go"), item("other"), item("go")]
+    assert cut_point(items, .Some(Asked { items: 2 }), "go", 0) == Option<u64>.Some(2)
+    assert cut_point(items, .None, "go", 1) == Option<u64>.Some(2)
+    assert cut_point(items, .Some(Asked { items: 7 }), "go", 0) == Option<u64>.Some(0)
+    assert cut_point(items, .None, "gone", 0).is_none()
+}
+
+test "files are ticked, staged and committed" {
+    let s = working_on([row(" ", "M", "a.txt"), row("R", " ", "new.txt")])
+    assert s.todo.len() == 1 && s.todo[0] is .Job(j) && j.chore is .FilePatch && j.path == "a.txt"
+    let w = scene(s)
+    w.input_with(mut s, .Activate { id: panel().child("view-0").child("file").index(0).child("tick") }, draw, on)
+    assert s.git.chosen == ["a.txt"]
+    s.todo = []
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Git(.Do { action: "stage", name: "" }), mut cmds)
+    assert s.todo[0] is .Job(j) && j.request is .Some(r) && r.action == "stage" && r.paths == ["a.txt"]
+    // One at a time.
+    update(mut s, .Git(.Do { action: "stash", name: "" }), mut cmds)
+    assert s.todo.len() == 1 && s.git.failed
+    s.take_answer(Job { chore: .Act, folder: "/work", request: .Some(gitflow.Request { action: "stage" }) },
+        Answer { problem: "No." })
+    assert s.git.busy.is_empty() && s.git.said == "No."
+    // Unstaging a renamed file takes both of its names.
+    s.git.chosen = ["new.txt"]
+    s.todo = []
+    update(mut s, .Git(.Do { action: "unstage", name: "" }), mut cmds)
+    assert s.todo[0] is .Job(j) && j.request is .Some(r) && r.paths.len() == 2
+}
+
+test "what leaves the computer or is lost asks first" {
+    for action in ["discard", "push", "pull", "branch-delete", "merge", "worktree-remove", "remote-remove"] {
+        let s = working_on([row(" ", "M", "a.txt")])
+        s.git.chosen = ["a.txt"]
+        s.todo = []
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .Git(.Do { action: action.clone(), name: "x" }), mut cmds)
+        assert s.todo.is_empty() && s.over is .Ask
+        update(mut s, .Ask(.Yes), mut cmds)
+        assert s.todo.len() == 1 && s.over is .None
+    }
+}
+
+test "nothing touches the files while a conversation works in the folder" {
+    let s = working_on([row(" ", "M", "a.txt")])
+    s.working = ["b"]
+    s.todo = []
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Git(.Do { action: "stash", name: "" }), mut cmds)
+    s.review_job(.Undo, "")
+    assert s.todo.is_empty() && s.git.failed
+    // The conversation alone can go back, its files cannot.
+    s.back = .Some(Back { n: 0, asked: true, known: true, revert: true,
+        files: [gitflow.FileChange { path: "a.txt", status: "M" }] })
+    update(mut s, .Ask(.Go), mut cmds)
+    assert s.todo.is_empty() && !s.notice.is_empty()
+}
+
+test "going back shows what it would do to the files before it does it" {
+    let s = working_on([])
+    s.todo = []
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Ask(.Back(0)), mut cmds)
+    update(mut s, .Ask(.Files), mut cmds)
+    let .Job(asked) = s.todo[0].clone() else { assert false; return }
+    assert asked.chore is .Preview && s.todo.len() == 1
+    update(mut s, .Ask(.Go), mut cmds)
+    assert s.todo.len() == 1
+    s.take_answer(asked, Answer { preview: [gitflow.FileChange { path: "a", status: "M", conflict: true }] })
+    let _ = scene(s)
+    update(mut s, .Ask(.Go), mut cmds)
+    assert s.todo[1] is .Job(j) && j.chore is .Rewind && j.files && j.force
+    s.take_answer(Job { chore: .Rewind, session: "a", folder: "/work", files: true },
+        Answer { text: "again", undone: .Some(gitflow.Undone { overwritten: ["a"], before: "c" }) })
+    assert s.draft.text == "again" && s.review.recovery.is_some() && s.panel is .Changes
+}
+
+test "an answer about another conversation or folder is not shown" {
+    let s = working_on([])
+    s.take_answer(Job { chore: .Changes, session: "b", folder: "/work" }, Answer { off: "x" })
+    s.take_answer(Job { chore: .Status, folder: "/else" }, Answer { problem: "y" })
+    assert s.review.off.is_empty() && s.git.problem.is_empty()
+}

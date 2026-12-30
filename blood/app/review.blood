@@ -79,7 +79,7 @@ pub fn State.on_review(mut s: State, move m: ReviewMsg) {
             s.put(Ask { title: "Undo these changes?", list, button: "Yes, restore these files", then: .Undo,
                 text: agent.joined([
                     "The files go back to how they were before “${s.review.label}”. ",
-                    "The model is told with your next message.",
+                    "Edits that you made since that turn stay. The model is told with your next message.",
                 ]) })
         },
         .Revert(path) => {

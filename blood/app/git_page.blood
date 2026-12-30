@@ -65,6 +65,8 @@ priv fn row_of(st: gitflow.Status, path: str) -> Option<gitflow.Row> {
 priv fn State.look_at(mut s: State, path: str, staged: bool) {
     let .Some(st) = s.git.status else { return }
     let .Some(f) = row_of(st, path) else { return }
+    // With everything staged, there is nothing else to show.
+    let staged = staged || f.worktree == " "
     s.git.open = path.clone()
     s.git.staged = staged
     s.git.reading = true
@@ -72,6 +74,8 @@ priv fn State.look_at(mut s: State, path: str, staged: bool) {
 }
 
 pub fn State.on_git(mut s: State, move m: GitMsg) {
+    // What an earlier step said is about files that have since been looked at or ticked.
+    if m is .Tab(_) | .Tick(_) | .Look { .. } { s.git.said = "" }
     match move m {
         .Tab(i) => {
             s.git.tab = i
@@ -138,7 +142,12 @@ priv fn State.do_git(mut s: State, action: str, name: str) {
         },
         "commit" => {
             let message = s.git.message.value.trim()
-            if message.is_empty() { s.git.said = "Write a commit message first."; s.git.failed = true; return }
+            let staged = st.files.any({ f => is_staged(f) })
+            if message.is_empty() || !staged {
+                s.git.said = if staged { "Write a commit message first." } else { "Tick files and stage them first." }
+                s.git.failed = true
+                return
+            }
             s.put(Ask { title: "Commit staged files?", button: "Commit",
                 text: "Git hooks and signing run as configured. Only what is staged is committed.",
                 then: .Git(gitflow.Request { message, ..sure }) })
@@ -266,7 +275,7 @@ pub fn State.take_git(mut s: State, j: Job, move a: Answer) {
 priv fn State.acted(mut s: State, j: Job, a: Answer) {
     let .Some(r) = j.request else { return }
     s.git.failed = !a.problem.is_empty()
-    s.git.said = a.problem.clone()
+    s.git.said = last_lines(a.problem.trim(), 8)
     if a.done is .Some(d) {
         if r.action == "commit" { s.git.message.set("") }
         s.git.said = match r.action {
@@ -374,9 +383,9 @@ priv fn changed_files(g: GitPage, st: gitflow.Status, k: Look, mut v: ui.View<Ms
     for i in 0..st.files.len() {
         let f = st.files[i]
         let on = f.path == g.open
-        let style = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(6.0, 0.0), hover_bg: .Some(k.p.hover),
+        let style = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(2.0, 0.0), hover_bg: .Some(k.p.hover),
             bg: if on { .Some(k.p.fill) } else { .None } })
-        v.row_at("file", i, ui.Box { h: .Fixed(30.0), gap: 8.0, align: .Center, style }) { mut v =>
+        v.row_at("file", i, ui.Box { h: .Fixed(30.0), gap: 5.0, align: .Center, style }) { mut v =>
             v.on_click(.Git(.Look { path: f.path.clone(), staged: false }))
             tick(mut v, "tick", "", g.chosen.contains(f.path), k, .Git(.Tick(f.path.clone())))
             let code = state_code(f)
@@ -487,13 +496,17 @@ priv fn worktree_list(st: gitflow.Status, k: Look, mut v: ui.View<Msg>) {
         "Conversations that work at the same time in one folder can overlap. A worktree gives each its own files, ",
         "with one shared history.",
     ]), k.t12_muted)
-    for w in st.worktrees {
+    for i in 0..st.worktrees.len() {
+        let w = st.worktrees[i]
         v.col("worktree-${w.path}", ui.Box { gap: 2.0, pad: ui.Insets.xy(6.0, 6.0) }) { mut v =>
             one_line(mut v, "name", if w.branch.is_empty() { "Detached HEAD" } else { w.branch }, k.t13)
             one_line(mut v, "path", w.path, k.t12_muted)
             v.row("does", ui.Box { gap: 4.0 }) { mut v =>
                 quiet_link(mut v, "open", "New conversation here", k, .NewIn(agent.native(w.path)))
-                quiet_link(mut v, "remove", "Remove…", k, act("worktree-remove", w.path))
+                // The first one is the main folder, which Git never removes.
+                if i > 0 && w.path.replace("\\", "/") != st.root.replace("\\", "/") {
+                    quiet_link(mut v, "remove", "Remove…", k, act("worktree-remove", w.path))
+                }
             }
         }
     }

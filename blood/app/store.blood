@@ -335,11 +335,15 @@ priv fn turn(dir: str) -> (str, str)
     a.watched = true
     a.keys_home = app_home()
     let resumed = a.start()?
-    if !resumed {
+    take_notes(dir, mut a)?
+    let saving = before_turn(dir, message, mut a)?
+    // A conversation that went back to its first message starts over.
+    if !resumed || a.items.is_empty() {
         let project = agent.child(a.cfg, "project_instructions").as_bool() ?? false
         message = "${context_block(app_home(), agent.field(a.cfg, "workdir"), project)}$message"
     }
     let end = a.submit(message)?
     forget(path)?
+    after_turn(saving, a)?
     (end.status, end.summary)
 }

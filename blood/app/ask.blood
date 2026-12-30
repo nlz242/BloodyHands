@@ -40,6 +40,12 @@ pub fn State.put(mut s: State, move a: Ask, value: str = "") {
     a.field.set(value)
     s.ask = .Some(a)
     s.over = .Ask
+    s.ask_opened = true
+}
+
+pub fn State.focus_question(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.ask_opened { cmds.focus(ask_field_id()) }
+    s.ask_opened = false
 }
 
 pub fn State.on_ask(mut s: State, move m: AskMsg) {
@@ -196,8 +202,11 @@ priv fn back_row(f: gitflow.FileChange, i: u64, k: Look, mut v: ui.View<Msg>) {
 
 /// A box to tick, with its label.
 pub fn tick(mut v: ui.View<Msg>, key: str, label: str, on: bool, k: Look, move msg: Msg) {
-    v.row(key, ui.Box { w: if label.is_empty() { .Hug } else { .Fill }, h: .Fixed(26.0), gap: 8.0, align: .Center }) {
-        mut v =>
+    // Alone, it can still be hit a little beside the box.
+    let around = if label.is_empty() { ui.Insets.xy(5.0, 0.0) } else { ui.Insets.xy(0.0, 0.0) }
+    let whole = ui.Box { w: if label.is_empty() { .Hug } else { .Fill }, h: .Fixed(28.0), gap: 8.0, align: .Center,
+        pad: around }
+    v.row(key, whole) { mut v =>
         v.on_click(msg.clone())
         if !label.is_empty() { v.describe_label(label) }
         let st = v.style(ui.Style { radius: 4.0, border_w: 1.0, border: .Some(if on { k.p.ink } else { k.p.edge }),

@@ -31,7 +31,7 @@ test "clicking a conversation opens it" {
     let w = scene(s)
     w.input_with(mut s, .Activate { id: side().child("sessions").child("session-b") }, draw, on)
     assert s.current == "b"
-    assert s.todo.len() == 1 && s.todo[0] is .Load
+    assert s.todo.len() == 2 && s.todo[1] is .Load && s.todo[0] is .Job(j) && j.chore is .Changes
 }
 
 test "Send asks for a turn with the message, whose lines are kept" {

@@ -124,6 +124,7 @@ pub fn do_job(name: str) -> u8 needs { agent.Machine } {
 
 pub fn carry_out(home: str, j: Job) -> Answer needs { agent.Machine } {
     try {
+        if !(j.chore is .Status | .Summary | .FilePatch | .CommitPatch | .Act) { settle(session_dir(home, j.session))? }
         match j.chore {
             .Status => Answer { status: .Some(gitflow.git_status(j.folder)?) },
             .Summary => Answer { sum: .Some(gitflow.summary(j.folder, true)?) },
