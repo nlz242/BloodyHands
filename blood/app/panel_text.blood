@@ -1,0 +1,140 @@
+/// The texts of the side panel that can be selected, see select.blood: an open file, changed lines, and the history.
+namespace bloodyhands
+
+priv fn panel_id() -> ui.Id { ui.key("root").child("app").child("panel") }
+
+/// What scrolls in a part of the window with such texts.
+pub fn State.zone_view(s: State, z: Zone) -> ui.Id {
+    match z {
+        .Talk => talk_id(),
+        .File => panel_id().child("page-${s.file_open().path}"),
+        .Changes => panel_id().child("diffs"),
+        .Git => panel_id().child("view-${s.git.tab}"),
+        .Said => panel_id().child("said"),
+    }
+}
+
+/// The group in it that takes the mouse.
+pub fn State.zone_group(s: State, z: Zone) -> ui.Id {
+    if z is .Talk { middle_id() } else { s.zone_view(z).child("all") }
+}
+
+/// The file whose page is in view, or one without a name.
+priv fn State.file_open(s: State) -> Page {
+    if s.panel is .Files && s.files.at is .Some(i) { s.files.pages[i].clone() } else { Page { path: "" } }
+}
+
+pub fn file_passages(s: State) -> Vec<Passage> {
+    let out: Vec<Passage> = []
+    let p = s.file_open()
+    if p.path.is_empty() { return out }
+    let at = s.zone_group(.File)
+    match p.form {
+        .Text => add(mut out, at.child("code"), shown_code(p), ""),
+        .Markdown => if p.source { add(mut out, at.child("code"), shown_code(p), "") } else {
+            add_chunks(pieces(p.text), at.child("md"), mut out)
+        },
+        .Table => {
+            for i in 0..std.num.min(p.rows.len(), p.lines) {
+                for j in 0..std.num.min(columns_of(p), TABLE_COLUMNS) {
+                    let text = if j < p.rows[i].len() { p.rows[i][j].clone() } else { "" }
+                    let gap = if j > 0 { "\t" } else { "\n" }
+                    out.push(Passage { id: at.child("row").index(i).child("cell-$j"), text, gap })
+                }
+            }
+        },
+        .Loading | .Problem | .Picture => (),
+    }
+    out
+}
+
+/// The lines of a file that are drawn.
+pub fn shown_code(p: Page) -> str {
+    let lines = p.text.lines()
+    std.text.join(lines.slice(0, std.num.min(lines.len(), p.lines)), "\n")
+}
+
+pub fn change_passages(s: State) -> Vec<Passage> {
+    let out: Vec<Passage> = []
+    if !(s.panel is .Changes) { return out }
+    let shown = if s.review.commit.is_empty() { s.review.now.clone() } else { s.review.turn.clone() }
+    let .Some(d) = shown else { return out }
+    for f in d.files {
+        if s.review.folded.contains(f.path) { continue }
+        for p in s.review.parts {
+            if p.path != f.path { continue }
+            let most = if s.review.long.contains(p.path) { p.lines.len() } else { DIFF_LINES }
+            add_diff(p, most, s.settings.split, s.zone_group(.Changes).child("file-${f.path}"), mut out)
+        }
+    }
+    out
+}
+
+pub fn git_passages(s: State) -> Vec<Passage> {
+    let out: Vec<Passage> = []
+    let g = s.git
+    if !(s.panel is .Git) { return out }
+    let .Some(st) = g.status else { return out }
+    let at = s.zone_group(.Git)
+    if g.tab == 0 && !st.files.is_empty() && !g.open.is_empty() { add_patch(s, at, mut out) }
+    if g.tab != 1 { return out }
+    for c in st.log {
+        let id = at.child("commit-${c.id}")
+        add(mut out, id.child("row").child("subject"), c.subject, "\n\n")
+        add(mut out, id.child("row").child("about"), commit_line(c), "\n")
+        if g.commit == c.id { add_patch(s, id.child("patch"), mut out) }
+    }
+    for i in 0..st.stashes.len() {
+        add(mut out, at.child("stash").index(i).child("text"), st.stashes[i], if i == 0 { "\n\n" } else { "\n" })
+    }
+    out
+}
+
+/// What Git answered, which can be a long complaint.
+pub fn said_passages(s: State) -> Vec<Passage> {
+    let out: Vec<Passage> = []
+    if !(s.panel is .Git) { return out }
+    let place = words.place_of(s.settings.language_now())
+    add(mut out, s.zone_group(.Said).child("text"), words.translated(place, s.git.said), "")
+    out
+}
+
+priv fn add_patch(s: State, at: ui.Id, mut out: Vec<Passage>) {
+    let g = s.git
+    for i in 0..g.parts.len() {
+        let p = g.parts[i]
+        if g.tab == 1 { add(mut out, at.index(i).child("path"), p.path, "\n\n") }
+        let most = if g.long.contains(p.path) { p.lines.len() } else { DIFF_LINES }
+        add_diff(p, most, s.settings.split, at.index(i), mut out)
+    }
+}
+
+/// The lines of one file. As in the browser, their numbers and signs are not copied. In two columns the old version
+/// comes first and then the new one, so that a drag down one of them takes nothing of the other.
+priv fn add_diff(f: FileDiff, most: u64, split: bool, at: ui.Id, mut out: Vec<Passage>) {
+    let lines = at.child("lines")
+    let first = true
+    let end = std.num.min(f.lines.len(), most)
+    if !split {
+        for i in 0..end {
+            if f.lines[i].mark is .Gap { continue }
+            let gap = if first { "\n\n" } else { "\n" }
+            out.push(Passage { id: lines.child("line-$i").child("text"), text: f.lines[i].text.clone(), gap })
+            first = false
+        }
+        return
+    }
+    let pairs = paired(f.lines.slice(0, end))
+    for key in ["old", "new"] {
+        first = true
+        for i in 0..pairs.len() {
+            let side = if key == "old" { pairs[i].0 } else { pairs[i].1 }
+            let half = lines.index(i).child(key)
+            let .Some(n) = side else { out.push(Passage { id: half, text: "", hole: true }); continue }
+            if f.lines[n].mark is .Gap { continue }
+            let gap = if first { "\n\n" } else { "\n" }
+            out.push(Passage { id: half.child("text"), text: f.lines[n].text.clone(), gap })
+            first = false
+        }
+    }
+}

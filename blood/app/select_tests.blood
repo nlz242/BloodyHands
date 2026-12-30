@@ -160,3 +160,80 @@ test "a space past the edge does not cut the end of its row off" {
     }
     assert n > 2
 }
+
+priv fn patched(split: bool) -> State {
+    let s = State { current: "a", panel: .Changes }
+    s.sessions.push(Session { id: "a", title: "First", folder: "/one", own: true })
+    s.settings.split = split
+    let patch = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1,4 +1,4 @@\n same\n-old\n-gone\n+\tnew\n \n end\n"
+    s.review.parts = read_patch(patch)
+    s.review.now = .Some(gitflow.Diff { commit: "", to: "", patch, files: [
+        gitflow.FileChange { path: "a.py", status: "M", added: 1, deleted: 2 },
+    ] })
+    s.selected.zone = .Changes
+    s
+}
+
+/// Which of the texts are not drawn, or are not found where they are drawn.
+priv fn astray(s: State) -> Vec<str> {
+    let w = shown(s)
+    let all = passages(s)
+    let out: Vec<str> = []
+    for x in all {
+        let r = place_of(w, x.id)
+        let found = nearest(w, all, r.x + 1.0, r.y + 6.0) is .Some(n) && all[n.passage].id == x.id
+        if w.rect_of(x.id) is .None || !found { out.push("${x.id.bits} ${x.text}") }
+    }
+    out
+}
+
+test "changed lines are copied without numbers and signs, and two columns one after the other" {
+    let s = patched(false)
+    assert astray(s) == []
+    assert s.select_all() && s.selected_text() == "same\nold\ngone\n\tnew\n\nend"
+    let two = patched(true)
+    assert astray(two) == []
+    assert two.select_all() && two.selected_text() == "same\nold\ngone\n\nend\n\nsame\n\tnew\n\nend"
+    // Another page of the panel has none of it.
+    two.panel = .Files
+    two.keep_selected()
+    assert two.selected.is_empty() && !two.select_all()
+}
+
+test "an open file can be selected as code, as a table and as it reads" {
+    let s = State { current: "a", panel: .Files }
+    s.sessions.push(Session { id: "a", title: "First", folder: "/one", own: true })
+    s.selected.zone = .File
+    s.files.pages = [
+        Page { path: "/one/a.py", form: .Text, text: "def f():\n\n\treturn 1\n" },
+        Page { path: "/one/a.csv", form: .Table, rows: [["a", "b", "c"], ["1", "", "3"]] },
+        Page { path: "/one/a.md", form: .Markdown, text: "# Title\n\nSome *words*" },
+        Page { path: "/one/b.md", form: .Markdown, source: true, text: "# Title\n\nSome *words*" },
+    ]
+    let wanted = ["def f():\n\n\treturn 1", "a\tb\tc\n1\t\t3", "Title\n\nSome words", "# Title\n\nSome *words*"]
+    for i in 0..4 {
+        s.files.at = .Some(i)
+        assert astray(s) == []
+        assert s.select_all() && s.selected_text() == wanted[i]
+    }
+}
+
+test "the history of the Git page and what Git answered can be selected" {
+    let s = patched(false)
+    s.panel = .Git
+    s.selected.zone = .Git
+    s.git.tab = 1
+    s.git.said = "error: no"
+    s.git.failed = true
+    s.git.commit = "0123456789"
+    s.git.parts = s.review.parts.clone()
+    s.git.status = .Some(gitflow.Status { repo: true, branch: "main", stashes: ["one"],
+        log: [gitflow.Commit { id: "0123456789", subject: "First", author: "Me", age: "now" }] })
+    assert astray(s) == []
+    assert s.select_all()
+    assert s.selected_text() == "First\n01234567 · Me · now\n\na.py\n\nsame\nold\ngone\n\tnew\n\nend\n\none"
+    s.unselect()
+    s.selected.zone = .Said
+    assert astray(s) == []
+    assert s.select_all() && s.selected_text() == "error: no"
+}

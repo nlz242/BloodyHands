@@ -38,7 +38,7 @@ pub fn read_new(path: str, patch: str) -> Vec<FileDiff> {
         let n: u64 = 0
         for line in patch.lines() {
             n += 1
-            let text = if line.is_empty() { "" } else { line[1..line.len()].clone().replace("\t", "    ") }
+            let text = if line.is_empty() { "" } else { line[1..line.len()].clone() }
             f.lines.push(DiffLine { mark: .Added, new: n, text })
         }
     }
@@ -61,7 +61,7 @@ pub fn read_patch(patch: str) -> Vec<FileDiff> {
         let f = out[out.len() - 1].clone()
         let i = out.len() - 1
         if old_left > 0 || new_left > 0 {
-            let text = if line.is_empty() { "" } else { line[1..line.len()].clone().replace("\t", "    ") }
+            let text = if line.is_empty() { "" } else { line[1..line.len()].clone() }
             if line.starts_with("+") {
                 out[i].lines.push(DiffLine { mark: .Added, new, text })
                 new += 1
@@ -122,11 +122,11 @@ pub fn paired(lines: Vec<DiffLine>) -> Vec<(Option<u64>, Option<u64>)> {
 }
 
 /// The styles of a diff's lines.
-priv struct DiffLook { gutter: f32, press: ui.StyleId, right: ui.StyleId, same: ui.StyleId, added: ui.StyleId, removed: ui.StyleId,
-    none: ui.StyleId, cut: bool }
+priv struct DiffLook { gutter: f32, room: f32, press: ui.StyleId, right: ui.StyleId, same: ui.StyleId,
+    added: ui.StyleId, removed: ui.StyleId, none: ui.StyleId, green: ui.Color, red: ui.Color }
 
 /// The lines of one file with their numbers, in one column or two. `more` asks for the rest of a long one.
-pub fn diff_lines(f: FileDiff, most: u64, how: Settings, k: Look, mut v: ui.View<Msg>, move more: Msg) {
+pub fn diff_lines(f: FileDiff, most: u64, room: f32, s: State, k: Look, mut v: ui.View<Msg>, move more: Msg) {
     if f.lines.is_empty() {
         v.text("none", k.say(if f.note.is_empty() { "No textual difference." } else { f.note }), k.t12_muted)
         return
@@ -136,8 +136,14 @@ pub fn diff_lines(f: FileDiff, most: u64, how: Settings, k: Look, mut v: ui.View
     let digits = "$widest".len()
     let (green, red) = (ui.Color.over_srgb(k.p.codebg, k.p.ok, 0.13), ui.Color.over_srgb(k.p.codebg, k.p.red, 0.13))
     let pad = ui.Insets.xy(6.0, 0.0)
+    let how = s.settings
+    let gutter = 10.0 + digits.to_f64().to_f32() * 7.5
+    let half = if how.split { (room - 1.0) / 2.0 } else { room }
     let d = DiffLook {
-        gutter: 10.0 + digits.to_f64().to_f32() * 7.5,
+        gutter,
+        // Beside the text are the frame, the padding, the number, the sign and two gaps.
+        room: if how.cut { 1000000.0 } else { half - 2.0 - 12.0 - gutter - 8.0 - 16.0 },
+        green, red,
         press: v.style(ui.Style { radius: 3.0, hover_bg: .Some(k.p.hover) }),
         right: v.style(ui.Style { color: .Some(k.p.faint), text_align: .Some(.Right),
             font: ui.Font.aligned(11.0, ui.FACE_MONO, .Right) }),
@@ -145,7 +151,6 @@ pub fn diff_lines(f: FileDiff, most: u64, how: Settings, k: Look, mut v: ui.View
         added: v.style(ui.Style { pad, clip_children: true, bg: .Some(green) }),
         removed: v.style(ui.Style { pad, clip_children: true, bg: .Some(red) }),
         none: v.style(ui.Style { bg: .Some(ui.Color.over_srgb(k.p.codebg, k.p.ink, 0.04)) }),
-        cut: how.cut,
     }
     let end = std.num.min(f.lines.len(), most)
     let frame = v.style(ui.Style { radius: 8.0, bg: .Some(k.p.codebg), border_w: 1.0, border: .Some(k.p.hair),
@@ -156,15 +161,15 @@ pub fn diff_lines(f: FileDiff, most: u64, how: Settings, k: Look, mut v: ui.View
             let middle = v.style(ui.Style { bg: .Some(k.p.hair) })
             for i in 0..pairs.len() {
                 v.row_ix(i, ui.Box {}) { mut v =>
-                    diff_side(f, pairs[i].0, "old", d, k, mut v)
+                    diff_side(f, pairs[i].0, "old", d, s, k, mut v)
                     v.rect("middle", ui.Box { w: .Fixed(1.0), h: .Fill, style: middle })
-                    diff_side(f, pairs[i].1, "new", d, k, mut v)
+                    diff_side(f, pairs[i].1, "new", d, s, k, mut v)
                 }
             }
         } else {
             for i in 0..end {
                 let l = f.lines[i]
-                diff_row(mut v, "line-$i", f.path, l, if l.mark is .Removed { l.old } else { l.new }, d, k)
+                diff_row(mut v, "line-$i", f.path, l, if l.mark is .Removed { l.old } else { l.new }, d, s, k)
             }
         }
     }
@@ -175,13 +180,13 @@ pub fn diff_lines(f: FileDiff, most: u64, how: Settings, k: Look, mut v: ui.View
 }
 
 /// One half of a line in two columns, which is empty where the other version has nothing there.
-priv fn diff_side(f: FileDiff, at: Option<u64>, key: str, d: DiffLook, k: Look, mut v: ui.View<Msg>) {
+priv fn diff_side(f: FileDiff, at: Option<u64>, key: str, d: DiffLook, s: State, k: Look, mut v: ui.View<Msg>) {
     let .Some(i) = at else { v.row(key, ui.Box { h: .Fill, style: d.none }) { _v => () }; return }
     let l = f.lines[i]
-    diff_row(mut v, key, f.path, l, if key == "old" { l.old } else { l.new }, d, k)
+    diff_row(mut v, key, f.path, l, if key == "old" { l.old } else { l.new }, d, s, k)
 }
 
-priv fn diff_row(mut v: ui.View<Msg>, key: str, path: str, l: DiffLine, number: u64, d: DiffLook, k: Look) {
+priv fn diff_row(mut v: ui.View<Msg>, key: str, path: str, l: DiffLine, number: u64, d: DiffLook, s: State, k: Look) {
     let st = match l.mark { .Added => d.added, .Removed => d.removed, .Same | .Gap => d.same }
     // In two columns the shorter half fills the height of the other.
     let h: ui.Sizing = if key.starts_with("line-") { .Hug } else { .Fill }
@@ -194,8 +199,8 @@ priv fn diff_row(mut v: ui.View<Msg>, key: str, path: str, l: DiffLine, number: 
         }
         let sign = match l.mark { .Added => "+", .Removed => "−", .Same | .Gap => " " }
         v.text_box("sign", sign, .Fixed(8.0), .Fixed(18.0), k.t11_mono)
-        let text = if l.text.is_empty() { " " } else { l.text }
-        if d.cut { v.text_box("text", text, .Fill, .Fixed(18.0), k.code) } else { v.text("text", text, k.code) }
+        let under = match l.mark { .Added => d.green, .Removed => d.red, .Same | .Gap => k.p.codebg }
+        plain(mut v, "text", l.text, d.room, code_type(k), under, s, k)
     }
 }
 

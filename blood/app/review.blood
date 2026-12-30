@@ -185,7 +185,7 @@ pub fn chip(mut v: ui.View<Msg>, key: str, label: str, files: Vec<gitflow.FileCh
     }
 }
 
-pub fn review_page(s: State, k: Look, mut v: ui.View<Msg>) {
+pub fn review_page(s: State, wide: f32, k: Look, mut v: ui.View<Msg>) {
     let r = s.review
     let one = !r.commit.is_empty()
     if !r.said.is_empty() {
@@ -220,14 +220,16 @@ pub fn review_page(s: State, k: Look, mut v: ui.View<Msg>) {
         else if !s.folder_busy() { push_button(mut v, "undo", "Undo these", .Quiet, k, .Review(.Undo)) }
     }
     v.scroll("diffs", ui.Box { h: .Fill, gap: 6.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
-        for f in files { file_changes(s, f, one, k, mut v) }
+        selecting(mut v, .Changes, 6.0, s, k) { k, mut v =>
+            for f in files { file_changes(s, f, one, wide - 28.0, k, mut v) }
+        }
         let cut = if shown is .Some(d) { d.cut } else { false }
         if cut { v.text("cut", k.say("The diff is long; only its beginning is shown."), k.t12_faint) }
         v.spacer("end", .Fixed(1.0), .Fixed(14.0))
     }
 }
 
-priv fn file_changes(s: State, f: gitflow.FileChange, one: bool, k: Look, mut v: ui.View<Msg>) {
+priv fn file_changes(s: State, f: gitflow.FileChange, one: bool, room: f32, k: Look, mut v: ui.View<Msg>) {
     let shut = s.review.folded.contains(f.path)
     v.col("file-${f.path}", ui.Box { gap: 6.0 }) { mut v =>
         let st = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(6.0, 0.0), hover_bg: .Some(k.p.hover) })
@@ -243,7 +245,7 @@ priv fn file_changes(s: State, f: gitflow.FileChange, one: bool, k: Look, mut v:
         for p in s.review.parts {
             if p.path != f.path { continue }
             let most = if s.review.long.contains(p.path) { p.lines.len() } else { DIFF_LINES }
-            diff_lines(p, most, s.settings, k, mut v, .Review(.Long(p.path.clone())))
+            diff_lines(p, most, room, s, k, mut v, .Review(.Long(p.path.clone())))
         }
         v.row("tools", ui.Box { gap: 6.0 }) { mut v =>
             let at = agent.native("${s.work_folder()}/${f.path}")

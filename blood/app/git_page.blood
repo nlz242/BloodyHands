@@ -311,7 +311,7 @@ priv fn State.acted(mut s: State, j: Job, a: Answer) {
 
 // ---- drawing
 
-pub fn git_page(s: State, k: Look, mut v: ui.View<Msg>) {
+pub fn git_page(s: State, wide: f32, k: Look, mut v: ui.View<Msg>) {
     let g = s.git
     if !g.problem.is_empty() { empty_page(mut v, "branch", "Git cannot be read here", g.problem, k); return }
     if s.work_folder().is_empty() {
@@ -340,9 +340,11 @@ pub fn git_page(s: State, k: Look, mut v: ui.View<Msg>) {
         icon_button(mut v, "more", "more", 30.0, "Git actions", s.over is .GitMenu, k, .Git(.Menu))
     }
     if !g.said.is_empty() {
-        let ink = if g.failed { k.problem } else { k.t12_muted }
         v.row("said", ui.Box { pad: ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: 10.0, specified: true } }) {
-            mut v => v.text("text", k.say(g.said), ink)
+            mut v => selecting(mut v, .Said, 0.0, s, k) { k, mut v =>
+                let t = if g.failed { body_type(s, k.p.red) } else { small_type(12.0, k.p.muted) }
+                plain(mut v, "text", k.say(g.said), wide - 40.0, t, k.p.bg, s, k)
+            }
         }
     }
     v.row("tabs", ui.Box { pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
@@ -350,12 +352,14 @@ pub fn git_page(s: State, k: Look, mut v: ui.View<Msg>) {
     }
     let pad = ui.Insets { left: 14.0, top: 10.0, right: 14.0, bottom: 0.0, specified: true }
     v.scroll("view-${g.tab}", ui.Box { h: .Fill, gap: 4.0, pad }) { mut v =>
-        match g.tab {
-            0 => changed_files(g, s.settings, st, k, mut v),
-            1 => history(g, s.settings, st, k, mut v),
-            2 => branch_list(st, k, mut v),
-            3 => remote_list(st, k, mut v),
-            _ => worktree_list(st, k, mut v),
+        selecting(mut v, .Git, 4.0, s, k) { k, mut v =>
+            match g.tab {
+                0 => changed_files(s, st, wide - 28.0, k, mut v),
+                1 => history(s, st, wide - 28.0, k, mut v),
+                2 => branch_list(st, k, mut v),
+                3 => remote_list(st, k, mut v),
+                _ => worktree_list(st, k, mut v),
+            }
         }
         v.spacer("end", .Fixed(1.0), .Fixed(14.0))
     }
@@ -386,7 +390,8 @@ pub fn state_code(f: gitflow.Row) -> str {
     if code.is_empty() { "M" } else if code.starts_with("?") { "U" } else { code }
 }
 
-priv fn changed_files(g: GitPage, how: Settings, st: gitflow.Status, k: Look, mut v: ui.View<Msg>) {
+priv fn changed_files(s: State, st: gitflow.Status, room: f32, k: Look, mut v: ui.View<Msg>) {
+    let g = s.git
     if st.files.is_empty() { empty_page(mut v, "check", "Nothing to commit", "Working tree clean", k); return }
     for i in 0..st.files.len() {
         let f = st.files[i]
@@ -423,9 +428,9 @@ priv fn changed_files(g: GitPage, how: Settings, st: gitflow.Status, k: Look, mu
         quiet_link(mut v, "comment", "Comment", k, .Review(.Comment { path: g.open.clone(), line: 0, quote: "" }))
         quiet_link(mut v, "look", "Preview", k, .LookAt(at.clone()))
         let line = if g.parts.is_empty() { 0 } else { first_change(g.parts[0]) }
-        quiet_link(mut v, "edit", "Open in ${editor_name(how.editor)}", k, .Tool(.Open { path: at.clone(), line }))
+        quiet_link(mut v, "edit", "Open in ${editor_name(s.settings.editor)}", k, .Tool(.Open { path: at.clone(), line }))
     }
-    patch_view(g, how, k, mut v)
+    patch_view(s, room, k, mut v)
 }
 
 priv fn is_conflict(f: gitflow.Row) -> bool {
@@ -433,7 +438,8 @@ priv fn is_conflict(f: gitflow.Row) -> bool {
     code.contains("U") || code == "AA" || code == "DD"
 }
 
-priv fn patch_view(g: GitPage, how: Settings, k: Look, mut v: ui.View<Msg>) {
+priv fn patch_view(s: State, room: f32, k: Look, mut v: ui.View<Msg>) {
+    let g = s.git
     if g.parts.is_empty() {
         v.text("none", k.say(if g.reading { "Reading…" } else { "No textual difference." }), k.t12_muted)
         return
@@ -441,15 +447,19 @@ priv fn patch_view(g: GitPage, how: Settings, k: Look, mut v: ui.View<Msg>) {
     for i in 0..g.parts.len() {
         let p = g.parts[i]
         v.col_ix(i, ui.Box { gap: 6.0 }) { mut v =>
-            if g.tab == 1 { v.text("path", p.path, k.t12) }
+            if g.tab == 1 { plain(mut v, "path", p.path, room, small_type(12.0, k.p.ink), k.p.bg, s, k) }
             let most = if g.long.contains(p.path) { p.lines.len() } else { DIFF_LINES }
-            diff_lines(p, most, how, k, mut v, .Git(.Long(p.path.clone())))
+            diff_lines(p, most, room, s, k, mut v, .Git(.Long(p.path.clone())))
         }
     }
     if g.cut { v.text("cut", k.say("The diff is long; only its beginning is shown."), k.t12_faint) }
 }
 
-priv fn history(g: GitPage, how: Settings, st: gitflow.Status, k: Look, mut v: ui.View<Msg>) {
+/// The line under a commit's subject.
+pub fn commit_line(c: gitflow.Commit) -> str { "${agent.head(c.id, 8)} · ${c.author} · ${c.age}" }
+
+priv fn history(s: State, st: gitflow.Status, room: f32, k: Look, mut v: ui.View<Msg>) {
+    let g = s.git
     if st.log.is_empty() { v.text("none", k.say("No commits yet."), k.t12_muted) }
     for c in st.log {
         v.col("commit-${c.id}", ui.Box { gap: 6.0 }) { mut v =>
@@ -458,10 +468,11 @@ priv fn history(g: GitPage, how: Settings, st: gitflow.Status, k: Look, mut v: u
                 bg: if on { .Some(k.p.fill) } else { .None } })
             v.col("row", ui.Box { gap: 2.0, style }) { mut v =>
                 v.on_click(.Git(.Commit(c.id.clone())))
-                one_line(mut v, "subject", c.subject, k.t13)
-                one_line(mut v, "about", "${agent.head(c.id, 8)} · ${c.author} · ${c.age}", k.t12_muted)
+                select_from(k, mut v, .Git(.Commit(c.id.clone())))
+                pick_line(mut v, "subject", c.subject, ui.Font.sized(13.0, ui.FACE_REGULAR), k.t13, s, k)
+                pick_line(mut v, "about", commit_line(c), ui.Font.sized(12.0, ui.FACE_REGULAR), k.t12_muted, s, k)
             }
-            if on { v.col("patch", ui.Box { gap: 8.0 }) { mut v => patch_view(g, how, k, mut v) } }
+            if on { v.col("patch", ui.Box { gap: 8.0 }) { mut v => patch_view(s, room, k, mut v) } }
         }
     }
     v.spacer("gap", .Fixed(1.0), .Fixed(10.0))
@@ -469,7 +480,7 @@ priv fn history(g: GitPage, how: Settings, st: gitflow.Status, k: Look, mut v: u
     if st.stashes.is_empty() { v.text("no-stash", k.say("No stashes"), k.t12_muted) }
     for i in 0..st.stashes.len() {
         v.row_at("stash", i, ui.Box { h: .Fixed(24.0) }) { mut v =>
-            one_line(mut v, "text", st.stashes[i], k.t12_muted)
+            pick_line(mut v, "text", st.stashes[i], ui.Font.sized(12.0, ui.FACE_REGULAR), k.t12_muted, s, k)
         }
     }
 }

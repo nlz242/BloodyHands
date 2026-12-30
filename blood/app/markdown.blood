@@ -523,7 +523,7 @@ priv fn draw_part(s: State, part: Shape, room: f32, size: f32, ink: ui.Color, k:
             let f = if level > 0 { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
             let line = big * (if level > 0 { 1.4 } else { 1.55 })
             // What can be selected is laid out here, so that the place of each letter is known.
-            if is_even(runs) && !k.selects {
+            if is_even(runs) && k.zone.is_none() {
                 let st = v.style(ui.Style { color: .Some(ink), font: face(big, f, line) })
                 v.text("text", if runs.is_empty() { "" } else { runs[0].text.clone() }, st)
             } else { rich(mut v, "text", runs, room, Type { size: big, line, face: f, ink }, .None, s, k) }
@@ -579,7 +579,7 @@ const CODE_LINE: f32 = 18.0
 pub fn coloured(lang: str, lines: Vec<str>, room: f32, s: State, k: Look, mut v: ui.View<Msg>,
     marks: Vec<u8> = []) {
     let known = !(syntax.lang_from_name(lang) is .Plain)
-    if k.selects && (!known || lines.len() > COLOURED_LINES) {
+    if k.zone.is_some() && (!known || lines.len() > COLOURED_LINES) {
         let found: Vec<(u64, u64, u8)> = []
         let at = 0u64
         for i in 0..lines.len() {

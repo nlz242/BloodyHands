@@ -88,7 +88,7 @@ test "files are ticked, staged and committed" {
     let s = working_on([row(" ", "M", "a.txt"), row("R", " ", "new.txt")])
     assert s.todo.len() == 1 && s.todo[0] is .Job(j) && j.chore is .FilePatch && j.path == "a.txt"
     let w = scene(s)
-    w.input_with(mut s, .Activate { id: panel().child("view-0").child("file").index(0).child("tick") }, draw, on)
+    w.input_with(mut s, .Activate { id: panel().child("view-0").child("all").child("file").index(0).child("tick") }, draw, on)
     assert s.git.chosen == ["a.txt"]
     s.todo = []
     let cmds = ui.Cmds.new<Msg>()
@@ -163,6 +163,6 @@ test "an answer about another conversation or folder is not shown" {
 
 test "a new file is shown whole, and a new folder says what it is" {
     let f = read_new("a.txt", "+x\n+\ty")
-    assert f[0].lines.len() == 2 && f[0].lines[1].new == 2 && f[0].lines[1].text == "    y"
+    assert f[0].lines.len() == 2 && f[0].lines[1].new == 2 && f[0].lines[1].text == "\ty"
     assert read_new("d", "New folder.")[0].note == "New folder." && read_new("e", "")[0].note == "Empty file."
 }
