@@ -104,7 +104,10 @@ pub fn digest(resp: std.json.Value, keep_reasoning: bool) -> Digest {
     for it in elements(child(resp, "output")) {
         let kind = field(it, "type")
         if kind == "reasoning" {
-            if keep_reasoning && truthy(child(it, "encrypted_content")) {
+            // Another kind of service has its own form of reasoning, marked with its name.
+            if keep_reasoning && has(it, "provider") {
+                d.kept.push(it.clone())
+            } else if keep_reasoning && truthy(child(it, "encrypted_content")) {
                 d.kept.push(only(it, ["type", "id", "summary", "encrypted_content", "content"]))
             }
         } else if kind == "message" && field(it, "role") != "user" {
@@ -120,7 +123,7 @@ pub fn digest(resp: std.json.Value, keep_reasoning: bool) -> Digest {
                 if t == "output_text" || t == "text" { d.reply.push(field(part, "text")) }
             }
         } else if kind == "function_call" {
-            d.kept.push(only(it, ["type", "id", "call_id", "name", "arguments"]))
+            d.kept.push(only(it, ["type", "id", "call_id", "name", "arguments", "extra"]))
             d.calls.push(it.clone())
         } else { d.kept.push(it.clone()) }
     }
@@ -202,7 +205,25 @@ pub fn tool_specs(user: str, interactive: bool) -> std.json.Value {
     list([tool.finish()])
 }
 
+/// The kind of service that a session talks to.
+@derive(Copy, Eq)
+pub enum Api { Responses, Chat, Claude }
+
+pub fn api_of(cfg: std.json.Value) -> Api {
+    let named = field(cfg, "provider")
+    if named == CHAT { .Chat } else if named == ANTHROPIC { .Claude } else { .Responses }
+}
+
+/// The request as it goes out, in the form of the session's service.
 pub fn Agent.request_body(a: Agent) -> std.json.Value {
+    match api_of(a.cfg) {
+        .Chat => a.chat_body(!(child(a.meta, "no_stream_options").as_bool() ?? false)),
+        .Claude => a.claude_body(),
+        .Responses => a.responses_body(),
+    }
+}
+
+priv fn Agent.responses_body(a: Agent) -> std.json.Value {
     let cfg = a.cfg.clone()
     let input: Vec<std.json.Value> = []
     for it in a.items {
@@ -211,7 +232,8 @@ pub fn Agent.request_body(a: Agent) -> std.json.Value {
         // item's id refers to nothing: some gateways reject it.
         if kind == "reasoning" && !truthy(child(it, "encrypted_content")) { continue }
         let own = kind == "message" || kind == "reasoning" || kind == "function_call"
-        input.push(if own && has(it, "id") { without(it, "id") } else { it.clone() })
+        let sent = if own && has(it, "id") { without(it, "id") } else { it.clone() }
+        input.push(if has(sent, "extra") { without(sent, "extra") } else { sent })
     }
     let effort = field(cfg, "reasoning_effort")
     let reasoning = std.json.object()
@@ -249,12 +271,16 @@ pub fn api_base(cfg: std.json.Value) -> str {
     base
 }
 
-/// The variable that holds the API key. OPENAI_API_KEY stands in only at OpenAI's own address: another service must
-/// never be sent that key.
+/// The variable that holds the API key. OPENAI_API_KEY stands in only at OpenAI's own address, and ANTHROPIC_API_KEY
+/// at Anthropic's: another service must never be sent that key.
 pub fn key_name(cfg: std.json.Value) -> str {
     let named = field(cfg, "api_key_env")
     if !named.is_empty() { return named }
-    if api_base(cfg) == API_BASE { "OPENAI_API_KEY" } else { "" }
+    match api_of(cfg) {
+        .Chat => "",
+        .Claude => if claude_base(cfg) == CLAUDE_BASE { "ANTHROPIC_API_KEY" } else { "" },
+        .Responses => if api_base(cfg) == API_BASE { "OPENAI_API_KEY" } else { "" },
+    }
 }
 
 priv fn dashed(id: str) -> str {
@@ -330,22 +356,100 @@ fn attempt_of(e: http.ClientError, started: bool) -> Attempt {
     }
 }
 
-/// One request to the service, with no retries.
+/// Puts a streamed reply together, in the form of the session's service.
+struct Reader {
+    kind: Api, responses: Assembly = Assembly {}, chat: ChatStream = ChatStream {},
+    claude: ClaudeStream = ClaudeStream {}, whole: Option<std.json.Value> = .None,
+}
+
+/// Takes one event and returns the text that it adds to what the person sees.
+priv fn Reader.take(mut r: Reader, name: str, data: str) -> str fails { Attempt } {
+    let ended = data.trim() == "[DONE]"
+    match r.kind {
+        .Chat => {
+            if ended { r.whole = .Some(r.chat.reply(true)?); return "" }
+            r.chat.take(data)?
+        },
+        .Claude => {
+            let shown = r.claude.take(name, data)?
+            if r.claude.stopped { r.whole = .Some(r.claude.reply()?) }
+            shown
+        },
+        .Responses => {
+            if ended { fail .Cut { detail: "the stream ended before response.completed" } }
+            r.responses.take(name, data)?
+            if r.responses.done is .Some(done) { r.whole = .Some(checked(done)?) }
+            if data.contains("output_text.delta") { text_delta(data) } else { "" }
+        },
+    }
+}
+
+/// The reply when the stream just ends. Only some services say that they are done.
+priv fn Reader.at_end(mut r: Reader) -> std.json.Value fails { Attempt } {
+    match r.kind {
+        .Chat => r.chat.reply(false)?,
+        .Claude => r.claude.reply()?,
+        .Responses => fail .Cut { detail: "the stream ended before response.completed" },
+    }
+}
+
+/// One request to the service, with no retries. The reply is in the form of the Responses API, whichever API it came
+/// from. Fields that begin with "_" are for call_model.
 pub fn Agent.send(a: Agent, key: str) -> std.json.Value
     needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { Attempt } {
     let body = a.request_body()
+    if !(api_of(a.cfg) is .Chat) { return a.post(key, body)? }
+    match try a.post(key, body) {
+        .Ok(resp) => resp,
+        .Err(e) => {
+            // Some servers refuse the wish to count tokens in a stream.
+            let refused = e is .Status { status, body: said, .. } && status == 400 && said.contains("stream_options")
+            if !refused || !has(body, "stream_options") { fail e }
+            let resp = a.post(key, a.chat_body(false))?
+            put(mut resp, "_no_stream_options", flag(true))
+            resp
+        },
+    }
+}
+
+/// Where a request goes and the headers that only this kind of service wants.
+priv fn Agent.route(a: Agent, key: str, body: std.json.Value) -> (str, Vec<(str, str)>) {
+    let headers: Vec<(str, str)> = []
+    let id = dashed(field(a.meta, "session_id"))
+    let kind = api_of(a.cfg)
+    if kind is .Claude {
+        headers.push(("x-api-key", key.clone()))
+        headers.push(("anthropic-version", CLAUDE_VERSION))
+        return ("${claude_base(a.cfg)}/v1/messages?beta=true", headers)
+    }
+    if !key.is_empty() { headers.push(("Authorization", "Bearer $key")) }
     let base = api_base(a.cfg)
+    if kind is .Chat {
+        if host_of(base).contains("openrouter.ai") { headers.push(("x-session-id", id)) }
+        return ("$base/chat/completions", headers)
+    }
+    if has(body, "prompt_cache_key") { headers.push(("session_id", id)) }
+    ("$base/responses", headers)
+}
+
+priv fn Agent.post(a: Agent, key: str, body: std.json.Value) -> std.json.Value
+    needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { Attempt } {
+    let kind = api_of(a.cfg)
+    if kind is .Chat && api_base(a.cfg).is_empty() {
+        let need = "openai-chat needs api_base, e.g. https://openrouter.ai/api/v1"
+        fail .Status { status: 400, body: need, retry_after: .None }
+    }
+    if kind is .Claude && key.is_empty() { fail claude_needs_key(key_name(a.cfg)) }
+    let (url, headers) = a.route(key, body)
     let idle = whole(a.cfg, "stream_idle_timeout_ms")
     if idle == 0 { idle = 300000 }
-    let req = http.ClientRequest.post("$base/responses").with_json_body(body.encode())
+    let req = http.ClientRequest.post(url).with_json_body(body.encode())
         .with_timeout(http.ClientTimeout {
             connect_ms: idle, headers_ms: idle, total_ms: 0, idle_ms: if a.watched { 200 } else { idle },
         })
-    let id = field(a.meta, "session_id")
     let ready = try {
         let r = (move req).with_header("User-Agent", "bloodyhands/0.0.1")?
-        if !key.is_empty() { r = (move r).with_header("Authorization", "Bearer $key")? }
-        if has(body, "prompt_cache_key") { r = (move r).with_header("session_id", dashed(id))? }
+        for (name, value) in headers { r = (move r).with_header(name, value)? }
         r
     } catch { _ => fail .Status { status: 400, body: "invalid request header", retry_after: .None } }
     // A model or a gateway on this machine or network is the person's own choice of address.
@@ -365,11 +469,18 @@ pub fn Agent.send(a: Agent, key: str) -> std.json.Value
     }
     let content = s.header("Content-Type") ?? ""
     let streamed = content.contains("event-stream") || (truthy(child(body, "stream")) && !content.contains("json"))
+    let used = call_ids(a.items)
     if !streamed {
-        let raw = read_rest(a, mut s, idle)?
-        return checked_reply(raw.into_str_lossy())?
+        let raw = read_rest(a, mut s, idle)?.into_str_lossy()
+        let data = std.json.Value.parse(raw) catch { e => fail Attempt.Unreadable { detail: e.format() } }
+        refuse_error(data)?
+        return match kind {
+            .Chat => chat_from_json(data, used)?,
+            .Claude => claude_from_json(data)?,
+            .Responses => checked(data)?,
+        }
     }
-    read_events(a, mut s, idle)?
+    read_events(a, mut s, idle, Reader { kind, chat: ChatStream { used } })?
 }
 
 /// Splits a server-sent-event stream into events. Blood's own parser refuses lines over 1 MiB, which one event with a
@@ -440,10 +551,9 @@ priv fn show_live(a: Agent, more: str, fresh: bool) needs { std.sys.Fs } {
     let _ = if fresh { try std.sys.write_text(path, "") } else { try append_text(path, more) }
 }
 
-priv fn read_events(a: Agent, mut s: http.HttpStream, idle_ms: u64) -> std.json.Value
+priv fn read_events(a: Agent, mut s: http.HttpStream, idle_ms: u64, move reply: Reader) -> std.json.Value
     needs { http.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { Attempt } {
     let events = Events {}
-    let reply = Assembly {}
     let quiet = std.time.Timer.start()
     // What an attempt that failed half-way had shown is not part of the reply.
     if a.watched { show_live(a, "", true) }
@@ -454,47 +564,32 @@ priv fn read_events(a: Agent, mut s: http.HttpStream, idle_ms: u64) -> std.json.
         let chunk = next ?? std.bytes.of_str("\n\n")
         let shown = ""
         for (name, data) in events.feed(chunk.view_of()) {
-            quiet = std.time.Timer.start()
-            if a.watched && data.contains("output_text.delta") { shown.push(text_delta(data)) }
-            if data.trim() == "[DONE]" { fail .Cut { detail: "the stream ended before response.completed" } }
-            reply.take(name, data) catch {
+            if name != "ping" { quiet = std.time.Timer.start() }
+            let more = reply.take(name, data) catch {
                 Attempt.Stream { code, body, retry_after } => fail Attempt.Stream {
                     code, body, retry_after: if retry_after.is_some() { retry_after } else { retry_header(s) },
                 },
                 e => fail e,
             }
-            if reply.done is .Some(done) { return checked(done)? }
+            shown.push(more)
+            if reply.whole is .Some(done) { return done.clone() }
         }
-        if !shown.is_empty() { show_live(a, shown, false) }
-        if ended { fail .Cut { detail: "the stream ended before response.completed" } }
+        if a.watched && !shown.is_empty() { show_live(a, shown, false) }
+        if ended { return reply.at_end()? }
         // Keep-alives alone get longer than silence, enough for any reply, but not forever.
         if quiet.elapsed_ms() > idle_ms * 4 { fail .Cut { detail: "only keep-alives and no reply data" } }
     }
 }
 
-priv fn checked_reply(raw: str) -> std.json.Value fails { Attempt } {
-    checked(std.json.Value.parse(raw) catch { e => fail Attempt.Unreadable { detail: e.format() } })?
+/// Some services report a failure in an HTTP 200 body.
+priv fn refuse_error(data: std.json.Value) fails { Attempt } {
+    if !data.is_object() { fail .Cut { detail: "the API did not return a response object" } }
+    if truthy(child(data, "error")) { fail chat_failure(child(data, "error")) }
 }
 
-/// Some services report a failure in an HTTP 200 body, or cut a reply short that still parses.
+/// A finished response. A connection can also cut a reply short that still parses.
 priv fn checked(data: std.json.Value) -> std.json.Value fails { Attempt } {
-    if !data.is_object() { fail .Cut { detail: "the API did not return a response object" } }
-    if truthy(child(data, "error")) {
-        let error = child(data, "error")
-        if !error.is_object() {
-            let m = std.json.object()
-            m.push("message", text(error.as_str() ?? error.encode()))
-            error = m.finish()
-        }
-        let code = field(error, "code")
-        let o = std.json.object()
-        o.push("error", error)
-        fail .Stream {
-            code: if code.is_empty() { field(error, "type") } else { code },
-            body: o.finish().encode(),
-            retry_after: retry_ms(error),
-        }
-    }
+    refuse_error(data)?
     let status = field(data, "status")
     if status != "completed" && status != "incomplete" {
         fail .Cut { detail: "the API returned an unfinished response: ${head(data.encode(), 500)}" }

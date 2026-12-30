@@ -20,6 +20,7 @@ Run these from this folder, with Blood 0.0.26:
 blood check && blood lint && blood test
 blood run bloodyhands.main
 blood build bloodyhands.main -o /tmp/bloodyhands && python3 app/turn_test.py /tmp/bloodyhands
+pip install "anthropic>=1.13,<2"    # in a virtual environment, for the next line
 blood build compare.main -o /tmp/compare && python3 compare/compare.py /tmp/compare
 blood run upstream.main            # what changed on origin/main since each file was ported
 ```
