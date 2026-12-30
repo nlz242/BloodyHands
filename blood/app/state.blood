@@ -335,7 +335,7 @@ pub struct State {
 pub const VERSION: str = "0.0.7"
 
 /// The name of the release that this commit is published as, such as "v.0.2.2.plus". Empty between releases.
-pub const RELEASE: str = ""
+pub const RELEASE: str = "v.0.2.2.plus"
 
 /// What this build calls itself: its release's name, or its version when it is not a release.
 pub fn build_name(release: str, version: str) -> str {
