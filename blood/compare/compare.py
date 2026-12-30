@@ -1,9 +1,11 @@
 """Runs the Python agent and the Blood agent on the same scripted sessions and compares what they did.
 
+    pip install "anthropic>=1.13,<2"        # what the Python agent uses for Claude
     blood build compare.main -o OUT && python compare/compare.py OUT [NAME...]
 
-Each scenario starts upstream's fake Responses API (tests/fakes.py), gives both agents an equal session folder, and
-compares every request, the transcript, the counters, the journal's events and the files the commands wrote.
+Each scenario starts one of upstream's fake services (tests/fakes.py, tests/fake_providers.py), gives both agents an
+equal session folder, and compares every request, the transcript, the counters, the journal's events and the files the
+commands wrote. Blood keeps every transcript as Responses items, so for other services only the requests are compared.
 Upstream's own code and prompt are used as they are, so a merge that changes them shows up here as a difference.
 """
 from __future__ import annotations
@@ -24,6 +26,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO / "tests"), str(REPO / "src")]
 
+from fake_providers import FakeAnthropic, FakeChat, text, thinking, tool_use  # noqa: E402
 from fakes import FakeResponses, call, make_session, say, send_json, send_sse  # noqa: E402
 
 COUNTERS = ("turn", "status", "finish_summary", "model_calls", "input_tokens", "cached_tokens", "cache_write_tokens",
@@ -112,6 +115,44 @@ def reject_image(handler, request):
         ok(say("no image"))(handler, request)
 
 
+CHAT = {"provider": "openai-chat"}
+CLAUDE = {"provider": "anthropic", "model": "claude-opus-5-5", "api_key_env": "COMPARE_KEY"}
+KEY = {"COMPARE_KEY": "sk-test"}
+
+
+def chunks(*parts, end="[DONE]"):
+    """Chat Completions chunks, each given as the delta of its only choice, or whole."""
+    whole = [p if "choices" in p or "error" in p else {"choices": [{"index": 0, "delta": p}]} for p in parts]
+    raw = "".join(f"data: {json.dumps(p)}\n\n" for p in whole) + (f"data: {end}\n\n" if end else "")
+
+    def step(handler, _request):
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream")
+        handler.end_headers()
+        handler.wfile.write(raw.encode())
+    return step
+
+
+def piece(name=None, arguments="", **fields):
+    return {"tool_calls": [{**fields, "function": {**({"name": name} if name else {}), "arguments": arguments}}]}
+
+
+def finish(reason="stop"):
+    return {"choices": [{"index": 0, "delta": {}, "finish_reason": reason}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 2}}
+
+
+LS, PWD = json.dumps({"command": "echo ls"}), json.dumps({"command": "echo pwd"})
+RUN = {"tool_calls": [("bash", {"command": "echo hi", "description": "Say hi"})]}
+
+
+def refuse_stream_options(handler, request):
+    if "stream_options" in request:
+        error(400, "invalid", "Unknown field: stream_options")(handler, request)
+    else:
+        chunks({"content": f"reply {len(request['messages'])}"}, finish())(handler, request)
+
+
 FAST = {"unbounded_connection_retries": False}
 SCENARIOS = {
     "tool call, then reply": dict(fake=[[say("Creating it."), call("bash", 1, command="echo hello > hello.txt; ls")],
@@ -185,6 +226,70 @@ SCENARIOS = {
         ok(say("half"), status="incomplete", incomplete_details={"reason": "max_output_tokens"}), ok(say("rest"))]),
     "empty replies": dict(rc=1, steps=[ok()]),
     "nobody listens": dict(rc=1, dead=True),
+    "chat: tool calls and messages": dict(config=CHAT, messages=["Hi 🙂", "again"], chat=[
+        {"content": "Let me look.", **RUN}, {"tool_calls": [*RUN["tool_calls"], ("bash", {"command": "echo two"})]},
+        {"content": "done"}, {"content": "second"}]),
+    "chat: reasoning goes back to DeepSeek": dict(config={**CHAT, "model": "deepseek-v4-pro"}, chat=[
+        {"reasoning": "hm", **RUN}, RUN, {"content": "done", "reasoning": "ok"}]),
+    "chat: reasoning stays here for others": dict(config=CHAT, chat=[{"reasoning": "hm", **RUN}, {"content": "ok"}]),
+    "chat: signed thoughts": dict(config=CHAT, chat=[
+        {"reasoning_details": [{"type": "reasoning.text", "text": "a", "signature": "s"}], "tool_calls": [
+            ("bash", {"command": "true"}, {"extra_content": {"google": {"thought_signature": "sig"}}})]},
+        {"content": "ok"}]),
+    "chat: Mistral's ids": dict(config={**CHAT, "model": "mistral-large-4"}, messages=["a", "b"], chat=[
+        {"tool_calls": [("bash", {"command": "true"}), ("bash", {"command": "true"})]}, {"content": "ok"}]),
+    "chat: whole replies": dict(config={**CHAT, "stream": False}, chat=[
+        ("json", RUN), ("json", {"content": "ok"})]),
+    "chat: a key and settings": dict(env=KEY, config={**CHAT, "api_key_env": "COMPARE_KEY", "max_output_tokens": 9,
+                                                      "model": "gpt-6-astra", "request_extra": {"top_p": 0.5}},
+                                     chat=[{"content": "ok"}]),
+    "chat: another service gets no OpenAI key": dict(config=CHAT, env={"OPENAI_API_KEY": "sk-secret"},
+                                                     chat=[{"content": "ok"}]),
+    "chat: errors": dict(rc=1, config=CHAT, chat=[("error", 401, {"error": {"message": "No key"}})]),
+    "chat: full context": dict(config=CHAT, chat=[("error", 400, {"error": {"message": "maximum context length"}})]),
+    "chat: no count of tokens": dict(config=CHAT, messages=["a", "b"], steps=[refuse_stream_options]),
+    "chat: calls without numbers or ids": dict(config=CHAT, steps=[
+        chunks(piece("bash", LS), piece("bash", PWD), finish("tool_calls")),
+        chunks(piece("bash", LS[:4], index=0, id="a"), piece(None, LS[4:], index=0),
+               piece("bash", PWD, index=0, id="b"), finish("tool_calls"), end=None),
+        chunks(piece("bash", LS, index="1", id="x"), piece("bash", PWD, index=0, id="y"), finish("tool_calls")),
+        chunks({"content": "ok"}, finish())]),
+    "chat: failed streams": dict(config=CHAT, steps=[
+        chunks({"content": "cut"}, end=None), chunks({"error": {"message": "busy", "code": 502}}),
+        chunks({"error": "plain words"}),
+        chunks(piece("bash", LS[:4], index=0, id="a"), piece("bash", LS[:4], index=1, id="b"), piece(None, LS[4:])),
+        chunks({"content": "ok"}, finish())]),
+    "chat: a reply at its limit": dict(config=CHAT, steps=[
+        chunks({"content": "half"}, finish("length")), chunks({"content": "rest"}, finish())]),
+    "chat: refusal": dict(config=CHAT, steps=[chunks({"content": "x"}, finish("content_filter"))]),
+    "chat: empty replies": dict(rc=1, config=CHAT, steps=[chunks(finish())]),
+    "chat: a person's own key at a router": dict(config={**CHAT, "model": "x", "pricing_per_token": None}, steps=[
+        chunks({"content": "ok"}, {**finish(), "usage": {"prompt_tokens": 9, "completion_tokens": 1, "cost": 0.01,
+               "is_byok": True, "cost_details": {"upstream_inference_cost": 0.2}}})]),
+    "claude: tool calls and messages": dict(env=KEY, config=CLAUDE, messages=["Hi 🙂", "again"], claude=[
+        [thinking("hm", "sig1"), text("Let me look."), tool_use("bash", 1, command="echo é"),
+         tool_use("bash", 2, command="echo two")],
+        [thinking("", "sig2"), tool_use("bash", 3, command="true")], [text("done")], [text("second")]]),
+    "claude: an older model": dict(env=KEY, config={**CLAUDE, "model": "claude-haiku-4-5"}, claude=[
+        [tool_use("bash", k, command="true")] for k in range(3)] + [[text("ok")]]),
+    "claude: settings": dict(env=KEY, config={**CLAUDE, "reasoning_effort": "none", "max_output_tokens": 5000,
+                                              "parallel_tool_calls": False, "status_line": False}, claude=[
+        [tool_use("bash", 1, command="true")], [text("ok")]]),
+    "claude: shown thinking": dict(env=KEY, config={**CLAUDE, "reasoning_summary": "auto"}, claude=[[text("ok")]]),
+    "claude: no key": dict(rc=1, config={**CLAUDE, "api_key_env": None}, claude=[[text("ok")]]),
+    "claude: refusal": dict(env=KEY, config=CLAUDE, claude=[([text("x")], "refusal", {"category": "cyber"})]),
+    "claude: a reply at its limit": dict(env=KEY, config=CLAUDE, claude=[
+        ([text("half"), tool_use("bash", 1, command="echo no > ran.txt")], "max_tokens"), [text("rest")]]),
+    "claude: full context": dict(env=KEY, config=CLAUDE, claude=[
+        ([text("x")], "model_context_window_exceeded")]),
+    "claude: a cut stream": dict(env=KEY, config=CLAUDE, claude=[("cut", [thinking("a", "b")]), [text("ok")]]),
+    "claude: errors": dict(rc=1, env=KEY, config=CLAUDE, claude=[
+        ("error", 529, {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}),
+        ("error", 400, {"type": "error", "error": {"type": "invalid_request_error", "message": "credit too low"}})]),
+    "claude: rejected thinking": dict(env=KEY, config=CLAUDE, claude=[
+        [thinking("a", "b"), tool_use("bash", 1, command="true")],
+        ("error", 400, {"error": {"type": "invalid_request_error", "message": "Invalid signature in thinking"}}),
+        [text("ok")]]),
 }
 
 
@@ -197,19 +302,25 @@ def scrub(text, folder):
     text = re.sub(r"[0-9.]+ min elapsed", "N min elapsed", text)
     text = re.sub(r"\[exit (-?[0-9]+), [0-9.]+s\]", r"[exit \1, Ns]", text)
     text = re.sub(r"after retrying for [0-9]+s", "after retrying for Ns", text)
+    # The transcript is in one form for every service, so the prompt always names that form's images.
+    text = text.replace("an image_url part", "an input_image part").replace("an image block", "an input_image part")
     # The app has no command line, so it names no commands.
     text = text.replace(", or save a new one with `freehand login`.", ".")
+    text = text.replace('with --api-key-env (or \\"api_key_env\\" in config.json)', 'in \\"api_key_env\\" in config.json')
     text = text.replace("another model with /model, or", "another model, or")
     return re.sub(r"127\.0\.0\.1:[0-9]+", "<host>", text)
 
 
 def observe(which, binary, scenario):
     folder = Path(tempfile.mkdtemp(prefix="compare-"))
-    api = FakeResponses(scenario["fake"]) if "fake" in scenario else Script(scenario.get("steps") or [ok()])
+    fakes = {"fake": FakeResponses, "chat": FakeChat, "claude": FakeAnthropic}
+    kind = next((k for k in fakes if k in scenario), "")
+    api = fakes[kind](scenario[kind]) if kind else Script(scenario.get("steps") or [ok()])
+    provider = scenario.get("config", {}).get("provider")
     if scenario.get("dead"):
         api.close()
     try:
-        home = make_session(folder, api.url + "/v1", **{**FAST, **scenario.get("config", {})})
+        home = make_session(folder, api.url + ("" if provider == "anthropic" else "/v1"), **{**FAST, **scenario.get("config", {})})
         messages = scenario.get("messages")
         command = [sys.executable, "-c", PYTHON] if which == "python" else [str(binary)]
         command += ["submit", str(home), *messages] if messages else ["run", str(home)]
@@ -230,11 +341,13 @@ def observe(which, binary, scenario):
     seen = {
         "exit status": run.returncode,
         "answers": run.stdout,
-        "requests": api.requests,
+        # The official SDK that Python uses for Claude has its own order of fields.
+        "requests": json.loads(json.dumps(api.requests, sort_keys=provider == "anthropic")),
         "paths": api.paths,
         "headers": [{k.lower(): v for k, v in h.items()
-                     if k.lower() in ("authorization", "content-type", "session_id")} for h in api.headers],
-        "transcript": (home / "transcript.json").read_text("utf-8"),
+                     if k.lower() in ("authorization", "content-type", "session_id", "x-api-key",
+                                                          "anthropic-version", "anthropic-beta")} for h in api.headers],
+        "transcript": "" if provider else (home / "transcript.json").read_text("utf-8"),
         "counters": {k: session.get(k) for k in COUNTERS},
         "journal": [{k: v for k, v in j.items() if k in ("turn", "kind", "text", "tool", "args", "exit_code", "killed",
                                                          "chars", "status", "summary", "cost_usd", "items_after")}
@@ -275,12 +388,61 @@ def compare_prices(binary):
     return None
 
 
+TARGETS = [(host, model) for host in (
+    "openrouter.ai", "api.deepseek.com", "api.moonshot.ai", "api.z.ai", "api.minimax.io", "dashscope.aliyuncs.com",
+    "api.mistral.ai", "api.groq.com", "generativelanguage.googleapis.com", "127.0.0.1:8080", "notdeepseek.com")
+    for model in (
+        "anthropic/claude-opus-5.5", "deepseek-v4-pro", "deepseek-reasoner", "deepseek-flash", "Kimi-K3", "kimi-k2.7-code",
+        "kimi-k2.6", "kimi-k2", "glm-5.3", "glm-5.2", "glm-4.7", "MiniMax-M4", "minimax-m3.1-flash", "MiniMax-M3",
+        "minimax-m2", "qwen3.8-max", "qwen3-32b", "mistral-large-4", "mistral-medium-3", "devstral-2512",
+        "openai/gpt-oss-120b", "gemini-4-neon", "o3", "grok-4.7", "Qwen3-Coder.gguf", "llama")]
+
+
+def compare_bodies(binary):
+    """The requests for every kind of service and model, where a scenario for each would take too long."""
+    from types import SimpleNamespace
+    from freehand.runtime import providers
+    ask = {"command": "ls"}
+    ours = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]},
+            {"type": "reasoning", "provider": "openai-chat", "text": "hm"},
+            {"type": "function_call", "call_id": "call_0", "name": "bash", "arguments": json.dumps(ask)},
+            {"type": "function_call_output", "call_id": "call_0", "output": "a"},
+            {"type": "function_call", "call_id": "call_1", "name": "bash", "arguments": json.dumps(ask)},
+            {"type": "function_call_output", "call_id": "call_1", "output": "b"},
+            {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "note"}]}]
+
+    def called(k, **more):
+        return [{"role": "assistant", "content": "", "tool_calls": [{"id": f"call_{k}", "type": "function", "function": {
+            "name": "bash", "arguments": json.dumps(ask)}}], **more},
+            {"role": "tool", "tool_call_id": f"call_{k}", "content": "ab"[k]}]
+    theirs = [{"role": "user", "content": "hi"}, *called(0, reasoning_content="hm"), *called(1),
+              {"role": "user", "content": "note"}]
+    configs = [{"provider": "openai-chat", "api_base": f"https://{host}/v1", "model": model, "reasoning_effort": effort,
+                "send_reasoning": send} for host, model in TARGETS
+               for effort, send in (("high", "auto"), ("none", "auto"), ("max", True), ("low", "off"))]
+    folder = Path(tempfile.mkdtemp(prefix="compare-"))
+    (folder / "bodies").write_text("".join(json.dumps({"cfg": c, "items": ours}) + "\n" for c in configs), "utf-8")
+    run = subprocess.run([str(binary), "bodies", str(folder), str(folder / "bodies")], capture_output=True, text=True,
+                         encoding="utf-8", check=True)
+    for cfg, line in zip(configs, run.stdout.splitlines(), strict=True):
+        agent = SimpleNamespace(cfg=cfg, items=theirs, prompt="prompt", tools=[], meta={}, workdir=str(folder),
+                                home=folder)
+        expected = json.loads(json.dumps(providers.Chat().body(agent)))
+        expected.pop("tools")
+        if json.loads(line) != expected:
+            return f"{cfg}:\npython {json.dumps(expected)}\nblood  {line}"
+    return None
+
+
+TABLES = {"prices": compare_prices, "request bodies": compare_bodies}
+
+
 def main():
-    binary, names = Path(sys.argv[1]).resolve(), sys.argv[2:] or [*SCENARIOS, "prices"]
+    binary, names = Path(sys.argv[1]).resolve(), sys.argv[2:] or [*SCENARIOS, *TABLES]
     failed = 0
     with concurrent.futures.ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 2)) as pool:
         for name, problem in zip(names, pool.map(
-                lambda n: compare_prices(binary) if n == "prices" else compare(n, binary), names)):
+                lambda n: TABLES[n](binary) if n in TABLES else compare(n, binary), names)):
             failed += problem is not None
             print(f"DIFFERENT  {name}\n{problem}\n" if problem else f"same       {name}", flush=True)
     print(f"{len(names) - failed} of {len(names)} the same")

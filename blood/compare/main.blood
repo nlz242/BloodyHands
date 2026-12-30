@@ -1,5 +1,6 @@
 /// `compare.main run SESSION` works on the session's task.md. `compare.main submit SESSION MESSAGE...` sends messages.
-/// `compare.main prices MODEL...` prints the rates of each model.
+/// `compare.main prices MODEL...` prints the rates of each model. `compare.main bodies SESSION FILE` prints the request
+/// that each of the file's lines, {"cfg", "items"}, would send.
 namespace compare
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
@@ -24,6 +25,19 @@ priv fn command(args: Vec<str>) -> u8
             let cfg = std.json.object()
             cfg.push("model", agent.text(args[i]))
             std.sys.Stdio.write_out("${agent.rates(cfg.finish(), 0).encode()}\n")?
+        }
+        return 0
+    }
+    if args[0] == "bodies" && args.len() > 2 {
+        for line in (agent.read_optional(args[2])? ?? "").lines() {
+            let given = std.json.Value.parse(line) ?? .Null
+            let a = agent.Agent.open(args[1])?
+            a.prompt = "prompt"
+            for k in agent.keys_of(agent.child(given, "cfg")) {
+                agent.put(mut a.cfg, k, agent.child(agent.child(given, "cfg"), k))
+            }
+            a.items = agent.elements(agent.child(given, "items"))
+            std.sys.Stdio.write_out("${agent.without(a.request_body(), "tools").encode()}\n")?
         }
         return 0
     }

@@ -88,6 +88,8 @@ pub fn Agent.run_call(mut a: Agent, call: std.json.Value, k: u64) -> str
     try { args = std.json.Value.parse(if raw.is_empty() { "{}" } else { raw })? } catch {
         e => problem = "$name: arguments are not valid JSON (${e.format()})",
     }
+    // A reply that was cut off in the middle of this call.
+    if !field(call, "invalid").is_empty() { problem = field(call, "invalid") }
     if problem.is_empty() { problem = invalid_arguments(name, args) }
     add(mut a.meta, "tool_calls", 1)
     let o = std.json.object()
