@@ -1,0 +1,122 @@
+"""Runs the window's turns, without the window, against upstream's fake service.
+
+    blood build bloodyhands.main -o OUT && python app/turn_test.py OUT
+
+It checks what the window relies on: the reply appears while it arrives, a turn ends soon after `stop` appears, and
+`done.json` says how it ended.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
+
+from fakes import FakeResponses, call, make_session, say  # noqa: E402
+
+EXE = str(Path(sys.argv[1]).resolve())
+
+
+def start(session: Path, home: Path, message: str) -> subprocess.Popen:
+    (session / ".state").mkdir(exist_ok=True)
+    (session / ".state/message.txt").write_text(message, encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")} | {"BLOODYHANDS_HOME": str(home)}
+    return subprocess.Popen([EXE, "--turn", str(session)], env=env)
+
+
+def done(session: Path) -> dict:
+    return json.loads((session / ".state/done.json").read_text(encoding="utf-8"))
+
+
+def wait_for(what: str, ready, seconds=20):
+    end = time.monotonic() + seconds
+    while not ready():
+        assert time.monotonic() < end, f"no {what} after {seconds} s"
+        time.sleep(0.02)
+
+
+def read(path: Path) -> str:
+    return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+def session_in(tmp: Path, url: str) -> Path:
+    """A session whose key is only in the app's own file."""
+    (tmp / "home").mkdir()
+    (tmp / "home/auth.json").write_text(json.dumps({"api_keys": {"SAVED_KEY": "saved"}}), encoding="utf-8")
+    return make_session(tmp, url, api_key_env="SAVED_KEY")
+
+
+def a_turn_and_the_next(tmp: Path):
+    api = FakeResponses([[call("bash", 1, command="echo made > made.txt")], [say("All done.")], [say("Again.")]])
+    session = session_in(tmp, api.url)
+    assert start(session, tmp / "home", "Make a file").wait(60) == 0
+    assert done(session) == {"status": "replied", "summary": "All done."}, done(session)
+    assert start(session, tmp / "home", "And now?").wait(60) == 0
+    assert done(session)["summary"] == "Again."
+    first, last = json.dumps(api.requests[0]), json.dumps(api.requests[-1])
+    assert "<environment>" in first and "Make a file" in first
+    assert last.count("<environment>") == 1 and "Make a file" in last and "And now?" in last
+    api.close()
+
+
+def stop_during_a_command(tmp: Path):
+    api = FakeResponses([[call("bash", 1, command="echo begun; sleep 60; echo ended")], [say("Not asked for.")]])
+    session = session_in(tmp, api.url)
+    turn = start(session, tmp / "home", "Wait")
+    wait_for("output", lambda: any("\nbegun" in read(p) for p in (session / "log/outputs").glob("*.txt")))
+    (session / ".state/stop").write_text("")
+    began = time.monotonic()
+    assert turn.wait(10) == 0
+    assert time.monotonic() - began < 5
+    assert done(session)["status"] == "interrupted", done(session)
+    assert len(api.requests) == 1
+    # The conversation goes on from there.
+    (session / ".state/stop").unlink()
+    assert start(session, tmp / "home", "Go on").wait(60) == 0
+    assert done(session)["status"] == "replied"
+    api.close()
+
+
+def stop_during_a_reply(tmp: Path):
+    finish = threading.Event()
+
+    class Slow(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            assert self.headers["Authorization"] == "Bearer saved"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for text in ("Half ", "an answer"):
+                event = {"type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": text}
+                self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
+                self.wfile.flush()
+            finish.wait(30)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    session = session_in(tmp, f"http://127.0.0.1:{server.server_address[1]}")
+    turn = start(session, tmp / "home", "Talk")
+    wait_for("live text", lambda: read(session / ".state/live.txt") == "Half an answer")
+    assert turn.poll() is None
+    (session / ".state/stop").write_text("")
+    assert turn.wait(5) == 0
+    assert done(session)["status"] == "interrupted", done(session)
+    finish.set()
+    server.shutdown()
+
+
+for test in (a_turn_and_the_next, stop_during_a_command, stop_during_a_reply):
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        test(Path(folder))
+    print("ok", test.__name__)

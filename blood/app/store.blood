@@ -1,0 +1,252 @@
+/// The app's files: settings, saved keys and a folder per conversation. A conversation's turn runs in a second process
+/// of this program, and the two only share the conversation's files, so a crash in one leaves the other alone.
+namespace bloodyhands
+
+/// What the app may touch besides the window.
+pub bundle bloodyhands.Files = {
+    std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random
+}
+
+pub struct Settings {
+    pub model: str = "gpt-6-astra",
+    pub effort: str = "high",
+    pub api_base: str = OPENAI,
+}
+
+pub const OPENAI: str = "https://api.openai.com/v1"
+pub const EFFORTS: [str; 4] = ["low", "medium", "high", "xhigh"]
+
+/// A separate folder from FreeHand's until the files are proven to work with both.
+pub fn app_home() -> str needs { std.sys.Env } {
+    let set = std.sys.Env.var("BLOODYHANDS_HOME") ?? ""
+    if !set.is_empty() { return set }
+    std.path.join(std.sys.home_dir() ?? ".", ".bloodyhands")
+}
+
+priv fn json_at(path: str) -> std.json.Value needs { std.sys.Fs } {
+    let raw = agent.read_optional(path) catch { std.sys.IoError { .. } => return .Null }
+    std.json.Value.parse(raw ?? "") ?? .Null
+}
+
+pub fn load_settings(home: str) -> Settings needs { std.sys.Fs } {
+    let v = json_at("$home/settings.json")
+    let s = Settings {}
+    if !agent.field(v, "model").is_empty() { s.model = agent.field(v, "model") }
+    if !agent.field(v, "reasoning_effort").is_empty() { s.effort = agent.field(v, "reasoning_effort") }
+    if !agent.field(v, "api_base").is_empty() { s.api_base = agent.field(v, "api_base") }
+    s
+}
+
+pub fn save_settings(home: str, s: Settings) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(home)?
+    let v = json_at("$home/settings.json")
+    if !v.is_object() { v = std.json.object().finish() }
+    agent.put(mut v, "model", agent.text(s.model))
+    agent.put(mut v, "reasoning_effort", agent.text(s.effort))
+    agent.put(mut v, "api_base", agent.text(s.api_base))
+    let _ = agent.write_json("$home/settings.json", v)?
+}
+
+/// The name a key is kept under: another service's is its address, so that no key is ever sent to a second service.
+pub fn key_name(api_base: str) -> str {
+    let base = api_base.clone()
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    if base == OPENAI { "OPENAI_API_KEY" } else { base }
+}
+
+pub fn has_key(home: str, api_base: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let name = key_name(api_base)
+    !(std.sys.Env.var(name) ?? "").trim().is_empty() || !agent.saved_key(home, name).is_empty()
+}
+
+/// Saves a key in auth.json, readable by this account only.
+pub fn save_key(home: str, name: str, key: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(home)?
+    let path = "$home/auth.json"
+    let v = json_at(path)
+    if !v.is_object() { v = std.json.object().finish() }
+    let keys = agent.child(v, "api_keys")
+    if !keys.is_object() { keys = std.json.object().finish() }
+    agent.put(mut keys, name, agent.text(key))
+    agent.put(mut v, "api_keys", keys)
+    let temporary = "$path.new"
+    if std.sys.Fs.exists(temporary)? { std.sys.Fs.remove(temporary)? }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temporary), .CreateNew, 0o600u32)?
+    let written = try {
+        std.sys.Fs.write_all(fd, std.bytes.of_str("${v.encode()}\n"))?
+    }
+    std.sys.Fs.close(move fd)?
+    if written is .Err(e) { fail e }
+    std.sys.Fs.rename(temporary, path)?
+}
+
+pub struct Session {
+    /// The name of its folder, which starts with the time it was created.
+    pub id: str,
+    pub title: str,
+    pub folder: str,
+}
+
+pub fn session_dir(home: str, id: str) -> str { agent.native("$home/sessions/$id") }
+
+/// Every conversation, newest first.
+pub fn sessions(home: str) -> Vec<Session> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    let found = std.sys.Fs.list("$home/sessions") catch { std.sys.IoError { .. } => return [] }
+    for e in found { names.push(e.name.clone()) }
+    names.sort_by({ (a: str, b: str) -> Ordering => b.cmp(a) })
+    let out: Vec<Session> = []
+    for id in names {
+        let info = json_at("$home/sessions/$id/session.json")
+        if !info.is_object() { continue }
+        out.push(Session { id: id.clone(), title: agent.field(info, "title"), folder: agent.field(info, "cwd") })
+    }
+    out
+}
+
+/// The first line of a message, short enough for the list.
+pub fn title_of(message: str) -> str {
+    let line = ""
+    for l in message.lines() { if !l.trim().is_empty() { line = l.trim(); break } }
+    if agent.char_count(line) > 80 { "${agent.head(line, 79)}…" } else { line }
+}
+
+priv fn parent_with(folder: str, name: str) -> str needs { std.sys.Fs } {
+    let at = folder.clone()
+    loop {
+        if std.sys.Fs.exists(std.path.join(at, name)) ?? false { return at }
+        let up = std.path.parent(at) ?? ""
+        if up.is_empty() || up == at { return "" }
+        at = up
+    }
+}
+
+/// What the model is told about this computer, once, in front of the first message.
+pub fn context_block(folder: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let os = match std.os.target() { .Windows => "Windows", .MacOs => "macOS", _ => "Linux" }
+    let arch = match std.os.host_arch() {
+        .Some(a) => " (${if a is .X86_64 { "x86_64" } else { "arm64" }})",
+        .None => "",
+    }
+    let shell = std.path.file_name(std.sys.Env.var("SHELL") ?? "sh") ?? "sh"
+    let lines: Vec<str> = ["cwd: $folder", "os: $os$arch", "shell: $shell (commands run in bash -lc)"]
+    let day = try { std.time.format_civil(std.time.local(std.sys.Clock.wall())?, "%Y-%m-%d") }
+    if day is .Ok(d) { lines.push("date: $d") }
+    let root = parent_with(folder, ".git")
+    if !root.is_empty() { lines.push("git repository: $root") }
+    "<context>\n<environment>\n${std.text.join(lines, "\n")}\n</environment>\n</context>\n\n"
+}
+
+/// A message as the person wrote it.
+pub fn without_context(message: str) -> str {
+    if !message.starts_with("<context>") { return message.clone() }
+    let at = message.find("</context>") ?? return message.clone()
+    message[at + 10..message.len()].trim()
+}
+
+pub fn create_session(home: str, folder: str, title: str, s: Settings) -> Session
+    needs { Files } fails { std.sys.IoError } {
+    let at = std.time.format_civil(std.time.local(std.sys.Clock.wall())?, "%Y%m%d-%H%M%S")
+    let raw = std.sys.Random.bytes(3) catch { std.os.Errno { code } => fail std.sys.io_of(code, "random") }
+    let tail = std.bytes.Bytes.new()
+    for b in raw { tail.push_hex(b.to_u64(), 2, .Lower) }
+    let id = "$at-${tail.into_str_lossy()}"
+    let dir = session_dir(home, id)
+    std.sys.Fs.make_dir_all("$dir/.state")?
+    std.sys.write_text("$dir/prompt.md", prompt())?
+    let cfg = agent.default_config()
+    agent.put(mut cfg, "model", agent.text(s.model))
+    agent.put(mut cfg, "reasoning_effort", agent.text(s.effort))
+    agent.put(mut cfg, "api_base", agent.text(s.api_base))
+    agent.put(mut cfg, "api_key_env", agent.text(key_name(s.api_base)))
+    agent.put(mut cfg, "workdir", agent.text(folder))
+    // The person can stop a turn at any time.
+    agent.put(mut cfg, "max_turns", .Null)
+    agent.put(mut cfg, "reasoning_summary", agent.text("auto"))
+    let _ = agent.write_json("$dir/config.json", cfg)?
+    let info = std.json.object()
+    info.push("id", agent.text(id))
+    info.push("cwd", agent.text(folder))
+    info.push("project", agent.text(folder))
+    info.push("title", agent.text(title))
+    info.push("interactive", agent.flag(true))
+    let _ = agent.write_json("$dir/session.json", info.finish())?
+    Session { id, title: title.clone(), folder: folder.clone() }
+}
+
+priv fn forget(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+}
+
+/// Starts a turn in a process of its own and returns that process's number.
+pub fn start_turn(dir: str, message: str) -> u32 needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    for name in ["stop", "done.json", "live.txt"] { forget("$dir/.state/$name")? }
+    std.sys.write_text("$dir/.state/message.txt", message)?
+    let c = std.sys.command(std.sys.Process.self_path()?)
+    std.sys.arg(mut c, "--turn")
+    std.sys.arg(mut c, dir)
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .File { path: "$dir/.state/worker.log" }, stderr: .MergeStdout, own_group: true,
+        reset_sigpipe: true,
+    })?
+    // It ends by itself: at the end of the turn, or when it is told to stop.
+    match (move child).detach() {
+        .Ok(pid) => pid,
+        .Err(e) => {
+            let std.sys.IoDetachError { child: kept, error } = move e
+            (move kept).abort()
+            fail error
+        },
+    }
+}
+
+pub fn stop_turn(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("$dir/.state/stop", "")?
+}
+
+/// Ends a turn's process that did not stop when asked, for example while it waits for a service to answer.
+pub fn kill_turn(dir: str, pid: u32) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    // It fails when the process has just ended, which is as good.
+    let _ = try std.sys.Process.kill(pid.to_u64(), 9)
+    let o = std.json.object()
+    o.push("status", agent.text("interrupted"))
+    std.sys.write_text("$dir/.state/done.json", o.finish().encode())?
+}
+
+/// Whether a process is working on this session now.
+pub fn busy(dir: str) -> bool needs { std.sys.Fs } {
+    let lock = "$dir/.state/session.lock"
+    if !(std.sys.Fs.exists(lock) ?? false) { return false }
+    let fd = std.sys.Fs.open(lock, .ReadWriteCreate) catch { std.sys.IoError { .. } => return true }
+    defer std.sys.Fs.close_quiet(move fd)
+    try { std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?; false } catch { std.sys.IoError { .. } => true }
+}
+
+/// The turn's process: answers the message that the window left, and says how it ended.
+pub fn work(dir: str) -> u8 needs { agent.Machine } {
+    let (status, summary) = try { turn(dir)? } catch {
+        std.sys.IoError { path, kind } => ("error", "${kind.message()}: $path"),
+        agent.BadTranscript { reason } => ("error", "The conversation's transcript.json cannot be read: $reason"),
+        agent.SessionBusy { .. } => ("error", "This conversation is already working on another message."),
+    }
+    let o = std.json.object()
+    o.push("status", agent.text(status))
+    o.push("summary", agent.text(summary))
+    try { std.sys.write_text("$dir/.state/done.json", o.finish().encode())?; 0u8 } catch {
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("${kind.message()}: $path"); 1 },
+    }
+}
+
+priv fn turn(dir: str) -> (str, str)
+    needs { agent.Machine } fails { std.sys.IoError, agent.BadTranscript, agent.SessionBusy } {
+    let path = "$dir/.state/message.txt"
+    let message = agent.read_optional(path)? ?? ""
+    let a = agent.Agent.open(dir)?
+    a.watched = true
+    a.keys_home = app_home()
+    let resumed = a.start()?
+    if !resumed { message = "${context_block(agent.field(a.cfg, "workdir"))}$message" }
+    let end = a.submit(message)?
+    forget(path)?
+    (end.status, end.summary)
+}

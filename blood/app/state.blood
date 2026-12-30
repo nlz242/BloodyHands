@@ -1,0 +1,176 @@
+/// The window's state, and what each message does to it. Nothing here touches a file: work outside the state is put on
+/// `todo`, which `Worker.run` carries out between frames.
+namespace bloodyhands
+
+@derive(Copy, Eq)
+pub enum Page { Chat, Settings }
+
+pub enum Msg {
+    Tick
+    New
+    Open(u64)
+    Settings
+    Draft(ui.FieldChange)
+    Folder(ui.FieldChange)
+    Key(ui.FieldChange)
+    Model(ui.FieldChange)
+    Address(ui.FieldChange)
+    Effort(u64)
+    ChooseFolder
+    Send
+    Stop
+    Save
+    Toggle(str)
+    Earlier
+    DropPaste(u64)
+}
+
+pub enum Task {
+    Poll
+    Load
+    ChooseFolder
+    Start { message: str, folder: str }
+    Stop
+    Save
+    /// The box lost the line breaks of a pasted text; the clipboard still has them.
+    Paste { before: str }
+}
+
+pub struct State {
+    pub home: str = "",
+    pub page: Page = .Chat,
+    pub sessions: Vec<Session> = [],
+    /// The open conversation's id, or "" for a new one.
+    pub current: str = "",
+    pub entries: Vec<Entry> = [],
+    /// The reply that is arriving.
+    pub live: str = "",
+    pub cost: str = "",
+    /// The ids of the conversations that are working.
+    pub working: Vec<str> = [],
+    pub stopping: Vec<str> = [],
+    pub draft: ui.TextField = ui.TextField {},
+    pub pastes: Vec<str> = [],
+    pub folder: ui.TextField = ui.TextField {},
+    pub key: ui.TextField = ui.TextField {},
+    pub model: ui.TextField = ui.TextField {},
+    pub address: ui.TextField = ui.TextField {},
+    pub effort: u64 = 2,
+    pub settings: Settings = Settings {},
+    pub has_key: bool = false,
+    pub notice: str = "",
+    /// The commands whose output is shown.
+    pub opened: Vec<str> = [],
+    pub shown: u64 = PAGE,
+    pub todo: Vec<Task> = [],
+    /// Keep the end of the conversation in view as it grows.
+    pub follow: bool = true,
+}
+
+/// How many entries a conversation shows until earlier ones are asked for.
+pub const PAGE: u64 = 60
+
+pub fn State.is_working(s: State) -> bool { !s.current.is_empty() && s.working.contains(s.current) }
+
+pub fn State.title(s: State) -> str {
+    for x in s.sessions { if x.id == s.current { return x.label() } }
+    "New conversation"
+}
+
+pub fn Session.label(x: Session) -> str { if x.title.is_empty() { "Untitled" } else { x.title.clone() } }
+
+pub fn State.current_folder(s: State) -> str {
+    for x in s.sessions { if x.id == s.current { return x.folder.clone() } }
+    s.folder.value.trim()
+}
+
+/// The message to send: the text in the box, then what was pasted with line breaks.
+pub fn State.message(s: State) -> str {
+    let parts: Vec<str> = []
+    if !s.draft.value.trim().is_empty() { parts.push(s.draft.value.trim()) }
+    for p in s.pastes { parts.push(p.clone()) }
+    std.text.join(parts, "\n\n")
+}
+
+pub fn draft_id() -> ui.Id { ui.key("root").child("main").child("composer").child("draft") }
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Tick => s.todo.push(.Poll),
+        .New => {
+            s.page = .Chat
+            s.current = ""
+            s.reset_view()
+            cmds.focus(draft_id())
+        },
+        .Open(i) => {
+            if i >= s.sessions.len() { return }
+            s.page = .Chat
+            s.current = s.sessions[i].id.clone()
+            s.reset_view()
+            s.todo.push(.Load)
+            cmds.focus(draft_id())
+        },
+        .Settings => {
+            s.page = .Settings
+            s.notice = ""
+            s.key.set("")
+            s.model.set(s.settings.model)
+            s.address.set(s.settings.api_base)
+            for i in 0..EFFORTS.len() { if EFFORTS[i] == s.settings.effort { s.effort = i } }
+        },
+        .Draft(change) => {
+            let before = s.draft.value.clone()
+            let _ = s.draft.apply_change(change)
+            if change.operation is .Paste { s.todo.push(.Paste { before }) }
+        },
+        .Folder(change) => { let _ = s.folder.apply_change(change) },
+        .Key(change) => { let _ = s.key.apply_change(change) },
+        .Model(change) => { let _ = s.model.apply_change(change) },
+        .Address(change) => { let _ = s.address.apply_change(change) },
+        .Effort(i) => s.effort = i,
+        .ChooseFolder => s.todo.push(.ChooseFolder),
+        .Send => {
+            let message = s.message()
+            if message.is_empty() || s.is_working() { return }
+            if s.current_folder().is_empty() {
+                s.notice = "Choose the folder to work in first."
+                return
+            }
+            s.notice = ""
+            s.follow = true
+            s.todo.push(.Start { message, folder: s.current_folder() })
+        },
+        .Stop => {
+            if !s.is_working() || s.stopping.contains(s.current) { return }
+            s.stopping.push(s.current.clone())
+            s.todo.push(.Stop)
+        },
+        .Save => s.todo.push(.Save),
+        .Toggle(id) => {
+            if s.opened.contains(id) { s.opened = [x.clone() for x in s.opened if x != id] } else { s.opened.push(id) }
+        },
+        .Earlier => {
+            s.follow = false
+            s.shown += PAGE
+        },
+        .DropPaste(i) => if i < s.pastes.len() { let _ = try s.pastes.remove(i) },
+    }
+}
+
+/// Puts the box back as it was before a paste, and keeps the pasted text whole beside it.
+pub fn State.keep_paste(mut s: State, before: str, pasted: str) {
+    if !pasted.trim().contains("\n") { return }
+    s.draft.set(before)
+    s.pastes.push(agent.unix_lines(pasted).trim_end())
+}
+
+priv fn State.reset_view(mut s: State) {
+    s.entries = []
+    s.live = ""
+    s.cost = ""
+    s.notice = ""
+    s.opened = []
+    s.shown = PAGE
+    s.follow = true
+}

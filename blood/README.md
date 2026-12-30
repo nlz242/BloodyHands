@@ -9,7 +9,7 @@ upstream merges cleanly.
 | Folder or file | What it holds |
 | --- | --- |
 | `agent/` | The model loop, the bash tool and the session files, with no interface |
-| `app/` | The window and its screens |
+| `app/` | The window, and the process that it starts for each turn |
 | `compare/` | Runs the Python and Blood agents on the same scripted sessions and compares them |
 | `upstream/` | Lists the ported upstream files that changed since they were ported |
 | `ported.toml` | Which upstream files are ported, and the commit each port matches |
@@ -19,8 +19,12 @@ Run these from this folder, with Blood 0.0.26:
 ```sh
 blood check && blood lint && blood test
 blood run bloodyhands.main
+blood build bloodyhands.main -o /tmp/bloodyhands && python3 app/turn_test.py /tmp/bloodyhands
 blood build compare.main -o /tmp/compare && python3 compare/compare.py /tmp/compare
 blood run upstream.main            # what changed on origin/main since each file was ported
 ```
+
+The app keeps its settings, API keys and conversations in `~/.bloodyhands` (or `BLOODYHANDS_HOME`), apart from
+FreeHand's own folder. Closing the window stops the agent. Commands run in bash, so on Windows it needs Git for Windows.
 
 On Linux, the window needs Clang 19, `wgpu-native` v29 and some system libraries: the workflow has the list.

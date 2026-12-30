@@ -56,7 +56,8 @@ pub fn Agent.run_bash(mut a: Agent, args: std.json.Value, k: u64) -> str
     let out = a.output_path(k)
     let prefix = "$$ $command\n"
     std.sys.write_text(out, prefix)?
-    let ran = run_command(shell, command, cwd, move env, timeout, out)?
+    let ran = run_command(shell, command, cwd, move env, timeout, out,
+        if a.watched { "${a.home}/.state/stop" } else { "" })?
     let shown = read_output(out)?
     if shown.starts_with(prefix) { shown = shown[prefix.len()..shown.len()].clone() }
     add(mut a.meta, "bash_calls", 1)
@@ -212,6 +213,7 @@ pub fn Agent.run_turn(mut a: Agent) -> Outcome needs { agent.Machine } fails { s
         if most > 0 && whole(a.meta, "turn") - first >= most {
             return outcome("stopped_max_turns", "max_turns=$most reached")
         }
+        if a.stopping() { return outcome("interrupted", "") }
         let stop = a.budget_stop()
         if !stop.is_empty() { return outcome("stopped_max_cost", stop) }
         a.load_edited_transcript(false)?
@@ -227,6 +229,7 @@ pub fn Agent.run_turn(mut a: Agent) -> Outcome needs { agent.Machine } fails { s
             std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
         }
         if rejected is .Some(e) {
+            if a.stopping() { return outcome("interrupted", "") }
             if a.recover(e)? is .Some(end) { return end.clone() }
             continue
         }
@@ -286,6 +289,8 @@ pub fn Agent.run_turn(mut a: Agent) -> Outcome needs { agent.Machine } fails { s
         for call in d.calls {
             k += 1
             let answer = a.run_call(call, k)?
+            // The command was killed, so its output is not for the model.
+            if a.stopping() { return outcome("interrupted", "") }
             let item = result_item(field(call, "call_id"), answer)
             // An earlier command of this reply may have edited the transcript.
             if a.edited_pending { a.edit_tail.push(item.clone()) }
@@ -349,6 +354,18 @@ pub fn Agent.run(mut a: Agent) -> u8
     if end.status == "error" || end.status == "stopped_usage_limit" { 1 } else { 0 }
 }
 
+/// Closes the calls that a stopped turn left without a result, so that the transcript stays valid.
+pub fn Agent.interrupted(mut a: Agent) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    for id in open_calls(a.items) {
+        a.items.push(result_item(id, "[interrupted by the user before this finished]"))
+    }
+    a.notes.push("[harness] the user interrupted your previous turn.")
+    a.flush_notes()
+    a.journal("interrupt", std.json.object().finish())?
+    put(mut a.meta, "status", text("idle"))
+    a.save()?
+}
+
 /// Answers a message from the person. The session must have been started.
 pub fn Agent.submit(mut a: Agent, message: str) -> Outcome
     needs { agent.Machine } fails { std.sys.IoError, SessionBusy } {
@@ -366,6 +383,10 @@ pub fn Agent.submit(mut a: Agent, message: str) -> Outcome
     if a.edited_pending { a.save_meta()? }
     let end = a.run_turn() catch {
         std.sys.IoError { path, kind } => outcome("error", "The turn failed unexpectedly (${kind.message()}: $path).")
+    }
+    if end.status == "interrupted" {
+        a.interrupted()?
+        return end
     }
     let answered = end.status == "replied"
     put(mut a.meta, "status", text(if answered { "idle" } else { end.status }))

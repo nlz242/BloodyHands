@@ -1,0 +1,179 @@
+/// Carries out what the window asked for: files, the folder dialog and the processes that answer messages.
+namespace bloodyhands
+
+/// How long a turn gets to stop by itself before its process is ended.
+const STOP_MS: u64 = 5000
+/// A new process holds its conversation's lock well before this.
+const START_MS: u64 = 15000
+
+struct Running { id: str, pid: u32, since_ms: u64, stop_ms: u64 = 0 }
+
+pub struct Worker {
+    running: Vec<Running> = [],
+    clock: std.time.Timer,
+}
+
+/// Reads settings and conversations, and finds the turns that an earlier window left working.
+pub fn Worker.open(mut w: Worker, mut s: State, home: str) needs { Files } {
+    s.home = home.clone()
+    s.settings = load_settings(home)
+    s.has_key = has_key(home, s.settings.api_base)
+    s.sessions = sessions(home)
+    if s.sessions.len() > 0 { s.folder.set(s.sessions[0].folder) }
+    for x in s.sessions {
+        if busy(session_dir(home, x.id)) {
+            s.working.push(x.id.clone())
+            w.running.push(Running { id: x.id.clone(), pid: 0, since_ms: 0 })
+        }
+    }
+}
+
+/// Does everything that is waiting. Returns whether the window should be drawn again.
+pub fn Worker.run(mut w: Worker, mut s: State) -> bool needs { Files, ui.desktop.Host } {
+    let tasks = move s.todo
+    s.todo = []
+    let changed = false
+    for t in tasks {
+        changed = true
+        let failed = try { w.one(mut s, t)?; "" } catch {
+            std.sys.IoError { path, kind } => "${kind.message()}: $path",
+        }
+        if !failed.is_empty() { s.notice = failed }
+    }
+    changed
+}
+
+priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
+    needs { Files, ui.desktop.Host } fails { std.sys.IoError } {
+    match t {
+        .Poll => w.poll(mut s)?,
+        .Load => load(mut s),
+        .ChooseFolder => choose_folder(mut s),
+        .Start { message, folder } => w.start(mut s, message, folder)?,
+        .Stop => {
+            stop_turn(session_dir(s.home, s.current))?
+            for r in mut w.running { if r.id == s.current { r.stop_ms = w.clock.elapsed_ms() } }
+        },
+        .Save => save(mut s)?,
+        // The clipboard belongs to the window, so main handles it.
+        .Paste { .. } => (),
+    }
+}
+
+priv fn Worker.start(mut w: Worker, mut s: State, message: str, folder: str) needs { Files } fails { std.sys.IoError } {
+    if !s.has_key && key_name(s.settings.api_base) == "OPENAI_API_KEY" {
+        s.notice = "Add your OpenAI API key in Settings first."
+        return
+    }
+    let place = agent.native(folder)
+    let is_folder = try { std.sys.Fs.list(place)?; true } catch { std.sys.IoError { .. } => false }
+    if !is_folder {
+        s.notice = "This folder cannot be opened: $folder"
+        return
+    }
+    if s.current.is_empty() {
+        let made = create_session(s.home, place, title_of(message), s.settings)?
+        s.current = made.id.clone()
+        let all: Vec<Session> = [made]
+        for x in s.sessions { all.push(x.clone()) }
+        s.sessions = all
+    }
+    let dir = session_dir(s.home, s.current)
+    let pid = start_turn(dir, message)?
+    w.running.push(Running { id: s.current.clone(), pid, since_ms: w.clock.elapsed_ms() })
+    s.working.push(s.current.clone())
+    s.draft.set("")
+    s.pastes = []
+    // Shown at once; the journal has it a moment later.
+    s.entries.push(.User { text: message.clone() })
+}
+
+/// Reads what the working conversations wrote since the last look, and notices the ones that ended.
+priv fn Worker.poll(mut w: Worker, mut s: State) needs { Files } fails { std.sys.IoError } {
+    let now = w.clock.elapsed_ms()
+    let left: Vec<Running> = []
+    for r in w.running {
+        let dir = session_dir(s.home, r.id)
+        if r.stop_ms > 0 && now > r.stop_ms + STOP_MS && r.pid > 0 && !(std.sys.Fs.exists("$dir/.state/done.json")?) {
+            kill_turn(dir, r.pid)?
+        }
+        let done = std.sys.Fs.exists("$dir/.state/done.json")?
+        // The lock is only tried when the end was not reported, because trying it could turn away the process itself.
+        let lost = !done && now > r.since_ms + START_MS && !busy(dir)
+        if !done && !lost {
+            left.push(Running { id: r.id.clone(), ..r })
+            continue
+        }
+        s.working = [x.clone() for x in s.working if x != r.id]
+        s.stopping = [x.clone() for x in s.stopping if x != r.id]
+        if r.id != s.current { continue }
+        load(mut s)
+        s.notice = if done { ended(dir) } else { "The agent stopped unexpectedly. Send a message to continue." }
+    }
+    w.running = left
+    if s.is_working() { load(mut s) }
+}
+
+/// What the person should know about how a turn ended, beyond what the conversation shows.
+priv fn ended(dir: str) -> str needs { std.sys.Fs } {
+    let raw = agent.read_optional("$dir/.state/done.json") catch { std.sys.IoError { .. } => .None }
+    let v = std.json.Value.parse(raw ?? "") ?? .Null
+    let status = agent.field(v, "status")
+    if status == "replied" || status == "interrupted" { "" } else { agent.field(v, "summary") }
+}
+
+/// Reads the open conversation.
+priv fn load(mut s: State) needs { std.sys.Fs } {
+    if s.current.is_empty() { return }
+    let dir = session_dir(s.home, s.current)
+    let working = s.is_working()
+    let journal = agent.read_optional("$dir/log/journal.jsonl") catch { std.sys.IoError { .. } => .None }
+    let read = entries(dir, journal ?? "", working)
+    if read.len() >= s.entries.len() || !working { s.entries = read }
+    s.live = ""
+    if working && s.entries.len() > 0 {
+        let live = agent.read_optional("$dir/.state/live.txt") catch { std.sys.IoError { .. } => .None }
+        // Until the next reply begins, the file still holds the last one, which the journal has too.
+        let shown = false
+        for e in s.entries { if e is .Reply { text } && text == (live ?? "") { shown = true } }
+        if !shown { s.live = live ?? "" }
+    }
+    let raw = agent.read_optional("$dir/.state/meta.json") catch { std.sys.IoError { .. } => .None }
+    let meta = std.json.Value.parse(raw ?? "") ?? .Null
+    let known = agent.child(meta, "cost_known").as_bool() ?? false
+    s.cost = if known { "$$${agent.fixed(agent.real(meta, "cost_usd"), 2)}" } else { "" }
+}
+
+priv fn choose_folder(mut s: State) needs { ui.desktop.Host } {
+    let options = ui.desktop.OpenFileOptions {
+        title: .Some("Choose the folder to work in"), can_choose_files: false, can_choose_directories: true,
+    }
+    let picked = try ui.desktop.open_files(options)
+    if picked is .Err(_) { s.notice = "The folder dialog did not open. Type the folder's path instead." }
+    if picked is .Ok(chosen) && chosen is .Some(paths) && paths.len() > 0 {
+        s.folder.set(paths[0])
+        s.notice = ""
+    }
+}
+
+priv fn save(mut s: State) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let address = s.address.value.trim()
+    if address.is_empty() { address = OPENAI }
+    if !address.starts_with("https://") && !address.starts_with("http://") {
+        s.notice = "The address must start with https:// or http://."
+        return
+    }
+    let model = s.model.value.trim()
+    if model.is_empty() {
+        s.notice = "Enter a model."
+        return
+    }
+    s.settings = Settings { model, effort: EFFORTS[s.effort].clone(), api_base: address.clone() }
+    save_settings(s.home, s.settings)?
+    if !s.key.value.trim().is_empty() {
+        save_key(s.home, key_name(address), s.key.value.trim())?
+        s.key.set("")
+    }
+    s.has_key = has_key(s.home, address)
+    s.notice = "Saved. New conversations use these settings."
+}

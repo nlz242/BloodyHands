@@ -332,13 +332,15 @@ priv fn attempt_of(e: http.ClientError, started: bool) -> Attempt {
 
 /// One request to the service, with no retries.
 pub fn Agent.send(a: Agent, key: str) -> std.json.Value
-    needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Attempt } {
+    needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { Attempt } {
     let body = a.request_body()
     let base = api_base(a.cfg)
     let idle = whole(a.cfg, "stream_idle_timeout_ms")
     if idle == 0 { idle = 300000 }
     let req = http.ClientRequest.post("$base/responses").with_json_body(body.encode())
-        .with_timeout(http.ClientTimeout { connect_ms: idle, headers_ms: idle, total_ms: 0, idle_ms: idle })
+        .with_timeout(http.ClientTimeout {
+            connect_ms: idle, headers_ms: idle, total_ms: 0, idle_ms: if a.watched { 200 } else { idle },
+        })
     let id = field(a.meta, "session_id")
     let ready = try {
         let r = (move req).with_header("User-Agent", "bloodyhands/0.0.1")?
@@ -351,9 +353,10 @@ pub fn Agent.send(a: Agent, key: str) -> std.json.Value
     let s = http.HttpStream.open(ready, options) catch { e => fail attempt_of(e, false) }
     defer http.HttpStream.close(move s)
     if !s.is_ok() {
-        let answer = s.read_all_bytes() catch {
-            // The status says enough when the rest of the answer is lost.
-            http.ClientError.Request { .. } | http.ClientError.Response { .. } => []
+        // The status says enough when the rest of the answer is lost.
+        let answer = read_rest(a, mut s, idle) catch {
+            Attempt.Status { .. } | Attempt.Stream { .. } | Attempt.Cut { .. } => std.bytes.Bytes.new(),
+            Attempt.Network { .. } | Attempt.Unreadable { .. } => std.bytes.Bytes.new(),
         }
         let said = if s.is_redirect() {
             "The API returned a redirect. Configure the final API address instead."
@@ -363,10 +366,10 @@ pub fn Agent.send(a: Agent, key: str) -> std.json.Value
     let content = s.header("Content-Type") ?? ""
     let streamed = content.contains("event-stream") || (truthy(child(body, "stream")) && !content.contains("json"))
     if !streamed {
-        let raw = s.read_all_bytes() catch { e => fail attempt_of(e, true) }
+        let raw = read_rest(a, mut s, idle)?
         return checked_reply(raw.into_str_lossy())?
     }
-    read_events(mut s, idle)?
+    read_events(a, mut s, idle)?
 }
 
 /// Splits a server-sent-event stream into events. Blood's own parser refuses lines over 1 MiB, which one event with a
@@ -401,18 +404,58 @@ pub fn Events.feed(mut e: Events, chunk: [u8]) -> Vec<(str, str)> {
     out
 }
 
-priv fn read_events(mut s: http.HttpStream, idle_ms: u64) -> std.json.Value
-    needs { http.Tls, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Attempt } {
+/// The next piece of the answer, or None at its end. A watched session waits in short pieces, to notice that it should
+/// stop.
+priv fn next_chunk(a: Agent, mut s: http.HttpStream, idle_ms: u64) -> Option<Vec<u8>>
+    needs { http.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { Attempt } {
+    let silent = std.time.Timer.start()
+    loop {
+        if a.stopping() { fail .Cut { detail: "stopped" } }
+        return s.next_chunk() catch { e => {
+            if a.watched && is_idle(e) && silent.elapsed_ms() < idle_ms { continue }
+            fail attempt_of(e, true)
+        } }
+    }
+}
+
+priv fn read_rest(a: Agent, mut s: http.HttpStream, idle_ms: u64) -> std.bytes.Bytes
+    needs { http.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { Attempt } {
+    let out = std.bytes.Bytes.new()
+    while next_chunk(a, mut s, idle_ms)? is .Some(chunk) { out.push_bytes(chunk.view_of()) }
+    out
+}
+
+priv fn is_idle(e: http.ClientError) -> bool {
+    e is .Request { kind, .. } && kind is .Timeout { phase, .. } && phase is .Idle
+}
+
+priv fn text_delta(data: str) -> str {
+    let v = std.json.Value.parse(data) ?? .Null
+    if field(v, "type") == "response.output_text.delta" { field(v, "delta") } else { "" }
+}
+
+/// Adds to the text that the window shows while a reply arrives. The reply itself does not depend on it.
+priv fn show_live(a: Agent, more: str, fresh: bool) needs { std.sys.Fs } {
+    let path = "${a.home}/.state/live.txt"
+    let _ = if fresh { try std.sys.write_text(path, "") } else { try append_text(path, more) }
+}
+
+priv fn read_events(a: Agent, mut s: http.HttpStream, idle_ms: u64) -> std.json.Value
+    needs { http.Tls, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { Attempt } {
     let events = Events {}
     let reply = Assembly {}
     let quiet = std.time.Timer.start()
+    // What an attempt that failed half-way had shown is not part of the reply.
+    if a.watched { show_live(a, "", true) }
     loop {
-        let next = s.next_chunk() catch { e => fail attempt_of(e, true) }
+        let next = next_chunk(a, mut s, idle_ms)?
         let ended = next.is_none()
         // The last event may come without the empty line that ends it.
         let chunk = next ?? std.bytes.of_str("\n\n")
+        let shown = ""
         for (name, data) in events.feed(chunk.view_of()) {
             quiet = std.time.Timer.start()
+            if a.watched && data.contains("output_text.delta") { shown.push(text_delta(data)) }
             if data.trim() == "[DONE]" { fail .Cut { detail: "the stream ended before response.completed" } }
             reply.take(name, data) catch {
                 Attempt.Stream { code, body, retry_after } => fail Attempt.Stream {
@@ -422,6 +465,7 @@ priv fn read_events(mut s: http.HttpStream, idle_ms: u64) -> std.json.Value
             }
             if reply.done is .Some(done) { return checked(done)? }
         }
+        if !shown.is_empty() { show_live(a, shown, false) }
         if ended { fail .Cut { detail: "the stream ended before response.completed" } }
         // Keep-alives alone get longer than silence, enough for any reply, but not forever.
         if quiet.elapsed_ms() > idle_ms * 4 { fail .Cut { detail: "only keep-alives and no reply data" } }

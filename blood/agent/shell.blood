@@ -141,8 +141,10 @@ priv fn eval_file() -> str {
 }
 priv const ENV_VALUE_MAX: u64 = 30000
 
-/// Runs `bash -lc command`, adding its output to the file at `out`. At the time limit everything it started is killed.
-pub fn run_command(shell: Shell, command: str, cwd: str, move env: Vec<(str, str)>, seconds: u64, out: str) -> Ran
+/// Runs `bash -lc command`, adding its output to the file at `out`. At the time limit, or when a file named `stop`
+/// appears, everything it started is killed.
+pub fn run_command(shell: Shell, command: str, cwd: str, move env: Vec<(str, str)>, seconds: u64, out: str,
+    stop: str) -> Ran
     needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let c = std.sys.command(shell.program)
     std.sys.arg(mut c, "-lc")
@@ -173,10 +175,15 @@ pub fn run_command(shell: Shell, command: str, cwd: str, move env: Vec<(str, str
     }
     let t = std.time.Timer.start()
     let child = std.sys.spawn_io(c, options)?
-    let ended = child.wait_within(seconds * 1000000000) catch { e => {
-        (move child).abort()
-        fail e
-    } }
+    let ended: Option<std.sys.Exit> = .None
+    while ended.is_none() && t.elapsed_ms() < seconds * 1000
+        && (stop.is_empty() || !(std.sys.Fs.exists(stop) ?? false)) {
+        let left = seconds * 1000 - std.num.min(t.elapsed_ms(), seconds * 1000)
+        ended = child.wait_within(std.num.min(left, 100) * 1000000) catch { e => {
+            (move child).abort()
+            fail e
+        } }
+    }
     let killed = ended.is_none()
     // A server the command left running in the background outlives it, so only a time limit ends the whole group.
     if killed {

@@ -1,21 +1,136 @@
 namespace bloodyhands
 
-test "clicking a session opens it" {
-    let s = State {}
-    let w = ui.Scene.open<Msg>(64, 900.0, 560.0)
-    let sh = ui.FakeShell {}
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-    w.input_with(mut s, .Down { x: 100.0, y: 101.0 }, draw, on)
-    w.input_with(mut s, .Up { x: 100.0, y: 101.0 }, draw, on)
-    assert s.current == 1
+priv fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s, move msg, mut cmds)
+    move cmds
 }
 
-test "Send reaches the app" {
-    let s = State {}
-    let w = ui.Scene.open<Msg>(64, 900.0, 560.0)
+priv fn sample() -> State {
+    let s = State { has_key: true }
+    s.folder.set("/work")
+    s.sessions.push(Session { id: "a", title: "First", folder: "/one" })
+    s.sessions.push(Session { id: "b", title: "Second", folder: "/two" })
+    s
+}
+
+priv fn scene(s: State) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(512, 1080.0, 720.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-    let send = ui.key("root").child("main").child("composer").child("send")
-    w.input_with(mut s, .Activate { id: send }, draw, on)
-    assert s.sent == 1
+    w
+}
+
+test "clicking a conversation opens it" {
+    let s = sample()
+    let w = scene(s)
+    w.input_with(mut s, .Activate { id: ui.key("root").child("side").child("sessions").index(1) }, draw, on)
+    assert s.current == "b"
+    assert s.todo.len() == 1 && s.todo[0] is .Load
+}
+
+test "Send asks for a turn with the message and the pasted text" {
+    let s = sample()
+    s.draft.set("Fix this:")
+    s.keep_paste("Fix this:", "one\r\ntwo\r\n")
+    assert s.draft.value == "Fix this:" && s.pastes.len() == 1
+    let w = scene(s)
+    let line = ui.key("root").child("main").child("composer").child("line")
+    w.input_with(mut s, .Activate { id: line.child("send") }, draw, on)
+    assert s.todo.len() == 1
+    assert s.todo[0] is .Start { message, folder } && message == "Fix this:\n\none\ntwo" && folder == "/work"
+}
+
+test "nothing is sent without a message, without a folder or while the conversation works" {
+    let s = sample()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Send, mut cmds)
+    s.draft.set("hello")
+    s.folder.set("")
+    update(mut s, .Send, mut cmds)
+    assert !s.notice.is_empty()
+    s.current = "a"
+    s.working.push("a")
+    update(mut s, .Send, mut cmds)
+    assert s.todo.is_empty()
+    update(mut s, .Stop, mut cmds)
+    update(mut s, .Stop, mut cmds)
+    assert s.todo.len() == 1 && s.todo[0] is .Stop
+}
+
+test "the settings page draws and saves" {
+    let s = sample()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Settings, mut cmds)
+    assert s.model.value == "gpt-6-astra" && s.address.value == OPENAI && s.effort == 2
+    let w = scene(s)
+    w.input_with(mut s, .Activate { id: ui.key("root").child("main").child("form").child("save") }, draw, on)
+    assert s.todo.len() == 1 && s.todo[0] is .Save
+}
+
+test "the journal becomes a conversation" {
+    provide { std.sys.Host } {
+    let t = std.test.TempDir.with_prefix("talk")?
+    defer std.test.TempDir.close_quiet(move t)
+    let dir = t.path()
+    std.sys.Fs.make_dir_all("$dir/log/outputs")?
+    std.sys.write_text("$dir/log/outputs/t001_c1.txt", "$$ ls\na\nb\n")?
+    std.sys.write_text("$dir/log/outputs/t001_c2.txt", "$$ sleep 9\nwaiting\n")?
+    let journal = """
+        {"turn": 0, "kind": "user", "text": "<context>\\nx\\n</context>\\n\\nHi"}
+        {"turn": 1, "kind": "assistant", "text": "Looking."}
+        {"turn": 1, "kind": "tool_call", "tool": "bash", "args": "{\\"command\\": \\"ls\\"}"}
+        {"turn": 1, "kind": "tool_result", "tool": "bash", "exit_code": 0, "killed": false, "duration_s": 0.1}
+        {"turn": 1, "kind": "tool_call", "tool": "bash", "args": "{\\"command\\": \\"sleep 9\\"}"}
+    """
+    let e = entries(dir, journal, true)
+    assert e.len() == 4
+    assert e[0] is .User { text } && text == "Hi"
+    assert e[2] is .Command(c) && c.command == "ls" && c.output == "a\nb" && c.state == "Exit 0" && !c.failed
+    assert e[3] is .Command(c) && c.state == "Running" && c.output == "waiting"
+    let after = entries(dir, "$journal\n{\"turn\": 1, \"kind\": \"interrupt\"}", false)
+    assert after[3] is .Command(c) && c.state == "Not finished"
+    assert after[4] is .Note { text } && text == "Stopped"
+    let ended = """
+        {"turn": 1, "kind": "tool_result", "tool": "bash", "exit_code": -9, "killed": true, "duration_s": 2.0}
+        {"turn": 1, "kind": "interrupt"}
+    """
+    assert entries(dir, "$journal\n$ended", false)[3] is .Command(c) && c.state == "Stopped"
+    }
+}
+
+test "a reply is split into the parts that are drawn differently" {
+    let b = blocks("# Done\nI **fixed** `a.py`\nand more\n\n- one\n* two\n```py\nx = 1\n\ny = 2\n```\nBye\n```\nopen")
+    let texts = [x.text.clone() for x in b]
+    assert texts == ["Done", "I fixed a.py\nand more", "one", "two", "x = 1\n\ny = 2", "Bye", "open"]
+    assert b[0].kind is .Heading && b[2].kind is .Bullet && b[4].kind is .Code && b[6].kind is .Code
+}
+
+test "each service keeps its own key" {
+    provide { std.sys.Host } {
+    let t = std.test.TempDir.with_prefix("keys")?
+    defer std.test.TempDir.close_quiet(move t)
+    let home = "${t.path()}/home"
+    save_key(home, key_name("$OPENAI/"), "one")?
+    save_key(home, key_name("http://localhost:4000/v1"), "two")?
+    save_key(home, key_name(OPENAI), "three")?
+    assert agent.saved_key(home, "OPENAI_API_KEY") == "three"
+    assert agent.saved_key(home, "http://localhost:4000/v1") == "two"
+    assert agent.saved_key(home, key_name("https://elsewhere.example/v1")).is_empty()
+    }
+}
+
+test "a new conversation has the settings, the folder and its title" {
+    provide { std.sys.Host } {
+    let t = std.test.TempDir.with_prefix("new")?
+    defer std.test.TempDir.close_quiet(move t)
+    let home = t.path()
+    let made = create_session(home, "/work", title_of("\n Fix it \nplease"), Settings { model: "m" })?
+    let all = sessions(home)
+    assert all.len() == 1 && all[0].id == made.id && all[0].title == "Fix it" && all[0].folder == "/work"
+    let raw = agent.read_optional("${session_dir(home, made.id)}/config.json")? ?? ""
+    let cfg = std.json.Value.parse(raw) ?? .Null
+    assert agent.field(cfg, "model") == "m" && agent.field(cfg, "workdir") == "/work"
+    assert !busy(session_dir(home, made.id))
+    assert context_block("/").contains("cwd: /\n")
+    }
 }

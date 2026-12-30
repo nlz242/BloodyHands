@@ -39,7 +39,14 @@ pub fn Agent.backoff(mut a: Agent, wait: f64, reason: str, attempt: u64, status:
     needs { agent.Machine } fails { std.sys.IoError } {
     if child(a.cfg, "retry_budget_s").as_f64() is .Some(budget) { if a.retry_waited + wait > budget { return false } }
     a.log("model call failed ($reason); retrying in ${short_seconds(wait)}s (retry ${attempt + 1})")?
-    std.time.sleep(std.time.nanos((wait * 1000000000.0).to_u64()))
+    let t = std.time.Timer.start()
+    let total = (wait * 1000.0).to_i64()
+    loop {
+        let left = total - t.elapsed_ms().to_i64()
+        if left <= 0 || a.stopping() { break }
+        std.time.sleep(std.time.millis(std.num.min(left, 100)))
+    }
+    if a.stopping() { return false }
     a.retry_waited += wait
     if status == 429 || status >= 500 {
         add(mut a.meta, "throttle_waits", 1)
@@ -67,13 +74,21 @@ pub fn Agent.nothing_listens(a: Agent) -> ModelError {
     ]))
 }
 
+/// The key saved under `name` in auth.json, or "".
+pub fn saved_key(home: str, name: str) -> str needs { std.sys.Fs } {
+    if home.is_empty() { return "" }
+    let raw = read_optional("$home/auth.json") catch { std.sys.IoError { .. } => return "" }
+    field(child(std.json.Value.parse(raw ?? "") ?? .Null, "api_keys"), name)
+}
+
 /// A key that HTTP cannot carry is refused here, because an error from the transport could repeat it.
-pub fn Agent.key(a: Agent) -> str needs { std.sys.Env } fails { ModelError } {
+pub fn Agent.key(a: Agent) -> str needs { std.sys.Env, std.sys.Fs } fails { ModelError } {
     let mode = field(a.cfg, "auth")
     if mode != "auto" && mode != "api_key" && !mode.is_empty() { return "" }
     let name = key_name(a.cfg)
     if name.is_empty() { return "" }
     let key = (std.sys.Env.var(name) ?? "").trim()
+    if key.is_empty() { key = saved_key(a.keys_home, name).trim() }
     for c in key.chars() {
         if c < 32 || c > 126 {
             fail ModelError.new(0, "Invalid API key for $name; check the value for unexpected characters.")
@@ -207,7 +222,10 @@ pub fn Agent.failure_text(a: Agent, e: ModelError) -> str {
             "for this address in \"api_key_env\" in config.json.",
         ])
     }
-    if status == 401 { return "$host did not accept the API key (HTTP 401): $detail Check the key in $$$env." }
+    if status == 401 {
+        let place = if a.watched { "Settings" } else { "$$$env" }
+        return "$host did not accept the API key (HTTP 401): $detail Check the key in $place."
+    }
     if status == 402 || e.code == "insufficient_quota" || e.code == "credit_balance_exhausted" {
         return "$host says the account has no credit or quota left (HTTP $status): $detail"
     }

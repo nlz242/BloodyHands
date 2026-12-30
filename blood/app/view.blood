@@ -1,0 +1,230 @@
+/// Draws the window.
+namespace bloodyhands
+
+priv const DARK: ui.tokens.Theme = ui.tokens.Theme.Dark
+
+struct Look { t: ui.Theme, title: ui.StyleId, strong: ui.StyleId, muted: ui.StyleId, body: ui.StyleId, code: ui.StyleId,
+    card: ui.StyleId, bubble: ui.StyleId, field: ui.StyleId, problem: ui.StyleId }
+
+priv fn look(mut v: ui.View<Msg>) -> Look {
+    let t = ui.Theme.dark()
+    let body = ui.Font.sized(14.0, ui.FACE_REGULAR)
+    body.line_height = 21.0
+    let mono = ui.Font.sized(12.5, ui.FACE_MONO)
+    mono.line_height = 18.0
+    let card = ui.Style { radius: 10.0, bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border),
+        pad: ui.Insets.xy(14.0, 10.0) }
+    Look {
+        title: v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD) }),
+        strong: v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }),
+        muted: v.style(ui.Style { color: .Some(t.muted), font: ui.Font.sized(12.5, ui.FACE_REGULAR) }),
+        body: v.style(ui.Style { font: body }),
+        code: v.style(ui.Style { font: mono }),
+        card: v.style(card),
+        bubble: v.style(ui.Style { bg: .Some(t.border), border_w: 0.0, ..card }),
+        field: v.style(ui.Style { radius: 8.0, bg: .Some(t.bg), border_w: 1.0, border: .Some(t.border),
+            pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(14.0, ui.FACE_REGULAR) }),
+        problem: v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xFF736B, 1.0)), font: body }),
+        t,
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let k = look(mut v)
+    let root = v.style(ui.Style { bg: .Some(k.t.bg) })
+    v.row("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        sidebar(s, k, mut v)
+        v.col("main", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
+            if s.page is .Settings { settings_page(s, k, mut v) } else { chat_page(s, k, mut v) }
+        }
+    }
+}
+
+priv fn sidebar(s: State, k: Look, mut v: ui.View<Msg>) {
+    let side = v.style(ui.Style { bg: .Some(k.t.surface), pad: ui.Insets.all(12.0) })
+    v.col("side", ui.Box { w: .Fixed(240.0), h: .Fill, gap: 8.0, style: side }) { mut v =>
+        v.text("brand", "BloodyHands", k.title)
+        ui.kit.button(mut v, "new", "New conversation", ui.kit.ButtonStyle { fill: true }, DARK, .New)
+        v.scroll("sessions", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+            for i in 0..s.sessions.len() {
+                let x = s.sessions[i]
+                let on = s.page is .Chat && x.id == s.current
+                let row = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 7.0), clip_children: true,
+                    bg: if on { .Some(k.t.border) } else { .None }, hover_bg: .Some(k.t.border) })
+                v.row_ix(i, ui.Box { style: row, gap: 6.0, align: .Center }) { mut v =>
+                    v.on_click(.Open(i))
+                    if s.working.contains(x.id) { ui.kit.spinner(mut v, "busy", 12.0, k.t.muted) }
+                    let title = x.label()
+                    // One line: a wrapped title would make the list hard to scan.
+                    if agent.char_count(title) > 24 { title = "${agent.head(title, 22).trim_end()}…" }
+                    v.text("title", title, k.body)
+                }
+            }
+        }
+        ui.kit.button(mut v, "settings", "Settings", ui.kit.ButtonStyle { kind: .Ghost, fill: true }, DARK, .Settings)
+    }
+}
+
+priv fn chat_page(s: State, k: Look, mut v: ui.View<Msg>) {
+    v.col("head", ui.Box { gap: 2.0 }) { mut v =>
+        v.text("title", s.title(), k.title)
+        if !s.current.is_empty() {
+            let cost = if s.cost.is_empty() { "" } else { "  ·  ${s.cost}" }
+            v.text("folder", "${s.current_folder()}$cost", k.muted)
+        }
+    }
+    v.scroll("talk", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+        if s.current.is_empty() { new_conversation(s, k, mut v) }
+        let from = if s.entries.len() > s.shown { s.entries.len() - s.shown } else { 0 }
+        if from > 0 {
+            let label = "Show earlier ($from)"
+            ui.kit.button(mut v, "earlier", label, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, DARK, .Earlier)
+        }
+        for i in from..s.entries.len() {
+            v.col_ix(i, ui.Box {}) { mut v => entry(s, s.entries[i], k, mut v) }
+        }
+        if !s.live.is_empty() { v.col("live", ui.Box { gap: 8.0 }) { mut v => markdown(s.live, k, mut v) } }
+        if s.is_working() {
+            v.row("working", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                ui.kit.spinner(mut v, "spin", 14.0, k.t.muted)
+                v.text("what", if s.stopping.contains(s.current) { "Stopping" } else { "Working" }, k.muted)
+            }
+        }
+    }
+    if !s.notice.is_empty() { v.text("notice", s.notice, k.problem) }
+    composer(s, k, mut v)
+}
+
+priv fn new_conversation(s: State, k: Look, mut v: ui.View<Msg>) {
+    v.col("start", ui.Box { gap: 8.0, style: k.card }) { mut v =>
+        v.text("where", "Folder to work in", k.strong)
+        v.row("pick", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.text_field("folder", "Path of the folder", s.folder, ui.FieldSpec { style: k.field }) { move c =>
+                Msg.Folder(move c)
+            }
+            ui.kit.button(mut v, "choose", "Choose", ui.kit.ButtonStyle {}, DARK, .ChooseFolder)
+        }
+        v.text("warn", agent.joined([
+            "The agent runs commands on this computer as you, without asking first. Use a folder that you can ",
+            "restore, such as a Git repository.",
+        ]), k.muted)
+        if !s.has_key { v.text("key", "No API key yet. Add one in Settings.", k.problem) }
+    }
+}
+
+priv fn composer(s: State, k: Look, mut v: ui.View<Msg>) {
+    v.col("composer", ui.Box { gap: 6.0 }) { mut v =>
+        for i in 0..s.pastes.len() {
+            v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text("what", "Pasted text, ${s.pastes[i].lines().len()} lines", k.muted)
+                let small = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }
+                ui.kit.button(mut v, "drop", "Remove", small, DARK, .DropPaste(i))
+            }
+        }
+        let label = if s.current.is_empty() { "Describe a task" } else { "Message" }
+        v.row("line", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.text_field("draft", label, s.draft, ui.FieldSpec { h: .Fixed(40.0), style: k.field }) { move c =>
+                Msg.Draft(move c)
+            }
+            v.on_key(.Enter, ui.Mods {}, .Send)
+            if s.is_working() {
+                let red = ui.kit.ButtonStyle { kind: .Danger, disabled: s.stopping.contains(s.current) }
+                ui.kit.button(mut v, "stop", "Stop", red, DARK, .Stop)
+            } else {
+                let main = ui.kit.ButtonStyle { kind: .Primary, disabled: s.message().is_empty() }
+                ui.kit.button(mut v, "send", "Send", main, DARK, .Send)
+            }
+        }
+    }
+}
+
+priv fn entry(s: State, e: Entry, k: Look, mut v: ui.View<Msg>) {
+    match e {
+        .User { text } => v.col("user", ui.Box { style: k.bubble }) { mut v => v.text("text", text, k.body) },
+        .Reply { text } => v.col("reply", ui.Box { gap: 8.0 }) { mut v => markdown(text, k, mut v) },
+        .Note { text } => v.text("note", text, k.muted),
+        .Problem { text } => v.text("problem", text, k.problem),
+        .Command(c) => command_card(s.opened.contains(c.id), c, k, mut v),
+    }
+}
+
+priv fn command_card(opened: bool, c: Command, k: Look, mut v: ui.View<Msg>) {
+    let running = c.state == "Running"
+    v.col("command", ui.Box { gap: 8.0, style: k.card }) { mut v =>
+        v.col("top", ui.Box { gap: 4.0 }) { mut v =>
+            v.on_click(.Toggle(c.id.clone()))
+            let lines = c.command.lines()
+            let first = if opened || lines.len() <= 3 { c.command.clone() } else {
+                "${lines[0]}\n${lines[1]}\n… ${lines.len() - 2} more lines"
+            }
+            v.text("text", "$$ ${if opened { first } else { clipped(first, 300) }}", k.code)
+            let took = if running { "" } else { ", ${agent.fixed(c.seconds, 1)}s" }
+            let hint = if c.output.is_empty() { "" } else if opened { "  ·  Hide output" } else { "  ·  Show output" }
+            v.text("state", "${c.state}$took$hint", if c.failed { k.problem } else { k.muted })
+        }
+        // What is happening now needs no click.
+        let shown = if opened { c.output.clone() } else if running { last_lines(c.output, 8) } else { "" }
+        if !shown.is_empty() { v.text("output", shown, k.code) }
+    }
+}
+
+priv fn clipped(s: str, most: u64) -> str {
+    if agent.char_count(s) > most { "${agent.head(s, most)}…" } else { s.clone() }
+}
+
+pub fn last_lines(s: str, most: u64) -> str {
+    let lines = s.lines()
+    if lines.len() <= most { return s.clone() }
+    std.text.join(lines.slice(lines.len() - most, lines.len()), "\n")
+}
+
+priv fn markdown(text: str, k: Look, mut v: ui.View<Msg>) {
+    let parts = blocks(text)
+    for i in 0..parts.len() {
+        let b = parts[i]
+        v.row_ix(i, ui.Box { gap: 8.0 }) { mut v =>
+            match b.kind {
+                .Paragraph => v.text("p", b.text, k.body),
+                .Heading => v.text("h", b.text, k.strong),
+                .Bullet => {
+                    v.text("dot", "•", k.body)
+                    v.text("li", b.text, k.body)
+                },
+                .Code => v.col("code", ui.Box { style: k.card }) { mut v => v.text("text", b.text, k.code) },
+            }
+        }
+    }
+}
+
+priv fn settings_page(s: State, k: Look, mut v: ui.View<Msg>) {
+    v.text("title", "Settings", k.title)
+    v.col("form", ui.Box { gap: 6.0, max_w: 620.0, style: k.card }) { mut v =>
+        v.text("key-name", if s.has_key { "API key (saved)" } else { "API key" }, k.strong)
+        // The key is not readable on screen, only its length.
+        let hidden = v.style(ui.Style { radius: 8.0, bg: .Some(k.t.bg), border_w: 1.0, border: .Some(k.t.border),
+            pad: ui.Insets.xy(10.0, 6.0), color: .Some(if s.key.value.is_empty() { k.t.muted } else { k.t.bg }),
+            caret_ink: .Some(k.t.text) })
+        let hint = if s.has_key { "Paste a new key to replace it" } else { "Paste your key" }
+        v.text_field("key", hint, s.key, ui.FieldSpec { style: hidden }) { move c => Msg.Key(move c) }
+        let typed = agent.char_count(s.key.value.trim())
+        let kept = agent.joined([
+            "Kept in auth.json in ${s.home}. Use a separate key with a low spending limit: ",
+            "Blood's encryption is new and has not been audited.",
+        ])
+        v.text("key-note", if typed > 0 { "$typed characters" } else { kept }, k.muted)
+        v.spacer("s1", .Fixed(1.0), .Fixed(8.0))
+        v.text("model-name", "Model", k.strong)
+        v.text_field("model", "Model", s.model, ui.FieldSpec { style: k.field }) { move c => Msg.Model(move c) }
+        v.spacer("s2", .Fixed(1.0), .Fixed(8.0))
+        v.text("effort-name", "Reasoning effort", k.strong)
+        let efforts = ["Low", "Medium", "High", "Extra high"]
+        ui.kit.segments(mut v, "effort", efforts, s.effort, 420.0, DARK) { i => .Effort(i) }
+        v.spacer("s3", .Fixed(1.0), .Fixed(8.0))
+        v.text("address-name", "Address of the service", k.strong)
+        v.text_field("address", OPENAI, s.address, ui.FieldSpec { style: k.field }) { move c => Msg.Address(move c) }
+        v.text("address-note", "Any service with OpenAI's Responses API. Each address keeps its own key.", k.muted)
+        v.spacer("s4", .Fixed(1.0), .Fixed(8.0))
+        ui.kit.button(mut v, "save", "Save", ui.kit.ButtonStyle { kind: .Primary }, DARK, .Save)
+    }
+    if !s.notice.is_empty() { v.text("notice", s.notice, k.body) }
+}

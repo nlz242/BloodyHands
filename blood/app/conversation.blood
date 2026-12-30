@@ -1,0 +1,177 @@
+/// What a conversation shows, read from the files that its turns write.
+namespace bloodyhands
+
+pub enum Entry {
+    User { text: str }
+    Reply { text: str }
+    Command(Command)
+    /// A line from the app, such as "Stopped".
+    Note { text: str }
+    Problem { text: str }
+}
+
+pub struct Command {
+    /// The turn and the place in it, which names the file with the output.
+    pub id: str,
+    pub command: str,
+    pub output: str = "",
+    /// "Running", "Exit 0", "Timed out", "Not run".
+    pub state: str = "Running",
+    pub seconds: f64 = 0.0,
+    pub failed: bool = false,
+}
+
+/// At most this much of an output is shown; the file keeps all of it.
+const OUTPUT_SHOWN: u64 = 6000
+
+priv fn output_name(turn: u64, k: u64) -> str {
+    let n = "$turn"
+    while n.len() < 3 { n = "0$n" }
+    "t${n}_c$k"
+}
+
+/// The end of a command's output, without the line that repeats the command.
+priv fn output_tail(path: str, command: str) -> str needs { std.sys.Fs } {
+    let raw = std.bytes.Bytes.new()
+    let cut = try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let size = std.sys.Fs.size(fd)?
+        let from = if size > OUTPUT_SHOWN + command.len() { size - OUTPUT_SHOWN } else { 0 }
+        while std.sys.Fs.read_at(fd, from + raw.len(), 65536, mut raw)? > 0 { if raw.len() > 1000000 { break } }
+        from > 0
+    } catch { std.sys.IoError { .. } => return "" }
+    let shown = agent.unix_lines(raw.into_str_lossy())
+    if cut { return "…${shown.trim_end()}" }
+    let prefix = "$$ $command\n"
+    if shown.starts_with(prefix) { shown = shown[prefix.len()..shown.len()].clone() }
+    shown.trim_end()
+}
+
+/// Builds the conversation from its journal. `working` says whether a turn is running, so that a call without a result
+/// is either running or was never finished.
+pub fn entries(dir: str, journal: str, working: bool) -> Vec<Entry> needs { std.sys.Fs } {
+    let out: Vec<Entry> = []
+    let turn: u64 = 0
+    let k: u64 = 0
+    let open: Option<Command> = .None
+    for line in journal.lines() {
+        let r = std.json.Value.parse(line) ?? .Null
+        let kind = agent.field(r, "kind")
+        let here = agent.whole(r, "turn")
+        if here != turn { turn = here; k = 0 }
+        match kind {
+            "user" => {
+                close(mut out, mut open)
+                out.push(.User { text: without_context(agent.field(r, "text")) })
+            },
+            "assistant" => {
+                close(mut out, mut open)
+                out.push(.Reply { text: agent.field(r, "text") })
+            },
+            "tool_call" => {
+                close(mut out, mut open)
+                k += 1
+                let args = std.json.Value.parse(agent.field(r, "args")) ?? .Null
+                let command = agent.field(args, "command")
+                if command.is_empty() { command = "${agent.field(r, "tool")} ${agent.field(r, "args")}" }
+                open = .Some(Command { id: output_name(turn, k), command })
+            },
+            "tool_result" => {
+                if open is .Some(c) {
+                    let done = c.clone()
+                    let code = agent.child(r, "exit_code").encode()
+                    done.state = if agent.truthy(agent.child(r, "killed")) { "Timed out" } else { "Exit $code" }
+                    done.failed = done.state != "Exit 0"
+                    done.seconds = agent.real(r, "duration_s")
+                    done.output = output_tail("$dir/log/outputs/${done.id}.txt", done.command)
+                    out.push(.Command(done))
+                    open = .None
+                }
+            },
+            "tool_error" => {
+                close(mut out, mut open)
+                out.push(.Problem { text: agent.field(r, "error") })
+            },
+            "interrupt" => {
+                close(mut out, mut open)
+                // The person ended this command, not its time limit.
+                if out.len() > 0 && out[out.len() - 1] is .Command(c) && c.state == "Timed out" {
+                    out[out.len() - 1] = .Command(Command { state: "Stopped", ..c.clone() })
+                }
+                out.push(.Note { text: "Stopped" })
+            },
+            "refusal" => out.push(.Problem { text: "The model declined this turn." }),
+            "turn_end" => {
+                close(mut out, mut open)
+                if agent.field(r, "status") == "error" { out.push(.Problem { text: agent.field(r, "summary") }) }
+            },
+            _ => (),
+        }
+    }
+    if working && open is .Some(c) {
+        let running = c.clone()
+        running.output = output_tail("$dir/log/outputs/${running.id}.txt", running.command)
+        out.push(.Command(running))
+    } else { close(mut out, mut open) }
+    out
+}
+
+/// A call that nothing was recorded for: its arguments were refused, or the turn ended first.
+priv fn close(mut out: Vec<Entry>, mut open: Option<Command>) {
+    if open is .Some(c) {
+        out.push(.Command(Command { state: "Not finished", failed: true, ..c.clone() }))
+        open = .None
+    }
+}
+
+@derive(Copy, Eq)
+pub enum BlockKind { Paragraph, Heading, Bullet, Code }
+
+pub struct Block { pub kind: BlockKind, pub text: str }
+
+/// The parts of a Markdown reply that are drawn differently. Marks inside a line are left out, not drawn.
+pub fn blocks(text: str) -> Vec<Block> {
+    let out: Vec<Block> = []
+    let paragraph = ""
+    let code: Option<str> = .None
+    for line in text.lines() {
+        let t = line.trim()
+        if t.starts_with("```") {
+            if code is .Some(c) {
+                out.push(Block { kind: .Code, text: c.clone() })
+                code = .None
+            } else {
+                flush(mut out, mut paragraph)
+                code = .Some("")
+            }
+            continue
+        }
+        if code is .Some(c) {
+            code = .Some(if c.is_empty() { line.clone() } else { "$c\n$line" })
+            continue
+        }
+        let level: u64 = 0
+        while level < t.len() && t.byte(level) == '#' { level += 1 }
+        let bullet = t.starts_with("- ") || t.starts_with("* ")
+        if t.is_empty() { flush(mut out, mut paragraph) } else if level > 0 && t[level..t.len()].starts_with(" ") {
+            flush(mut out, mut paragraph)
+            out.push(Block { kind: .Heading, text: plain(t[level..t.len()].trim()) })
+        } else if bullet {
+            flush(mut out, mut paragraph)
+            out.push(Block { kind: .Bullet, text: plain(t[2..t.len()].trim()) })
+        } else { paragraph = if paragraph.is_empty() { t } else { "$paragraph\n$t" } }
+    }
+    // A reply that is still arriving can end inside a code block.
+    if code is .Some(c) { out.push(Block { kind: .Code, text: c.clone() }) }
+    flush(mut out, mut paragraph)
+    out
+}
+
+priv fn flush(mut out: Vec<Block>, mut paragraph: str) {
+    if !paragraph.is_empty() { out.push(Block { kind: .Paragraph, text: plain(paragraph) }) }
+    paragraph = ""
+}
+
+/// A line without the marks for bold and code.
+priv fn plain(s: str) -> str { s.replace("**", "").replace("`", "") }

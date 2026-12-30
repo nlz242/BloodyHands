@@ -6,8 +6,8 @@
 # blood = ["agent/loop.blood"]
 # commit = "<full upstream commit>"
 
-# Not ported yet: images from files, compaction, the trace, Persistent, WebSocket steering, keep-alive refreshes, saved
-# keys and sign-ins, model lists, stopping a turn, and session locks shared with Python on Windows.
+# Not ported yet: images from files, compaction, the trace, Persistent, WebSocket steering, keep-alive refreshes,
+# sign-ins, model lists, and session locks shared with Python on Windows.
 [[port]]
 upstream = "src/freehand/runtime/agent.py"
 blood = ["agent/loop.blood", "agent/model.blood", "agent/session.blood", "agent/errors.blood", "agent/pricing.blood"]
@@ -28,4 +28,16 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 [[port]]
 upstream = "src/freehand/runtime/osutil.py"
 blood = ["agent/shell.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+[[port]]
+upstream = "src/freehand/prompt.md"
+blood = ["app/prompt.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# Starting a session: its files and the environment part of its first message. Trusted folders, AGENTS.md, skills, MCP
+# servers and titles written by a model are not ported.
+[[port]]
+upstream = "src/freehand/session.py"
+blood = ["app/store.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
