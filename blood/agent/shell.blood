@@ -185,7 +185,7 @@ pub fn run_command(shell: Shell, command: str, cwd: str, move env: Vec<(str, str
         let std.sys.IoDetachError { child: kept, .. } = move error
         (move kept).abort()
     }
-    let code = if ended is .Some(status) { exit_code(status) } else { -9 }
+    let code = if ended is .Some(status) { exit_code(status) } else if shell.windows { 1 } else { -9 }
     Ran { code, killed, seconds: t.elapsed_ms().to_f64() / 1000.0 }
 }
 

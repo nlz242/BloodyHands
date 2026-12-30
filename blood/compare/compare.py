@@ -190,7 +190,9 @@ SCENARIOS = {
 
 def scrub(text, folder):
     """Text without what differs between two runs of the same thing: folders, times and ids."""
-    for form in {json.dumps(str(folder))[1:-1], str(folder), str(folder).replace("\\", "/")}:
+    once = json.dumps(str(folder))[1:-1]
+    twice = json.dumps(once)[1:-1]      # the transcript is JSON inside JSON
+    for form in (twice, once, str(folder), str(folder).replace("\\", "/")):
         text = text.replace(form, "<dir>")
     text = re.sub(r"[0-9.]+ min elapsed", "N min elapsed", text)
     text = re.sub(r"\[exit (-?[0-9]+), [0-9.]+s\]", r"[exit \1, Ns]", text)
