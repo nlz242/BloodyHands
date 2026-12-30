@@ -26,7 +26,7 @@ jobs:
     env:
       BLOOD_CC: clang-19
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
       - name: Install the window libraries
@@ -66,7 +66,7 @@ jobs:
           blood build bloodyhands.main -o ../out/bloodyhands
           python3 app/turn_test.py ../out/bloodyhands
           ../out/bloodyhands --headless-render ../out/window-linux.png --frames 5
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bloodyhands-linux
           path: out/
@@ -81,7 +81,7 @@ jobs:
       # Runners have no graphics card: draw with Windows' software renderer.
       BLOOD_UI_FORCE_WARP: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Find Visual Studio and Clang
         run: |
           $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -132,7 +132,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ../out/bloodyhands.exe --headless-render ../out/window-windows.png --frames 5
           exit $LASTEXITCODE
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: bloodyhands-windows
