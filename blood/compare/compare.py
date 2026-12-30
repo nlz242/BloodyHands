@@ -1,6 +1,6 @@
 """Runs the Python agent and the Blood agent on the same scripted sessions and compares what they did.
 
-    pip install "anthropic>=1.13,<2"        # what the Python agent uses for Claude
+    pip install "anthropic>=1.13,<2" "microsoft-copilot-sdk==2.0.6"     # what the Python agent uses for Claude and Copilot
     blood build compare.main -o OUT && python compare/compare.py OUT [NAME...]
 
 Each scenario starts one of upstream's fake services (tests/fakes.py, tests/fake_providers.py), gives both agents an
@@ -28,8 +28,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(REPO / "tests"), str(REPO / "src")]
+sys.path[:0] = [str(REPO / "tests"), str(REPO / "src"), str(Path(__file__).parent)]
 
+import fake_copilot  # noqa: E402
 from fake_providers import FakeAnthropic, FakeChat, text, thinking, tool_use  # noqa: E402
 from fakes import FakeAuth, FakeResponses, call, make_session, say, send_json, send_sse, signed_in_store  # noqa: E402
 
@@ -123,6 +124,33 @@ CHAT = {"provider": "openai-chat"}
 CLAUDE = {"provider": "anthropic", "model": "claude-opus-5-5", "api_key_env": "COMPARE_KEY"}
 PLAN = {"auth": "chatgpt", "max_output_tokens": 500, "stream": False}
 KEY = {"COMPARE_KEY": "sk-test"}
+
+
+COPILOT = {"provider": "copilot", "auth": "auto", "api_key_env": None, "model": "gpt-6-astra",
+           "api_base": "https://api.githubcopilot.com"}
+USED = {"inputTokens": 1000, "outputTokens": 30, "cacheReadTokens": 800, "cacheWriteTokens": 5, "finishReason": "stop"}
+IDLE = ("session.idle", {})
+COUNTED = fake_copilot.PLAN["session.metadata.getContextAttribution"]["contextAttribution"]
+# Makes the Python agent start the scripted program instead of loading GitHub's as a library.
+START_FAKE = """
+import os, sys
+if "freehand.copilot_bridge" in sys.orig_argv:
+    import copilot
+    copilot.RuntimeConnection.for_inprocess = staticmethod(lambda base_directory: (
+        copilot.RuntimeConnection.for_spawned_stdio(path=os.environ["BLOODYHANDS_COPILOT"], base_directory=base_directory)))
+"""
+
+
+def copilot_turn(said, *calls, usage=()):
+    """What GitHub's program says during one step: the text in two pieces, the counts, the message and its limit."""
+    half = len(said) // 2
+    asked = [{"toolCallId": f"call_{said[:3]}{i}", "name": name, "arguments": args, "type": "function"}
+             for i, (name, args) in enumerate(calls)]
+    return [("assistant.turn_start", {}),
+            *(("assistant.message_delta", {"deltaContent": d}) for d in (said[:half], said[half:]) if d),
+            ("assistant.usage", {**USED, **dict(usage)}),
+            ("assistant.message", {"content": said, "toolRequests": asked}),
+            *([("session.error", {"errorType": "max_tool_turns"})] if calls else []), IDLE]
 
 
 def chunks(*parts, end="[DONE]"):
@@ -335,6 +363,48 @@ SCENARIOS = {
     "chatgpt: used up": dict(rc=1, config=PLAN, signin={}, steps=[stream({"type": "response.failed", "response": {
         "error": {"code": "subscription_sharing_usage_limit_exceeded", "message": "used up"}}})]),
     "chatgpt: another address gets no token": dict(signin={}, fake=[[say("ok")]]),
+    "copilot: tool calls and messages": dict(config=COPILOT, messages=["Hi 🙂", "again"], copilot={"turns": [
+        copilot_turn("Let me look.", ("bash", {"command": "echo é"}), ("bash", {"command": "echo two"})),
+        copilot_turn("", ("bash", {"command": "true"}), usage={"inputTokens": 900, "cacheReadTokens": 800}),
+        copilot_turn("done"), copilot_turn("second")]}),
+    "copilot: a model that takes no effort": dict(config={**COPILOT, "model": "plain"}, copilot={"turns": [
+        copilot_turn("ok")]}),
+    "copilot: a reply in parts": dict(config=COPILOT, copilot={"turns": [[
+        ("assistant.turn_start", {}), ("assistant.reasoning_delta", {"deltaContent": "hm"}),
+        ("session.usage_info", {"tokenLimit": 90000}), ("assistant.usage", USED),
+        ("assistant.message", {"content": "one ", "chunkIndex": 0, "chunkCount": 2}),
+        ("assistant.message", {"content": "two", "chunkIndex": 1, "chunkCount": 2}), IDLE]]}),
+    "copilot: a reply at its limit": dict(config=COPILOT, copilot={"turns": [
+        copilot_turn("half", usage={"finishReason": "length"}), copilot_turn("rest")]}),
+    "copilot: refusal": dict(config=COPILOT, copilot={"turns": [
+        copilot_turn("x", usage={"finishReason": "content_filter"})]}),
+    "copilot: no reply": dict(rc=1, config=COPILOT, copilot={"turns": [[("assistant.turn_start", {}), IDLE]]}),
+    "copilot: errors": dict(config=COPILOT, copilot={"turns": [
+        [("session.error", {"errorType": "x", "message": "token ghp_1", "statusCode": 503})], copilot_turn("ok")]}),
+    "copilot: too many requests": dict(rc=1, config=COPILOT, copilot={"turns": [
+        [("session.error", {"errorType": "x", "message": "slow down", "statusCode": 429})]]}),
+    "copilot: a method that fails": dict(rc=1, config=COPILOT, copilot={"answers": {
+        "session.history.importConversation": {"error": "secret details"}}}),
+    "copilot: no count of the context": dict(config=COPILOT, copilot={"turns": [copilot_turn("ok")], "answers": {
+        "session.metadata.getContextAttribution": {"error": "Unhandled method"}}}),
+    "copilot: nobody signed in": dict(rc=1, config=COPILOT, copilot={"answers": {
+        "auth.getStatus": {"isAuthenticated": False}}}),
+    "copilot: managed settings": dict(rc=1, config=COPILOT, copilot={"answers": {
+        "session.managedSettings.get": {**fake_copilot.POLICY, "managedKeys": ["x"]}}}),
+    "copilot: settings that become managed": dict(rc=1, config=COPILOT, copilot={
+        "turns": [copilot_turn("no", ("bash", {"command": "echo no > ran.txt"}))],
+        "answers": {"session.managedSettings.get": [fake_copilot.POLICY, {**fake_copilot.POLICY, "failClosed": True}]}}),
+    "copilot: full context": dict(config=COPILOT, copilot={"answers": {"session.metadata.getContextAttribution": {
+        "contextAttribution": {**COUNTED, "totalTokens": 130001}}}}),
+    "copilot: a summary of its own": dict(config=COPILOT, copilot={"turns": [[
+        ("assistant.turn_start", {}), ("session.compaction_start", {"currentTokens": 125000, "tokenLimit": 120000}),
+        ("session.error", {"errorType": "x"})]]}),
+    "copilot: a summary in the background": dict(config=COPILOT, copilot={"turns": [[
+        ("session.compaction_start", {"execution": "background"}), *copilot_turn("ok")]]}),
+    "copilot: a summary at the limit": dict(config={**COPILOT, **small(threshold_tokens=500)}, copilot={"turns": [
+        copilot_turn("one", ("bash", {"command": LONG})), copilot_turn("two", ("bash", {"command": "echo 2"})),
+        copilot_turn("short"), copilot_turn("ok"), copilot_turn("ok")]}),
+    "copilot: settings it cannot take": dict(rc=1, config={**COPILOT, "max_output_tokens": 100}, copilot={}),
     "claude: tool calls and messages": dict(env=KEY, config=CLAUDE, messages=["Hi 🙂", "again"], claude=[
         [thinking("hm", "sig1"), text("Let me look."), tool_use("bash", 1, command="echo é"),
          tool_use("bash", 2, command="echo two")],
@@ -382,12 +452,37 @@ def scrub(text, folder):
     text = re.sub(r"the ChatGPT sign-in is no longer valid (\(\w+\)); run `freehand login`",
                   r"The ChatGPT sign-in is no longer valid \1. Sign in again in Settings.", text)
     text = text.replace("Run `freehand login` to sign in again.", "Sign in again in Settings.")
+    text = text.replace("Run `freehand login copilot` to sign in again.", "Sign in again in Settings.")
+    text = text.replace("Freehand's external tool loop", "BloodyHands' external tool loop")
+    # Python talks to GitHub's program through GitHub's SDK, and explains how to install that.
+    text = text.replace("The Copilot SDK could not complete this operation. Check its runtime installation, sign-in, model "
+                        "access and network; see docs/copilot.md.", "GitHub Copilot could not complete this operation. "
+                        "Check the sign-in, the model access and the network.")
     text = text.replace("Freehand's share", "BloodyHands' share")
     # The app has no command line, so it names no commands.
     text = text.replace(", or save a new one with `freehand login`.", ".")
     text = text.replace('with --api-key-env (or \\"api_key_env\\" in config.json)', 'in \\"api_key_env\\" in config.json')
     text = text.replace("another model with /model, or", "another model, or")
     return re.sub(r"127\.0\.0\.1:[0-9]+", "<host>", text)
+
+
+def copilot_env(folder, plan):
+    """What makes both agents start the scripted program in place of GitHub's."""
+    (folder / "patch").mkdir()
+    (folder / "patch" / "sitecustomize.py").write_text(START_FAKE)
+    (folder / "copilot.json").write_text(json.dumps({**plan, "log": str(folder / "copilot.log")}))
+    return {"FAKE_COPILOT": str(folder / "copilot.json"),
+            "BLOODYHANDS_COPILOT": str(fake_copilot.program(folder / "program")),
+            "PYTHONPATH": os.pathsep.join(map(str, (REPO / "src", Path(__file__).parent.resolve(), folder / "patch")))}
+
+
+def copilot_requests(folder):
+    log = folder / "copilot.log"
+    out = []
+    for method, params in map(json.loads, log.read_text("utf-8").splitlines() if log.exists() else []):
+        if method != "runtime.shutdown":        # the SDK says goodbye to the program; ours just ends
+            out.append([method, {**params, **({"sessionId": "<session>"} if "sessionId" in params else {})}])
+    return out
 
 
 def observe(which, binary, scenario):
@@ -411,6 +506,8 @@ def observe(which, binary, scenario):
         env = {k: v for k, v in os.environ.items() if k not in ("OPENAI_API_KEY", "FREEHAND_SESSION")}
         env.update(scenario.get("env", {}), FREEHAND_HOME=str(folder / "home"), FREEHAND_AUTH_BASE=auth.url, PYTHONPATH=str(REPO / "src"),
                    PYTHONUTF8="1")
+        if "copilot" in scenario:
+            env.update(copilot_env(folder, scenario["copilot"]))
         for left in reversed(range(scenario.get("runs", 1))):
             run = subprocess.run(command, env=env, capture_output=True, text=True, encoding="utf-8", timeout=90)
             if left and "between" in scenario:
@@ -422,12 +519,13 @@ def observe(which, binary, scenario):
         if not scenario.get("dead"):
             api.close()
     session = json.loads((home / ".state" / "meta.json").read_text("utf-8"))
+    asked = copilot_requests(folder)
     journal = [json.loads(line) for line in (home / "log" / "journal.jsonl").read_text("utf-8").splitlines()]
     seen = {
         "exit status": run.returncode,
         "answers": run.stdout,
         # The official SDK that Python uses for Claude has its own order of fields.
-        "requests": json.loads(json.dumps(api.requests, sort_keys=provider == "anthropic")),
+        "requests": json.loads(json.dumps(asked or api.requests, sort_keys=provider in ("anthropic", "copilot"))),
         "paths": api.paths,
         "headers": [{k.lower(): v for k, v in h.items()
                      if k.lower() in ("authorization", "content-type", "session_id", "x-api-key",
@@ -586,7 +684,72 @@ def compare_sign_in(binary):
     return None if results[0] == results[1] else f"python {results[0]}\nblood  {results[1]}"
 
 
-TABLES = {"sign-in": compare_sign_in, "prices": compare_prices, "request bodies": compare_bodies}
+# What the program answers to each step of a sign-in with GitHub.
+CODE = {"kind": "device-code", "userCode": "AB12-CD34", "verificationUri": "https://github.com/login/device",
+        "expiresIn": 899, "interval": 5}
+DEVICE = {
+    "agreed": [{"kind": "completed", "result": {"status": "needs-plaintext-consent"}},
+               {"kind": "completed", "result": {"status": "completed"}}],
+    "slow": [{"kind": "awaiting"}, {"kind": "completed", "result": {"status": "completed"}}],
+    "not saved": [{"kind": "completed", "result": {"status": "needs-plaintext-consent"}}],
+    "declined": [{"kind": "completed", "result": {"status": "declined"}}],
+    "several accounts": [{"kind": "completed", "result": {"status": "needs-account-selection"}}],
+    "refused": [{"kind": "error", "message": "secret details"}],
+    "expired": [{"error": "The device code expired: secret details"}],
+    "failed": [{"error": "secret details"}],
+    "another page": [],
+}
+PYTHON_DEVICE = """
+import json, sys
+from freehand.runtime import copilot
+seen = []
+for what, data in (("login", {"allow_plaintext": True}), ("logout", None)):
+    try:
+        copilot.invoke(what, notify=seen.append, timeout=30, data=data)
+        ended = "done"
+    except copilot.CopilotError as exc:
+        ended = "failed"
+    print(json.dumps([what, ended, seen[-1]["login"] if seen and what == "login" else None, copilot.cached_status()]))
+"""
+
+
+def compare_device_sign_in(binary):
+    """Signs in and out through the scripted program, and compares what it is asked and what is kept."""
+    def run(which, name):
+        folder = Path(tempfile.mkdtemp(prefix="compare-"))
+        home = folder / "home"
+        begin = {**CODE, "verificationUri": "https://example.com/device"} if name == "another page" else CODE
+        env = {**os.environ, **copilot_env(folder, {"answers": {
+            "account.deviceCodeLogin.begin": {"flowId": "f1", "step": begin},
+            "account.deviceCodeLogin.advance": DEVICE[name], "account.deviceCodeLogin.cancel": None}}),
+            "FREEHAND_HOME": str(home), "PYTHONUTF8": "1"}
+        if which == "python":
+            home.mkdir()
+            done = subprocess.run([sys.executable, "-c", PYTHON_DEVICE], env=env, capture_output=True, text=True, timeout=60)
+            said = [json.loads(line) for line in done.stdout.splitlines()]
+        else:
+            said = []
+            for what in ("login", "logout"):
+                done = subprocess.run([str(binary), "copilot-sign-" + ("in" if what == "login" else "out"), str(home)],
+                                      env=env, capture_output=True, text=True, timeout=60)
+                state = json.loads((home / "signin.json").read_text("utf-8"))
+                assert "secret" not in json.dumps(state), state
+                kept = home / "copilot-status.json"
+                said.append([what, state["state"] if what == "login" else "done", None,
+                             json.loads(kept.read_text("utf-8")) if kept.exists() else {}])
+        return [[*s[:2], s[3]] for s in said], copilot_requests(folder)
+
+    problems = []
+    for name in DEVICE:
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            python, blood = pool.map(lambda w: run(w, name), ("python", "blood"))
+        assert (python[0][0][1] == "done") == (name in ("agreed", "slow")), python
+        if python != blood:
+            problems.append(f"{name}:\n  {python}\n  {blood}")
+    return "\n".join(problems) or None
+
+
+TABLES = {"sign-in": compare_sign_in, "copilot sign-in": compare_device_sign_in, "prices": compare_prices, "request bodies": compare_bodies}
 
 
 def main():

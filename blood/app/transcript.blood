@@ -88,11 +88,12 @@ pub fn read_inside(mut s: State) needs { std.sys.Fs } {
     let dir = session_dir(s.home, s.current)
     let raw = agent.read_optional("$dir/transcript.json") catch { std.sys.IoError { .. } => .None }
     let items: Vec<std.json.Value> = agent.transcript_items(raw ?? "[]") catch { agent.BadTranscript { .. } => [] }
-    let tokens = agent.whole(json_at("$dir/.state/meta.json"), "last_context_tokens")
+    let meta = json_at("$dir/.state/meta.json")
+    let tokens = agent.whole(meta, "last_context_tokens")
     let same = s.inside.of == s.current
     s.inside = Inside {
         of: s.current.clone(), pieces: look_inside(items, tokens), tokens, path: agent.native("$dir/transcript.json"),
-        window: agent.whole(json_at("$dir/config.json"), "context_window"),
+        window: agent.window_of(json_at("$dir/config.json"), meta),
         shown: if same { s.inside.shown } else { PIECES },
     }
 }

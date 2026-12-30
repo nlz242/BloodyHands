@@ -13,22 +13,29 @@ pub bundle providers.Online = {
     std.sys.Random
 }
 
-/// Where a sign-in is, for the window: "waiting" (with the address to open), "done", "failed" (with the reason) or "".
-pub struct SignIn { pub state: str = "", pub url: str = "", pub email: str = "", pub reason: str = "" }
+/// Where a sign-in is, for the window: "starting", "fetching" (with how much of it), "waiting" (with the address to
+/// open, and for GitHub the code to enter there), "done", "failed" (with the reason) or "".
+pub struct SignIn {
+    pub state: str = "", pub url: str = "", pub email: str = "", pub reason: str = "", pub code: str = "",
+    pub percent: str = "",
+    /// "copilot", or "" for ChatGPT.
+    pub service: str = "",
+}
 
 pub fn sign_in_state(home: str) -> SignIn needs { std.sys.Fs } {
     let raw = agent.read_optional("$home/signin.json") catch { std.sys.IoError { .. } => return SignIn {} }
     let v = std.json.Value.parse(raw ?? "") ?? .Null
     SignIn {
         state: agent.field(v, "state"), url: agent.field(v, "url"), email: agent.field(v, "email"),
-        reason: agent.field(v, "reason"),
+        reason: agent.field(v, "reason"), code: agent.field(v, "code"), percent: agent.field(v, "percent"),
+        service: agent.field(v, "service"),
     }
 }
 
-priv fn note_state(home: str, state: str, key: str, value: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn note_state(home: str, state: str, more: Vec<(str, str)>) needs { std.sys.Fs } fails { std.sys.IoError } {
     let o = std.json.object()
     o.push("state", agent.text(state))
-    o.push(key, agent.text(value))
+    for (k, v) in more { o.push(k, agent.text(v)) }
     agent.write_private("$home/signin.json", o.finish().encode())?
 }
 
@@ -52,15 +59,15 @@ pub fn sign_in(home: str, open_browser: bool, new_account: bool = false) -> u8 n
     let email = log_in(home, open_browser, new_account) catch {
         agent.SignInError.NeedLogin { reason } | agent.SignInError.Failed { reason } => {
             // A person who cancelled has taken the state away.
-            if sign_in_state(home).state == "waiting" { note_state(home, "failed", "reason", reason)? }
+            if sign_in_state(home).state == "waiting" { note_state(home, "failed", [("reason", reason)])? }
             return 1
         },
         std.sys.IoError { path, kind } => {
-            note_state(home, "failed", "reason", "${kind.message()}: $path")?
+            note_state(home, "failed", [("reason", "${kind.message()}: $path")])?
             return 1
         },
     }
-    note_state(home, "done", "email", email)?
+    note_state(home, "done", [("email", email)])?
     0
 }
 
@@ -121,7 +128,7 @@ priv fn log_in(home: str, open_browser: bool, new_account: bool) -> str
         fields.push(("login_hint", email.clone()))
     }
     let url = "${agent.auth_base()}/api/accounts/authorize?${agent.form(fields)}"
-    note_state(home, "waiting", "url", url)?
+    note_state(home, "waiting", [("url", url.clone())])?
     if open_browser { open_page(url) }
     let given = wait_for_callback(home, listener, state)?
     if !first(given, "error").is_empty() { fail failed("ChatGPT sign-in was not completed (${first(given, "error")})") }

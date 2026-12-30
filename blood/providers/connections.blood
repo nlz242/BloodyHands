@@ -39,7 +39,7 @@ pub fn Connection.model(c: Connection) -> str {
 pub fn Connection.address(c: Connection) -> str { address_of(c.config) }
 
 pub fn default_model(provider: str) -> str {
-    if provider == RESPONSES { "gpt-6-astra" } else if provider == agent.ANTHROPIC { "claude-opus-5-5" } else { "" }
+    if provider == RESPONSES { "gpt-6-astra" } else if provider == agent.ANTHROPIC { "claude-opus-5-5" } else if provider == agent.COPILOT { "auto" } else { "" }
 }
 
 pub struct Connections { pub active: str, pub items: Vec<Connection> }
@@ -59,6 +59,7 @@ priv fn address_of(config: std.json.Value) -> str {
     let base = agent.api_base(config)
     if !base.is_empty() { return base }
     let p = agent.field(config, "provider")
+    if p == agent.COPILOT { return agent.COPILOT_BASE }
     if p == agent.ANTHROPIC { agent.CLAUDE_BASE } else if p == agent.CHAT { "" } else { agent.OPENAI_RESOURCE }
 }
 
@@ -91,6 +92,7 @@ priv fn same_service(a: std.json.Value, b: std.json.Value) -> bool {
 }
 
 priv fn label(config: std.json.Value) -> str {
+    if api(config) == agent.COPILOT { return "GitHub Copilot" }
     match service_of(api(config), address_of(config)) {
         .Some(s) => s.name.clone(),
         .None => address_of(config).replace("https://", "").replace("http://", "").split("/")[0].clone(),
@@ -149,6 +151,7 @@ priv fn make_active(mut data: std.json.Value, id: str) {
 /// What signs a connection's calls, without asking the service.
 priv fn signed_by(home: str, config: std.json.Value) -> str needs { std.sys.Env, std.sys.Fs } {
     if agent.field(config, "auth") == "none" { return "none" }
+    if api(config) == agent.COPILOT { return if copilot_ready(home) { "sign-in" } else { "" } }
     let c = config.clone()
     agent.put(mut c, "api_base", agent.text(address_of(config)))
     if agent.plan_signs(c, home) { return if agent.has_login(home) { "sign-in" } else { "" } }
@@ -205,13 +208,17 @@ priv fn checked_config(given: std.json.Value) -> std.json.Value fails { Refused 
     let o = config_of(given)
     let p = agent.field(o, "provider")
     if p.is_empty() { agent.put(mut o, "provider", agent.text(RESPONSES)); p = RESPONSES }
-    if p != RESPONSES && p != agent.CHAT && p != agent.ANTHROPIC { fail refuse("Unknown kind of service.") }
+    if p != RESPONSES && p != agent.CHAT && p != agent.ANTHROPIC && p != agent.COPILOT { fail refuse("Unknown kind of service.") }
     if address_of(o).is_empty() { fail refuse("Enter the service's address.") }
     let base = checked_address(address_of(o))?
     agent.put(mut o, "api_base", agent.text(base))
     let mode = agent.field(o, "auth")
     if !mode.is_empty() && !"auto api_key none chatgpt".split(" ").contains(mode) { fail refuse("Unknown way to sign in.") }
     if mode == "none" && p == agent.ANTHROPIC { fail refuse("Claude needs an API key.") }
+    let extras = !agent.child(o, "request_extra").is_null() || !agent.child(o, "max_output_tokens").is_null()
+    if p == agent.COPILOT && (base != agent.COPILOT_BASE || extras || !(mode.is_empty() || mode == "auto")) {
+        fail refuse("Copilot uses the sign-in of GitHub's own program, not a custom API.")
+    }
     if mode == "chatgpt" && (p != RESPONSES || base != agent.OPENAI_RESOURCE) {
         fail refuse("The ChatGPT sign-in only works at OpenAI's own address.")
     }
@@ -249,7 +256,9 @@ pub fn save(home: str, d: Draft) -> str
         }
     }
     let mode = agent.field(config, "auth")
-    let uses_key = mode != "none" && mode != "chatgpt"
+    let copilot = api(config) == agent.COPILOT
+    if copilot && !key.is_empty() { fail refuse("Sign in with GitHub instead of saving an API key.") }
+    let uses_key = mode != "none" && mode != "chatgpt" && !copilot
     // Two connections to one address can hold two keys, so each new connection has a name of its own for it.
     if d.id.is_empty() && uses_key && agent.field(config, "api_key_env").is_empty() {
         agent.put(mut config, "api_key_env", agent.text("BLOODYHANDS_CONNECTION_${std.text.upper(id)}_API_KEY"))
@@ -331,9 +340,11 @@ pub fn session_settings(c: Connection, model: str) -> std.json.Value {
 
 /// The models that a connection's service offers now. Waits for the service, so call it outside the window's process.
 pub fn models_of(home: str, c: Connection) -> Vec<str>
-    needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll }
+    needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll,
+            std.sys.Process }
     fails { agent.Attempt, agent.SignInError, std.sys.IoError } {
     if !c.models.is_empty() { return c.models.clone() }
+    if c.provider() == agent.COPILOT { return copilot_models(home)? }
     let cfg = session_settings(c, "")
     if agent.plan_signs(cfg, home) {
         return agent.list_models(c.address(), agent.access_token(home, false)?)?

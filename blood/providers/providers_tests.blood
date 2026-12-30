@@ -148,3 +148,38 @@ test "an ID token must be for this app and this sign-in" {
         assert bad
     }
 }
+
+priv fn said(step: str, answered: bool) -> str {
+    match try next_step(std.json.Value.parse(step) ?? .Null, answered) {
+        .Ok(.Done) => "done", .Ok(.Consent) => "consent", .Ok(.Code { code }) => code, .Ok(.Wait) => "wait",
+        .Err(e) => e.body,
+    }
+}
+
+test "the steps of a sign-in with GitHub" {
+    let consent = "{\"kind\":\"completed\",\"result\":{\"status\":\"needs-plaintext-consent\"}}"
+    assert said(consent, false) == "consent"
+    assert said(consent, true).contains("could not save it")
+    assert said("{\"kind\":\"completed\",\"result\":{\"status\":\"completed\"}}", false) == "done"
+    assert said("{\"kind\":\"awaiting\"}", false) == "wait"
+    let code = "{\"kind\":\"device-code\",\"userCode\":\"AB-CD\",\"verificationUri\":\"PAGE\"}"
+    assert said(code.replace("PAGE", "https://github.com/login/device/"), false) == "AB-CD"
+    assert said(code.replace("PAGE", "https://github.com.example.com/login/device"), false).contains("unexpected")
+    assert said("{\"kind\":\"open-url\"}", false).contains("cannot answer")
+}
+
+test "a Copilot connection has no address or key of its own" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("copilot")?
+        defer dir.close_quiet()
+        let home = dir.path().clone()
+        let config = std.json.object().finish()
+        agent.put(mut config, "provider", agent.text(agent.COPILOT))
+        let id = save(home, Draft { id: "", name: "Copilot", config: config.clone(), activate: true })?
+        let c = connections(home)?.find(id) ?? Connection { id: "", name: "", config: .Null }
+        assert c.model() == "auto" && c.address() == agent.COPILOT_BASE && c.signed_by.is_empty()
+        assert refused(home, Draft { id: "", name: "Copilot", config: config.clone(), key: "sk" })?
+        agent.put(mut config, "api_base", agent.text("https://example.com"))
+        assert refused(home, Draft { id: "", name: "Copilot", config })?
+    }
+}

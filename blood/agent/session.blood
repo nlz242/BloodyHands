@@ -46,6 +46,10 @@ pub struct Agent {
     /// What a summary replaced, until the service has accepted the result, and what that summary was made from.
     priv replaced: Option<Replaced> = .None,
     priv summary_key: str = "",
+    /// GitHub's Copilot program, once this turn has used it.
+    priv copilot: Option<Copilot> = .None,
+    /// How many items there were before the last reply.
+    priv reply_at: u64 = 0,
 }
 
 priv struct Replaced { items: Vec<std.json.Value>, edited: bool }
@@ -111,6 +115,12 @@ pub fn Agent.open(home: str) -> Agent
     std.sys.Fs.make_dir_all("$home/log/outputs")?
     std.sys.Fs.make_dir_all("$home/.state")?
     Agent { home: home.clone(), cfg: default_config(), meta: new_meta(seconds_now(), new_id()?), user: user_name() }
+}
+
+/// Lets go of what the agent keeps started. Every agent that was opened must be closed.
+pub fn Agent.close(move a: Agent) needs { std.sys.Process } {
+    let Agent { copilot, .. } = move a
+    if move copilot is .Some(c) { (move c).end() }
 }
 
 pub fn append_text(path: str, s: str) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -460,11 +470,12 @@ pub fn Agent.status_line(a: Agent) -> str needs { std.sys.Clock } {
     let m = a.meta.clone()
     let known = child(m, "cost_known").as_bool() ?? true
     let cost = if known { " | $$${fixed(real(m, "cost_usd"), 2)}" } else { "" }
-    let window = whole(a.cfg, "context_window")
+    let window = a.window()
     let of = if window > 0 { " / ${grouped(window)}" } else { "" }
+    let used = whole(m, "last_context_tokens") + a.context_growth()
     let minutes = fixed((seconds_now() - real(m, "t0")) / 60.0, 1)
     joined([
-        "[harness] turn ${whole(m, "turn")} | context ${grouped(whole(m, "last_context_tokens"))}$of tokens | ",
+        "[harness] turn ${whole(m, "turn")} | context ${grouped(used)}$of tokens | ",
         "total in ${grouped(whole(m, "input_tokens"))} (cached ${grouped(whole(m, "cached_tokens"))}) ",
         "out ${grouped(whole(m, "output_tokens"))}$cost | $minutes min elapsed",
     ])

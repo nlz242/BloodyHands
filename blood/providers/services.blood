@@ -72,6 +72,10 @@ pub fn services() -> Vec<Service> {
             id: "chatgpt", name: "ChatGPT sign-in", provider: RESPONSES, api_base: agent.OPENAI_RESOURCE, key_name: "",
             model: "", auth: "chatgpt",
         },
+        Service {
+            id: "copilot", name: "GitHub Copilot", provider: agent.COPILOT, api_base: agent.COPILOT_BASE, key_name: "",
+            model: "auto", auth: "auto",
+        },
         local_service("ollama", "Ollama (local)", "11434"),
         local_service("lmstudio", "LM Studio (local)", "1234"),
     ]

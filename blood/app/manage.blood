@@ -395,6 +395,7 @@ pub fn branch(home: str, j: Job) -> Answer
         let nth: u64 = 0
         for t in texts.slice(0, next) { if t.trim() == texts[next].trim() { nth += 1 } }
         let a = agent.Agent.open(dir)?
+        defer (move a).close()
         let _ = a.start()?
         let .Some(cut) = cut_point(a.items, record, texts[next], nth) else {
             std.sys.Fs.remove_tree(dir)?

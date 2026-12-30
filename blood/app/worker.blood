@@ -441,7 +441,7 @@ priv fn load(mut s: State) needs { std.sys.Clock, std.sys.Fs } {
         for c in s.links.all { if c.address() == plain_address(s.chat.api_base) { s.chat.link = c.id.clone() } }
     }
     let meta = json_at("$dir/.state/meta.json")
-    s.room = context_note(agent.whole(meta, "last_context_tokens"), agent.whole(config, "context_window"))
+    s.room = context_note(agent.whole(meta, "last_context_tokens"), agent.window_of(config, meta))
     if s.panel is .Context { read_inside(mut s) }
     let known = agent.child(meta, "cost_known").as_bool() ?? false
     s.cost = cost_text(s.chat.api_base, if known { .Some(agent.real(meta, "cost_usd")) } else { .None })
