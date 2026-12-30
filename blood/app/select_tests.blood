@@ -145,3 +145,18 @@ test "drawn words are found where they are in their text" {
     assert drawn_at("abc", 0, "abd") is .None
     assert word_around("one two", 5) == (4, 7)
 }
+
+test "a space past the edge does not cut the end of its row off" {
+    let s = talked()
+    s.entries = [.User { text: std.text.join(["word" for _ in 0..200], " ") }]
+    let w = shown(s)
+    let d = w.slab.v.decl
+    let n = 0u64
+    for i in 0..d.id.len() {
+        if !(d.kind[i] is .Text) { continue }
+        let at = d.text_at[i].to_u64()
+        let text = std.text.from_utf8_lossy(d.bytes.view_of()[at..at + d.text_len[i].to_u64()])
+        if text.starts_with("word word") { n += 1; assert text.ends_with("word") }
+    }
+    assert n > 2
+}

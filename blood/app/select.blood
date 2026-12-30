@@ -427,7 +427,9 @@ pub fn plain_lines(mut v: ui.View<Msg>, text: str, room: f32, t: Type, under: ui
                     mark_letters(mut v, text, r.from, from, to, font, t.line, select_ink(under, k), more)
                 }
             }
-            if r.from < r.to { v.text_box("w", text[r.from..r.to].clone().replace("\t", "    "), .Hug, .Hug, ink) }
+            // A space may stand past the edge, and would have the end of the row cut off.
+            let shown = text[r.from..r.to].clone().trim_end().replace("\t", "    ")
+            if !shown.is_empty() { v.text_box("w", shown, .Hug, .Hug, ink) }
         }
     }
 }
