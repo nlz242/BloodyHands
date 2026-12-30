@@ -4,8 +4,9 @@ namespace bloodyhands
 pub fn main() -> u8 needs { std.sys.Env } {
     let args = std.os.args()
     provide { std.sys.Host, http.tls.Live, http.DnsLookup, ui.WindowHost } {
-        // The window starts this program again for each turn.
+        // The window starts this program again for each turn and for each list of models.
         if args.len() == 2 && args[0] == "--turn" { return work(args[1]) }
+        if args.len() == 2 && args[0] == "--models" { return look_up(args[1]) }
         window()
     }
 }
@@ -22,7 +23,7 @@ priv fn window() -> u8 needs { Files, std.sys.Stdio, ui.WindowHost } {
         mut s,
         { s, mut sh =>
             sh.window(ui.app.MAIN, "BloodyHands", 1080.0, 720.0)
-            if !s.working.is_empty() || s.choosing { sh.every("tick", std.time.millis(150), .Tick) }
+            if !s.working.is_empty() || s.choosing || s.looking { sh.every("tick", std.time.millis(150), .Tick) }
         },
         { _w, s, mut v => draw(s, mut v) },
         { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) },

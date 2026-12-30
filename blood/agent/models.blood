@@ -1,0 +1,62 @@
+/// Which models a service offers.
+namespace agent
+
+const LIST_MS: u64 = 5000
+const LIST_MOST: u64 = 4000000
+
+/// The names in a service's answer to GET /models, in its order.
+pub fn model_names(answer: str) -> Vec<str> {
+    let v = std.json.Value.parse(answer) ?? .Null
+    let out: Vec<str> = []
+    for m in elements(child(v, "models")) {
+        if !field(m, "slug").is_empty() && (!has(m, "visibility") || field(m, "visibility") == "list") {
+            out.push(field(m, "slug"))
+        }
+    }
+    if !out.is_empty() { return out }
+    // Some local servers fill in "models" in a form of their own beside the usual "data".
+    for m in elements(child(v, "data")) { if !field(m, "id").is_empty() { out.push(field(m, "id")) } }
+    out
+}
+
+/// Asks a service for its models. Without a key none is sent.
+pub fn list_models(base: str, key: str) -> Vec<str>
+    needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Attempt } {
+    let req = http.ClientRequest.get("$base/models").with_timeout(http.ClientTimeout {
+        connect_ms: LIST_MS, headers_ms: LIST_MS, total_ms: LIST_MS, idle_ms: LIST_MS,
+    })
+    let ready = try {
+        let r = (move req).with_header("User-Agent", "bloodyhands/0.0.1")?
+        if !key.is_empty() { r = (move r).with_header("Authorization", "Bearer $key")? }
+        r
+    } catch { _ => fail .Status { status: 400, body: "invalid request header", retry_after: .None } }
+    let options = http.StreamConfig { allow_http: true, allow_private_ips: true, max_body_bytes: .Some(LIST_MOST) }
+    let s = http.HttpStream.open(ready, options) catch { e => fail attempt_of(e, false) }
+    defer http.HttpStream.close(move s)
+    if !s.is_ok() { fail .Status { status: s.status().to_u64(), body: "", retry_after: .None } }
+    let all = std.bytes.Bytes.new()
+    loop {
+        let more = s.next_chunk() catch { e => fail attempt_of(e, true) }
+        if more is .Some(chunk) { all.push_bytes(chunk.view_of()) } else { break }
+    }
+    let names = model_names(all.into_str_lossy())
+    if names.is_empty() { fail .Unreadable { detail: "no models" } }
+    names
+}
+
+/// Why there is no list, in words for the person. A service's own text is left out: it can repeat a key.
+pub fn no_models_text(e: Attempt) -> str {
+    match e {
+        .Status { status, .. } => match status {
+            401 => "The service did not accept the API key (HTTP 401).",
+            403 => "The service refused to list its models (HTTP 403).",
+            404 | 405 => "The service does not list its models. Check the address, or enter the model's name.",
+            _ => "The service could not list its models (HTTP $status).",
+        },
+        .Network { refused, .. } => if refused {
+            "Nothing answers at this address. Is the server running?"
+        } else { "The service could not be reached. Check the address." },
+        .Stream { .. } | .Cut { .. } => "The service's list of models did not arrive whole.",
+        .Unreadable { .. } => "The service lists no models. Enter the model's name.",
+    }
+}

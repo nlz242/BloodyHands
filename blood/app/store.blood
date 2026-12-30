@@ -8,10 +8,15 @@ pub bundle bloodyhands.Files = {
 }
 
 pub struct Settings {
-    pub model: str = "gpt-6-astra",
+    pub model: str = FIRST_MODEL,
     pub effort: str = "high",
     pub api_base: str = OPENAI,
+    /// The model that was chosen because the service offers it. Unlike a name that the person typed, it can be replaced
+    /// when the service offers another.
+    pub found: str = "",
 }
+
+pub const FIRST_MODEL: str = "gpt-6-astra"
 
 pub const OPENAI: str = "https://api.openai.com/v1"
 pub const EFFORTS: [str; 4] = ["low", "medium", "high", "xhigh"]
@@ -34,6 +39,7 @@ pub fn load_settings(home: str) -> Settings needs { std.sys.Fs } {
     if !agent.field(v, "model").is_empty() { s.model = agent.field(v, "model") }
     if !agent.field(v, "reasoning_effort").is_empty() { s.effort = agent.field(v, "reasoning_effort") }
     if !agent.field(v, "api_base").is_empty() { s.api_base = agent.field(v, "api_base") }
+    s.found = agent.field(v, "model_found")
     s
 }
 
@@ -44,13 +50,20 @@ pub fn save_settings(home: str, s: Settings) needs { std.sys.Fs } fails { std.sy
     agent.put(mut v, "model", agent.text(s.model))
     agent.put(mut v, "reasoning_effort", agent.text(s.effort))
     agent.put(mut v, "api_base", agent.text(s.api_base))
+    agent.put(mut v, "model_found", agent.text(s.found))
     let _ = agent.write_json("$home/settings.json", v)?
+}
+
+/// An address without the slashes at its end, so that two ways to write it compare equal.
+pub fn plain_address(address: str) -> str {
+    let base = address.trim()
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    base
 }
 
 /// The name a key is kept under: another service's is its address, so that no key is ever sent to a second service.
 pub fn key_name(api_base: str) -> str {
-    let base = api_base.clone()
-    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    let base = plain_address(api_base)
     if base == OPENAI { "OPENAI_API_KEY" } else { base }
 }
 
@@ -191,6 +204,39 @@ pub fn start_turn(dir: str, message: str) -> u32 needs { std.sys.Fs, std.sys.Pro
     })?
     // It ends by itself: at the end of the turn, or when it is told to stop.
     release(move child)?
+}
+
+/// Asks a service for its models in a process of its own, which leaves the answer in models.json.
+pub fn start_lookup(home: str, address: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(home)?
+    forget("$home/models.json")?
+    let c = std.sys.command(std.sys.Process.self_path()?)
+    std.sys.arg(mut c, "--models")
+    std.sys.arg(mut c, address)
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .MergeStdout, own_group: true, reset_sigpipe: true,
+    })?
+    let _ = release(move child)?
+}
+
+/// The lookup's process. The key is the one saved for exactly this address.
+pub fn look_up(address: str) -> u8 needs { agent.Machine } {
+    let home = app_home()
+    let name = key_name(address)
+    let key = (std.sys.Env.var(name) ?? "").trim()
+    if key.is_empty() { key = agent.saved_key(home, name).trim() }
+    let o = std.json.object()
+    o.push("address", agent.text(address))
+    match try agent.list_models(plain_address(address), key) {
+        .Ok(names) => {
+            let all: Vec<std.json.Value> = [agent.text(n) for n in names]
+            o.push("models", agent.list(move all))
+        },
+        .Err(e) => o.push("problem", agent.text(agent.no_models_text(e))),
+    }
+    try { let _ = agent.write_json("$home/models.json", o.finish())?; 0u8 } catch {
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("${kind.message()}: $path"); 1 },
+    }
 }
 
 /// Lets a process run on without this one waiting for it, and returns its number.

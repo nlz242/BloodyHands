@@ -116,7 +116,43 @@ def stop_during_a_reply(tmp: Path):
     server.shutdown()
 
 
-for test in (a_turn_and_the_next, stop_during_a_command, stop_during_a_reply):
+def the_models_of_a_service(tmp: Path):
+    seen = []
+
+    class Lists(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            seen.append((self.path, self.headers["Authorization"]))
+            body = json.dumps({"object": "list", "data": [{"id": "local-model"}]}).encode()
+            self.send_response(200 if self.path.startswith("/v1/") else 404)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Lists)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    home = tmp / "home"
+    home.mkdir()
+    (home / "auth.json").write_text(json.dumps({"api_keys": {f"{base}/v1": "local", "OPENAI_API_KEY": "secret"}}))
+
+    def ask(address):
+        env = os.environ | {"BLOODYHANDS_HOME": str(home), "OPENAI_API_KEY": "secret"}
+        assert subprocess.run([EXE, "--models", address], env=env, timeout=30).returncode == 0
+        return json.loads((home / "models.json").read_text(encoding="utf-8"))
+
+    assert ask(f"{base}/v1/")["models"] == ["local-model"]
+    assert "does not list" in ask(base)["problem"]
+    # The key goes only to the address that it was saved for.
+    assert seen == [("/v1/models", "Bearer local"), ("/models", None)], seen
+    server.shutdown()
+    server.server_close()
+    assert "Nothing answers" in ask(base)["problem"], ask(base)
+
+
+for test in (the_models_of_a_service, a_turn_and_the_next, stop_during_a_command, stop_during_a_reply):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         test(Path(folder))
     print("ok", test.__name__)

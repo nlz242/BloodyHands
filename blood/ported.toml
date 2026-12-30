@@ -41,3 +41,9 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 upstream = "src/freehand/session.py"
 blood = ["app/store.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# Only the list of models of a service with an API key, or with none.
+[[port]]
+upstream = "src/freehand/runtime/auth.py"
+blood = ["agent/models.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"

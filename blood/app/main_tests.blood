@@ -128,6 +128,47 @@ test "an amount is shown only for OpenAI's own service" {
     assert service_text("http://localhost:11434/v1", .Some(0.021)) == "localhost"
 }
 
+test "the lists of models that services send are read" {
+    assert agent.model_names("{\"data\": [{\"id\": \"a\"}, {\"id\": \"b\"}]}") == ["a", "b"]
+    assert agent.model_names("{\"models\": [{\"slug\": \"a\"}, {\"slug\": \"h\", \"visibility\": \"hide\"}]}") == ["a"]
+    // As llama.cpp answers.
+    assert agent.model_names("{\"models\": [{\"name\": \"x\"}], \"data\": [{\"id\": \"x.gguf\"}]}") == ["x.gguf"]
+    assert agent.model_names("<html>").is_empty()
+}
+
+test "the only model of a service is chosen, but not over a name that was typed" {
+    let local = "http://127.0.0.1:8080/v1"
+    let s = State { settings: Settings { api_base: "$local/" } }
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Settings, mut cmds)
+    assert s.looking && s.wanted == local
+    assert s.offer(local, ["qwen"])
+    assert s.settings.model == "qwen" && s.model.value == "qwen" && !s.looking
+    // Another model was loaded since.
+    assert s.offer(local, ["gemma"]) && s.settings.model == "gemma"
+    // The address is edited to another service's, before anything is saved.
+    s.address.set("http://127.0.0.1:9090")
+    assert !s.offer("http://127.0.0.1:9090", ["phi"]) && s.model.value == "phi" && s.settings.model == "gemma"
+    s.settings.model = "mine"
+    assert !s.offer(local, ["qwen"]) && s.settings.model == "mine"
+}
+
+test "among several models the person chooses" {
+    assert choice(FIRST_MODEL, "", ["a", "b"]) == FIRST_MODEL
+    assert choice("a", "a", ["b", FIRST_MODEL]) == FIRST_MODEL
+    assert choice("b", "", ["a", "b"]) == "b"
+    let s = State {}
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Settings, mut cmds)
+    assert !s.looking
+    s.address.set("http://localhost:1234/v1")
+    assert !s.offer("http://localhost:1234/v1", ["a", "b"])
+    let w = scene(s)
+    let form = ui.key("root").child("main").child("form")
+    w.input_with(mut s, .Activate { id: form.child("models").index(1) }, draw, on)
+    assert s.model.value == "b"
+}
+
 test "each service keeps its own key" {
     provide { std.sys.Host } {
     let t = std.test.TempDir.with_prefix("keys")?

@@ -110,7 +110,11 @@ priv fn new_conversation(s: State, k: Look, mut v: ui.View<Msg>) {
             "The agent runs commands on this computer as you, without asking first. Use a folder that you can ",
             "restore, such as a Git repository.",
         ]), k.muted)
-        if !s.has_key { v.text("key", "No API key yet. Add one in Settings.", k.problem) }
+        if !s.has_key && key_name(s.settings.api_base) == "OPENAI_API_KEY" {
+            v.text("key", "No API key yet. Add one in Settings, or the address of another service.", k.problem)
+        } else {
+            v.text("model", "${s.settings.model}  ·  ${agent.host_of(s.settings.api_base)}", k.muted)
+        }
     }
 }
 
@@ -198,9 +202,35 @@ priv fn markdown(text: str, k: Look, mut v: ui.View<Msg>) {
     }
 }
 
+/// The models that the service offers. One needs no list, only its name in the box.
+priv fn offered(s: State, k: Look, mut v: ui.View<Msg>) {
+    let n = s.models.len()
+    if n == 1 {
+        v.text("model-note", "The service offers one model: ${s.models[0]}", k.muted)
+        return
+    }
+    v.text("model-note", "The service offers $n models. Choose one:", k.muted)
+    let height = if n < 5 { n.to_f64().to_f32() * 30.0 } else { 140.0 }
+    v.scroll("models", ui.Box { h: .Fixed(height), gap: 2.0 }) { mut v =>
+        for i in 0..n {
+            let on = s.models[i] == s.model.value.trim()
+            let row = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 4.0),
+                bg: if on { .Some(k.t.border) } else { .None }, hover_bg: .Some(k.t.border) })
+            v.row_ix(i, ui.Box { style: row }) { mut v =>
+                v.on_click(.Pick(i))
+                v.text("name", s.models[i], k.body)
+            }
+        }
+    }
+}
+
 priv fn settings_page(s: State, k: Look, mut v: ui.View<Msg>) {
     v.text("title", "Settings", k.title)
     v.col("form", ui.Box { gap: 6.0, max_w: 620.0, style: k.card }) { mut v =>
+        v.text("address-name", "Address of the service", k.strong)
+        v.text_field("address", OPENAI, s.address, ui.FieldSpec { style: k.field }) { move c => Msg.Address(move c) }
+        v.text("address-note", "Any service with OpenAI's Responses API. Each address keeps its own key.", k.muted)
+        v.spacer("s1", .Fixed(1.0), .Fixed(8.0))
         v.text("key-name", if s.has_key { "API key (saved)" } else { "API key" }, k.strong)
         // The key is not readable on screen, only its length.
         let hidden = v.style(ui.Style { radius: 8.0, bg: .Some(k.t.bg), border_w: 1.0, border: .Some(k.t.border),
@@ -210,21 +240,20 @@ priv fn settings_page(s: State, k: Look, mut v: ui.View<Msg>) {
         v.text_field("key", hint, s.key, ui.FieldSpec { style: hidden }) { move c => Msg.Key(move c) }
         let typed = agent.char_count(s.key.value.trim())
         let kept = agent.joined([
-            "Kept in auth.json in ${s.home}. Use a separate key with a low spending limit: ",
-            "Blood's encryption is new and has not been audited.",
+            "Most local servers need none. Kept in auth.json in ${s.home}. Use a separate key with a low ",
+            "spending limit: Blood's encryption is new and has not been audited.",
         ])
         v.text("key-note", if typed > 0 { "$typed characters" } else { kept }, k.muted)
-        v.spacer("s1", .Fixed(1.0), .Fixed(8.0))
+        v.spacer("s2", .Fixed(1.0), .Fixed(8.0))
         v.text("model-name", "Model", k.strong)
         v.text_field("model", "Model", s.model, ui.FieldSpec { style: k.field }) { move c => Msg.Model(move c) }
-        v.spacer("s2", .Fixed(1.0), .Fixed(8.0))
+        if s.looking { v.text("model-note", "Asking the service for its models", k.muted) }
+        if !s.models_problem.is_empty() { v.text("model-note", s.models_problem, k.muted) }
+        if !s.models.is_empty() { offered(s, k, mut v) }
+        v.spacer("s3", .Fixed(1.0), .Fixed(8.0))
         v.text("effort-name", "Reasoning effort", k.strong)
         let efforts = ["Low", "Medium", "High", "Extra high"]
         ui.kit.segments(mut v, "effort", efforts, s.effort, 420.0, DARK) { i => .Effort(i) }
-        v.spacer("s3", .Fixed(1.0), .Fixed(8.0))
-        v.text("address-name", "Address of the service", k.strong)
-        v.text_field("address", OPENAI, s.address, ui.FieldSpec { style: k.field }) { move c => Msg.Address(move c) }
-        v.text("address-note", "Any service with OpenAI's Responses API. Each address keeps its own key.", k.muted)
         v.spacer("s4", .Fixed(1.0), .Fixed(8.0))
         ui.kit.button(mut v, "save", "Save", ui.kit.ButtonStyle { kind: .Primary }, DARK, .Save)
     }

@@ -5,12 +5,20 @@ namespace bloodyhands
 const STOP_MS: u64 = 5000
 /// A new process holds its conversation's lock well before this.
 const START_MS: u64 = 15000
+/// How long the typing of an address must pause before the service is asked, and how long it may take to answer.
+const PAUSE_MS: u64 = 600
+const LOOK_MS: u64 = 15000
 
 struct Running { id: str, pid: u32, since_ms: u64, stop_ms: u64 = 0 }
 
 pub struct Worker {
     running: Vec<Running> = [],
     clock: std.time.Timer,
+    /// The address being asked for its models, the last one that was wanted, and when each began.
+    asked: str = "",
+    asked_ms: u64 = 0,
+    wanted: str = "",
+    wanted_ms: u64 = 0,
 }
 
 /// Reads settings and conversations, and finds the turns that an earlier window left working.
@@ -19,6 +27,8 @@ pub fn Worker.open(mut w: Worker, mut s: State, home: str) needs { Files } {
     s.settings = load_settings(home)
     s.has_key = has_key(home, s.settings.api_base)
     s.sessions = sessions(home)
+    // Another model may have been loaded since the last time.
+    if key_name(s.settings.api_base) != "OPENAI_API_KEY" { s.look_up(s.settings.api_base) }
     if s.sessions.len() > 0 { s.folder.set(s.sessions[0].folder) }
     for x in s.sessions {
         if busy(session_dir(home, x.id)) {
@@ -91,6 +101,7 @@ priv fn Worker.start(mut w: Worker, mut s: State, message: str, folder: str) nee
 /// Reads what the working conversations wrote since the last look, and notices the ones that ended.
 priv fn Worker.poll(mut w: Worker, mut s: State) needs { Files } fails { std.sys.IoError } {
     if s.choosing { chosen_folder(mut s)? }
+    if s.looking || !w.asked.is_empty() { w.look(mut s)? }
     let now = w.clock.elapsed_ms()
     let left: Vec<Running> = []
     for r in w.running {
@@ -113,6 +124,37 @@ priv fn Worker.poll(mut w: Worker, mut s: State) needs { Files } fails { std.sys
     }
     w.running = left
     if s.is_working() { load(mut s) }
+}
+
+/// Asks for a service's models, one service at a time, and takes the answer.
+priv fn Worker.look(mut w: Worker, mut s: State) needs { Files } fails { std.sys.IoError } {
+    let now = w.clock.elapsed_ms()
+    if !w.asked.is_empty() {
+        let raw = agent.read_optional("${s.home}/models.json")? ?? ""
+        if raw.is_empty() && now < w.asked_ms + LOOK_MS { return }
+        let v = std.json.Value.parse(raw) ?? .Null
+        let names: Vec<str> = [x.as_str() ?? "" for x in agent.elements(agent.child(v, "models"))]
+        // The address may have been edited meanwhile: then this answer is about another one.
+        if w.asked == s.wanted {
+            if s.offer(w.asked, names) { save_settings(s.home, s.settings)? }
+            if names.is_empty() {
+                let why = agent.field(v, "problem")
+                s.models_problem = if why.is_empty() { "The service did not answer in time." } else { why }
+            }
+        }
+        w.asked = ""
+        w.wanted = ""
+        return
+    }
+    if s.wanted != w.wanted {
+        w.wanted = s.wanted.clone()
+        w.wanted_ms = now
+        return
+    }
+    if now < w.wanted_ms + PAUSE_MS { return }
+    start_lookup(s.home, s.wanted)?
+    w.asked = s.wanted.clone()
+    w.asked_ms = now
 }
 
 /// What the person should know about how a turn ended, beyond what the conversation shows.
@@ -144,7 +186,8 @@ priv fn load(mut s: State) needs { std.sys.Fs } {
     let raw = agent.read_optional("$dir/.state/meta.json") catch { std.sys.IoError { .. } => .None }
     let meta = std.json.Value.parse(raw ?? "") ?? .Null
     let known = agent.child(meta, "cost_known").as_bool() ?? false
-    s.service = service_text(address, if known { .Some(agent.real(meta, "cost_usd")) } else { .None })
+    let model = agent.field(std.json.Value.parse(config ?? "") ?? .Null, "model")
+    s.service = "$model  ·  ${service_text(address, if known { .Some(agent.real(meta, "cost_usd")) } else { .None })}"
 }
 
 /// Which service answers, and what it cost. The amount comes from OpenAI's list prices for the model's name, so it
@@ -201,12 +244,15 @@ priv fn save(mut s: State) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoE
         s.notice = "Enter a model."
         return
     }
-    s.settings = Settings { model, effort: EFFORTS[s.effort].clone(), api_base: address.clone() }
+    let found = if s.models_at == plain_address(address) && s.models.contains(model) { model.clone() } else { "" }
+    s.settings = Settings { model, effort: EFFORTS[s.effort].clone(), api_base: address.clone(), found }
     save_settings(s.home, s.settings)?
     if !s.key.value.trim().is_empty() {
         save_key(s.home, key_name(address), s.key.value.trim())?
         s.key.set("")
     }
     s.has_key = has_key(s.home, address)
+    // The key may be what the service was waiting for.
+    if s.models_at != plain_address(address) { s.look_up(address) }
     s.notice = "Saved. New conversations use these settings."
 }

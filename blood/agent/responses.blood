@@ -313,7 +313,7 @@ priv fn retry_header(s: http.HttpStream) -> Option<f64> {
 }
 
 /// A failed exchange. After the reply began, it is a cut reply.
-priv fn attempt_of(e: http.ClientError, started: bool) -> Attempt {
+fn attempt_of(e: http.ClientError, started: bool) -> Attempt {
     match e {
         .Request { kind, .. } => {
             let detail = std.text.show(kind)

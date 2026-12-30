@@ -23,6 +23,7 @@ pub enum Msg {
     Toggle(str)
     Earlier
     DropPaste(u64)
+    Pick(u64)
 }
 
 pub enum Task {
@@ -60,6 +61,15 @@ pub struct State {
     pub settings: Settings = Settings {},
     pub has_key: bool = false,
     pub notice: str = "",
+    /// The models that the service at `models_at` offers, or why there is no list.
+    pub models: Vec<str> = [],
+    pub models_at: str = "",
+    pub models_problem: str = "",
+    /// The name in the model box, when it came from such a list and not from the keyboard.
+    pub filled: str = "",
+    /// The address to ask for its models, or being asked.
+    pub wanted: str = "",
+    pub looking: bool = false,
     /// The folder dialog is open.
     pub choosing: bool = false,
     /// The commands whose output is shown.
@@ -119,7 +129,9 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.notice = ""
             s.key.set("")
             s.model.set(s.settings.model)
+            s.filled = s.settings.found.clone()
             s.address.set(s.settings.api_base)
+            s.look_up(s.settings.api_base)
             for i in 0..EFFORTS.len() { if EFFORTS[i] == s.settings.effort { s.effort = i } }
         },
         .Draft(change) => {
@@ -130,7 +142,15 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Folder(change) => { let _ = s.folder.apply_change(change) },
         .Key(change) => { let _ = s.key.apply_change(change) },
         .Model(change) => { let _ = s.model.apply_change(change) },
-        .Address(change) => { let _ = s.address.apply_change(change) },
+        .Address(change) => {
+            let before = s.address.value.clone()
+            let _ = s.address.apply_change(change)
+            if s.address.value != before { s.look_up(s.address.value) }
+        },
+        .Pick(i) => if i < s.models.len() {
+            s.model.set(s.models[i])
+            s.filled = s.models[i].clone()
+        },
         .Effort(i) => s.effort = i,
         .ChooseFolder => s.todo.push(.ChooseFolder),
         .Send => {
@@ -159,6 +179,45 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .DropPaste(i) => if i < s.pastes.len() { let _ = try s.pastes.remove(i) },
     }
+}
+
+/// Asks for the models at an address, once the typing pauses.
+pub fn State.look_up(mut s: State, address: str) {
+    let at = plain_address(address)
+    s.models = []
+    s.models_at = ""
+    s.models_problem = ""
+    let starts = at.starts_with("http://") || at.starts_with("https://")
+    s.looking = starts && !agent.host_of(at).is_empty() && !(at == OPENAI && !s.has_key)
+    s.wanted = if s.looking { at } else { "" }
+}
+
+/// The model to use of those a service offers, when there is no choice to make: the one that is offered, or this app's
+/// own first model. A name that the person typed stays, because some services take names that they do not list.
+pub fn choice(model: str, found: str, offered: Vec<str>) -> str {
+    if offered.contains(model) || (model != FIRST_MODEL && model != found) { return model.clone() }
+    if offered.len() == 1 { return offered[0].clone() }
+    if offered.contains(FIRST_MODEL) { FIRST_MODEL } else { model.clone() }
+}
+
+/// Takes a service's list. Returns whether the settings changed and must be saved.
+pub fn State.offer(mut s: State, address: str, models: Vec<str>) -> bool {
+    s.looking = false
+    s.wanted = ""
+    s.models = models.clone()
+    s.models_at = address.clone()
+    let old = s.settings.found.clone()
+    if s.page is .Settings && plain_address(s.address.value) == address {
+        let name = choice(s.model.value.trim(), s.filled, models)
+        s.model.set(name)
+        if models.contains(name) { s.filled = name }
+    }
+    if plain_address(s.settings.api_base) != address { return false }
+    let best = choice(s.settings.model, old, models)
+    if best == s.settings.model { return false }
+    s.settings.model = best.clone()
+    s.settings.found = best
+    true
 }
 
 /// Puts the box back as it was before a paste, and keeps the pasted text whole beside it.
