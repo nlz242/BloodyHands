@@ -50,6 +50,8 @@ pub struct Links {
     /// Who is signed in with GitHub, or "", and whether its program must be fetched first.
     pub github: str = "",
     pub no_program: bool = false,
+    /// The connections were read.
+    pub known: bool = false,
     pub signing: Signing = .No,
     pub sign_url: str = "",
     /// What to enter at GitHub, and how much of its program has arrived.
@@ -583,6 +585,7 @@ pub fn read_links(mut s: State) needs { Files } fails { std.sys.IoError, provide
     let read = providers.connections(s.home)?
     s.links.active = read.active.clone()
     s.links.all = read.items
+    s.links.known = true
 }
 
 pub fn do_links(mut s: State, t: LinkTask, now: u64) needs { Files } {

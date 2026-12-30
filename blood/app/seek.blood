@@ -1,0 +1,98 @@
+/// Searches what was said in every conversation, for the box that goes anywhere. FreeHand keeps an index for this in
+/// session_search.py. Here a process of its own reads the journals, which needs nothing to be kept up to date.
+namespace bloodyhands
+
+/// A conversation in which the words are, and the line that has them.
+@derive(std.Json)
+pub struct Spoken { pub id: str, pub line: str }
+
+/// What the search found, for the words in `words`.
+pub struct Seek { pub words: str = "", pub said: Vec<Spoken> = [] }
+
+/// How long typing has to rest, and how many conversations are listed.
+const REST_MS: i64 = 200
+const MOST_SAID: u64 = 40
+/// How much of a line comes before the words, and how much at least from there.
+const BEFORE: u64 = 40
+const AFTER: u64 = 80
+
+pub fn State.seek_soon(s: State, mut cmds: ui.Cmds<Msg>) {
+    let words = s.query.value.trim()
+    if !words.is_empty() { cmds.after(std.time.millis(REST_MS), .Seek(words)) }
+}
+
+/// Starts the search, unless other words were typed since.
+pub fn State.seek(mut s: State, words: str) {
+    if s.over is .Search && s.query.value.trim() == words && s.seek.words != words {
+        s.todo.push(.Job(Job { chore: .Seek, path: words.clone() }))
+    }
+}
+
+pub fn State.took_seek(mut s: State, j: Job, a: Answer) {
+    if j.path == s.query.value.trim() { s.seek = Seek { words: j.path.clone(), said: a.said.clone() } }
+}
+
+/// The line of a conversation that has the words, or "".
+pub fn State.said_in(s: State, id: str) -> str {
+    if s.seek.words.is_empty() || s.seek.words != s.query.value.trim() { return "" }
+    for x in s.seek.said { if x.id == id { return x.line.clone() } }
+    ""
+}
+
+/// The longest run of plain letters and digits. A journal writes other letters in more than one way.
+priv fn plainest(words: str) -> str {
+    let (best, run) = ("", "")
+    for i in 0..words.len() {
+        let b = words.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') { run = "$run${words[i..i + 1]}" } else { run = "" }
+        if run.len() > best.len() { best = run.clone() }
+    }
+    best
+}
+
+/// The newest conversations that have the words in a message or a reply.
+pub fn said(home: str, words: str) -> Vec<Spoken> needs { std.sys.Clock, std.sys.Fs } {
+    let out: Vec<Spoken> = []
+    let low = std.text.ascii_lower_str(words)
+    let hint = plainest(low)
+    for x in sessions(home) {
+        if out.len() >= MOST_SAID { break }
+        let dir = session_dir(home, x.id)
+        let raw = agent.read_optional("$dir/log/journal.jsonl") catch { std.sys.IoError { .. } => .None }
+        let journal = raw ?? ""
+        // Most conversations end here, before their records are read.
+        if !std.text.ascii_lower_str(journal).contains(hint) { continue }
+        for e in entries(dir, journal, false) {
+            let line = match e {
+                .User { text, .. } => line_with(split_files(text).0, low),
+                .Reply { text, .. } => line_with(text, low),
+                .Worked { inside, .. } => {
+                    let found = ""
+                    for w in inside { if found.is_empty() && w is .Reply { text, .. } { found = line_with(text, low) } }
+                    found
+                },
+                _ => "",
+            }
+            if !line.is_empty() { out.push(Spoken { id: x.id.clone(), line }); break }
+        }
+    }
+    out
+}
+
+/// The part around the words of the first line that has them.
+pub fn line_with(text: str, low: str) -> str {
+    for l in text.lines() {
+        let line = l.trim()
+        let found = matches_in(line, low)
+        if found.is_empty() { continue }
+        let at = found[0]
+        let from = at
+        for _ in 0..BEFORE { if from > 0 { from = std.text.prev_grapheme(line, from) } }
+        let to = at
+        for _ in 0..std.num.max(AFTER, agent.char_count(low)) {
+            if to < line.len() { to = std.text.next_grapheme(line, to) }
+        }
+        return "${if from > 0 { "…" } else { "" }}${line[from..to]}${if to < line.len() { "…" } else { "" }}"
+    }
+    ""
+}

@@ -61,9 +61,14 @@ pub enum FileMsg {
     More
     Launch(str)
     Reveal(str)
+    /// The menu of a row: "file:" or "folder:" and its path.
+    Row(str)
+    /// Puts the file in the message.
+    Mention(str)
+    SaveAs(str)
 }
 
-pub enum FileTask { List { root: str, folder: str }, Read(str), Launch(str), Reveal(str) }
+pub enum FileTask { List { root: str, folder: str }, Read(str), Launch(str), Reveal(str), SaveAs { from: str, to: str } }
 
 /// The folder of the open conversation, or the one chosen for a new one.
 pub fn State.work_folder(s: State) -> str { if s.open() is .Some(x) { x.folder.clone() } else { s.place.clone() } }
@@ -116,6 +121,16 @@ pub fn State.on_files(mut s: State, move m: FileMsg) {
         .More => if s.files.at is .Some(i) { s.files.pages[i].lines += LINES * 5 },
         .Launch(path) => s.todo.push(.Files(.Launch(path))),
         .Reveal(path) => s.todo.push(.Files(.Reveal(path))),
+        .Row(of) => s.open_row_menu(of),
+        .Mention(path) => {
+            let before = s.draft.text
+            let gap = if before.is_empty() || before.ends_with(" ") || before.ends_with("\n") { "" } else { " " }
+            s.draft.set("$before$gap@${s.short_path(path)} ")
+            s.over = .None
+        },
+        .SaveAs(path) => s.put(Ask { title: "Save a copy of ${folder_name(path)}",
+            text: "The whole path of the copy, with its name. A file that is there already is never replaced.",
+            hint: "Path of the copy", button: "Save", then: .SaveAs(path.clone()) }, path),
     }
 }
 
@@ -206,7 +221,7 @@ pub fn table(text: str, by: std.text.Char) -> Vec<Vec<str>> {
 
 // ---- reading, on the worker's side ----
 
-pub fn do_files(mut s: State, t: FileTask) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+pub fn do_files(mut s: State, t: FileTask) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     match t {
         .List { root, folder } => {
             let found = try { list_folder(root, folder)? } catch {
@@ -237,6 +252,10 @@ pub fn do_files(mut s: State, t: FileTask) needs { std.sys.Fs, std.sys.Process }
         },
         .Launch(path) => if inside(s.files.root, path) && can_open(path) { launch(path)? },
         .Reveal(path) => if inside(s.files.root, path) { reveal(path)? },
+        .SaveAs { from, to } => if inside(s.files.root, from) {
+            save_copy(from, to) catch { NotAdded { why } => { s.notice = why; return }, _ => ? }
+            s.say("Copy saved")
+        },
     }
 }
 
@@ -376,17 +395,22 @@ pub fn files_page(s: State, k: Look, mut v: ui.View<Msg>) {
         v.text_field("filter", "Filter this folder", f.filter, spec) { move c => .Files(.Filter(move c)) }
         v.on_key(.Escape, ui.Mods {}, .Close)
         if !f.problem.is_empty() { v.text("problem", f.problem, k.problem) }
-        let q = std.text.ascii_lower_str(f.filter.value.trim())
-        let shown = [x.clone() for x in f.items if std.text.ascii_lower_str(x.name).contains(q)]
+        let shown = f.shown()
         v.scroll("tree", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
             if shown.is_empty() && f.problem.is_empty() {
-                let why = if q.is_empty() { "This folder is empty." } else { "Nothing here matches." }
+                let why = if f.filter.value.trim().is_empty() { "This folder is empty." } else { "Nothing here matches." }
                 empty_row(mut v, "none", why, k)
             }
-            for i in 0..shown.len() { item_row(shown[i], i, k, mut v) }
+            for i in 0..shown.len() { item_row(s, shown[i], i, k, mut v) }
             v.spacer("end", .Fixed(1.0), .Fixed(12.0))
         }
     }
+}
+
+/// What the filter leaves of the folder in view.
+pub fn Browser.shown(f: Browser) -> Vec<Item> {
+    let q = std.text.ascii_lower_str(f.filter.value.trim())
+    [x.clone() for x in f.items if std.text.ascii_lower_str(x.name).contains(q)]
 }
 
 /// The folder as steps from the conversation's own, each a way back up.
@@ -418,14 +442,18 @@ priv fn crumbs(f: Browser, k: Look, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn item_row(x: Item, i: u64, k: Look, mut v: ui.View<Msg>) {
+priv fn item_row(s: State, x: Item, i: u64, k: Look, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 0.0), hover_bg: .Some(k.p.hover) })
+    let of = "${if x.folder { "folder" } else { "file" }}:${x.path}"
+    let over = v.hover_within(v.id_at("item", i)) || (s.over is .Row && s.menu_of == of)
     v.row_at("item", i, ui.Box { h: .Fixed(30.0), gap: 9.0, align: .Center, style: st }) { mut v =>
         v.on_click(.Files(if x.folder { .Go(x.path.clone()) } else { .Look(x.path.clone()) }))
+        v.on_right_click(.Files(.Row(of.clone())))
         let (sign, ink) = if x.folder { ("folder", k.p.muted) } else { ("file", k.p.faint) }
         icon(mut v, "icon", sign, 15.0, ink)
         one_line(mut v, "name", x.name, k.t13)
-        if !x.folder { v.text_box("size", file_size(x.bytes), .Hug, .Hug, k.t12_faint) }
+        if over { icon_button(mut v, "more", "more", 18.0, "Menu of ${x.name}", false, k, .Files(.Row(of))) }
+        else if !x.folder { v.text_box("size", file_size(x.bytes), .Hug, .Hug, k.t12_faint) }
     }
 }
 

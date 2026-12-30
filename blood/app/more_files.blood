@@ -1,0 +1,136 @@
+/// What can be done with a file of the Files page, and the folders that the person adds to what an @ finds.
+namespace bloodyhands
+
+/// The menu of a row of the Files page. `of` is "file:" or "folder:" and the path.
+pub fn file_menu(s: State, of: str, k: Look, mut v: ui.View<Msg>) {
+    let folder = of.starts_with("folder:")
+    let path = of[of.find(":") ?? 0..].clone()
+    path = path[1..].clone()
+    if folder { choice_row(mut v, 0, "", "Open", "", false, k, .Files(.Go(path.clone()))) } else {
+        choice_row(mut v, 0, "", "Preview", "", false, k, .LookAt(path.clone()))
+        choice_row(mut v, 1, "", "Mention in the message", "", false, k, .Files(.Mention(path.clone())))
+        choice_row(mut v, 2, "", "Comment", "", false, k,
+            .Review(.Comment { path: s.short_path(path), line: 0, quote: "" }))
+    }
+    choice_row(mut v, 3, "", "Open in ${editor_name(s.settings.editor)}", "", false, k,
+        .Tool(.Open { path: path.clone(), line: 0 }))
+    line(mut v, "line", k)
+    choice_row(mut v, 4, "", "Copy path", "", false, k, .Copy(path.clone()))
+    if folder { choice_row(mut v, 5, "", "Open folder", "", false, k, .OpenFolder(path)); return }
+    choice_row(mut v, 5, "", "Show in folder", "", false, k, .Files(.Reveal(path.clone())))
+    choice_row(mut v, 6, "", "Save a copy…", "", false, k, .Files(.SaveAs(path)))
+}
+
+/// A path as the conversation writes it: from its own folder, with slashes.
+pub fn State.short_path(s: State, path: str) -> str {
+    let (root, p) = (s.work_folder().replace("\\", "/"), path.replace("\\", "/"))
+    if is_under(root, p) && p.len() > root.len() { p[root.len() + 1..].clone() } else { p }
+}
+
+/// Copies a file to a place that has none yet.
+pub fn save_copy(from: str, to: str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, NotAdded } {
+    let place = whole_path("", to)?
+    if std.sys.Fs.exists(place)? { fail NotAdded { why: "There is a file at $place already." } }
+    let _ = std.sys.Fs.copy_file(from, place)?
+}
+
+/// Why a folder was not added, or a file not saved.
+pub struct NotAdded { pub why: str }
+
+/// A path that was typed, with quotes around it, from the person's home, or from `folder`.
+priv fn whole_path(folder: str, typed: str) -> str needs { std.sys.Env } fails { NotAdded } {
+    let raw = typed.trim()
+    if raw.len() >= 2 && (raw.byte(0) == '"' || raw.byte(0) == '\'') && raw.byte(raw.len() - 1) == raw.byte(0) {
+        raw = raw[1..raw.len() - 1].clone()
+    }
+    if raw.is_empty() { fail NotAdded { why: "Which folder?" } }
+    if raw.starts_with("~") {
+        if raw != "~" && !raw.starts_with("~/") && !raw.starts_with("~\\") {
+            fail NotAdded { why: "Use ~ only for your own home folder." }
+        }
+        let name = if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }
+        raw = "${std.sys.Env.var(name) ?? ""}${raw[1..]}"
+    }
+    let drive = raw.len() > 2 && raw.byte(1) == ':'
+    let whole = raw.starts_with("/") || raw.starts_with("\\") || drive
+    if !whole && folder.is_empty() { fail NotAdded { why: "Give the whole path." } }
+    agent.native(if whole { raw } else { "$folder/$raw" })
+}
+
+/// The folders that were added for a project, also those that are gone.
+pub fn added_folders(home: str, project: str) -> Vec<str> needs { std.sys.Fs } {
+    let all = agent.child(json_at("$home/settings.json"), "additional_directories")
+    let out: Vec<str> = []
+    for x in agent.elements(agent.child(all, project)) {
+        if x.as_str() is .Some(path) && !out.contains(path) { out.push(path.clone()) }
+    }
+    out
+}
+
+/// Adds a folder to what an @ finds in a project, or takes it off. Returns those that there are then.
+pub fn change_folders(home: str, project: str, typed: str, remove: bool) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, NotAdded } {
+    let top = gitflow.real(project)
+    let path = whole_path(top, typed)?
+    let target = gitflow.real(path)
+    let is_folder = (try std.sys.Fs.list(target)) is .Ok(_)
+    if !remove && !is_folder { fail NotAdded { why: "$target is not a folder." } }
+    if !remove && gitflow.same_path(target, top) { fail NotAdded { why: "That is already the project folder." } }
+    let had = added_folders(home, project)
+    let now = [x.clone() for x in had if !gitflow.same_path(x, target) && !gitflow.same_path(x, path)]
+    if remove && now.len() == had.len() { fail NotAdded { why: "$target was not added." } }
+    if !remove { now.push(target) }
+    let all = agent.child(json_at("$home/settings.json"), "additional_directories")
+    if !all.is_object() { all = std.json.object().finish() }
+    agent.put(mut all, project, agent.list([agent.text(x) for x in now]))
+    save_field(home, "additional_directories", all)?
+    now
+}
+
+/// The files of the added folders by their whole paths, for the list of an @.
+pub fn added_files(home: str, project: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<str> = []
+    if project.is_empty() { return out }
+    for root in added_folders(home, project) {
+        // A folder that was replaced by a link must not lead elsewhere.
+        if !gitflow.same_path(gitflow.real(root), root) || (try std.sys.Fs.list(root)) is .Err(_) { continue }
+        let base = root.replace("\\", "/")
+        for name in files_under(root) { out.push("$base/$name") }
+    }
+    out
+}
+
+/// The services that a newcomer sees instead of the choice of a folder.
+pub fn setup_tiles(k: Look, mut v: ui.View<Msg>) {
+    let all: [(str, str, str); 4] = [
+        ("chatgpt", "ChatGPT", "Use your ChatGPT plan"), ("openai", "OpenAI", "API key"),
+        ("anthropic", "Anthropic", "Claude models"), ("pick", "More services", "DeepSeek, Gemini, a local model…"),
+    ]
+    v.text_box("title", "Connect a model to start", .Hug, .Fixed(26.0), k.t14_strong)
+    v.text_box("lede", "Pick the service you have an account with.", .Hug, .Fixed(22.0), k.t13_muted)
+    v.spacer("gap", .Fixed(1.0), .Fixed(12.0))
+    v.row("tiles", ui.Box { w: .Fixed(560.0), gap: 10.0 }) { mut v =>
+        for i in 0..2 {
+            v.col_ix(i, ui.Box { gap: 10.0 }) { mut v =>
+                for j in 0..2 {
+                    let (id, name, about) = all[j * 2 + i]
+                    let st = v.style(ui.Style { radius: 12.0, bg: .Some(k.p.raised), border_w: 1.0,
+                        border: .Some(k.p.hair), hover_bg: .Some(k.p.hover), pad: ui.Insets.xy(16.0, 11.0) })
+                    v.col(id, ui.Box { gap: 3.0, h: .Fixed(TILE_H), style: st }) { mut v =>
+                        v.on_click(.Connect(id.clone()))
+                        one_line(mut v, "name", name, k.t13_strong)
+                        one_line(mut v, "about", about, k.t12_muted)
+                    }
+                }
+            }
+        }
+    }
+    v.spacer("under", .Fixed(1.0), .Fixed(20.0))
+}
+
+const TILE_H: f32 = 60.0
+/// How much higher the tiles are than the choice of a folder in their place.
+pub const SETUP_MORE: f32 = 26.0 + 22.0 + 12.0 + 2.0 * TILE_H + 10.0 + 20.0 - 50.0
+
+/// Whether nothing can be sent yet, because no connection is ready.
+pub fn State.needs_service(s: State) -> bool { s.links.known && !s.links.all.any({ c => is_ready(c) }) }

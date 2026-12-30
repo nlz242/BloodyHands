@@ -99,6 +99,10 @@ pub enum Msg {
     /// Opens what a link in a text leads to.
     Follow(str)
     Keys(KeyMsg)
+    /// Searches what was said, once typing rests.
+    Seek(str)
+    /// Opens the settings on connecting a service.
+    Connect(str)
     /// The bar that finds words in the conversation.
     Find(FindMsg)
     Notify(bool)
@@ -117,6 +121,8 @@ pub enum Msg {
 pub enum Talk { Updates, Asks, Titles, Suggests }
 
 pub enum Task {
+    /// Adds a folder to what an @ finds, or takes it off.
+    AddFolder { project: str, path: str, remove: bool }
     Poll
     Refresh
     Load
@@ -265,6 +271,7 @@ pub struct State {
     pub links: Links = Links {},
     pub notice: str = "",
     pub finder: Finder = Finder {},
+    pub seek: Seek = Seek {},
     /// The folder dialog is open.
     pub choosing: bool = false,
     /// The commands whose output is shown.
@@ -317,7 +324,7 @@ pub fn folder_name(path: str) -> str {
     if parts.is_empty() { path.clone() } else { parts[parts.len() - 1].clone() }
 }
 
-pub struct Found { pub group: str, pub title: str, pub note: str, pub msg: Msg }
+pub struct Found { pub group: str, pub title: str, pub note: str, pub msg: Msg, pub line: str = "" }
 
 /// What the search box finds: conversations, projects and what the app can do.
 pub fn State.found(s: State) -> Vec<Found> {
@@ -325,7 +332,8 @@ pub fn State.found(s: State) -> Vec<Found> {
     for x in s.sessions {
         let place = s.place_of(x)
         let note = if x.archived { "$place · archived" } else { place }
-        all.push(Found { group: "Sessions", title: x.label(), note, msg: .Open(x.id.clone()) })
+        all.push(Found { group: "Sessions", title: x.label(), note, msg: .Open(x.id.clone()),
+            line: s.said_in(x.id) })
     }
     for p in s.projects() {
         all.push(Found { group: "Projects", title: s.project_name(p), note: p.clone(), msg: .NewIn(p.clone()) })
@@ -349,7 +357,13 @@ pub fn State.found(s: State) -> Vec<Found> {
         all.push(Found { group: act.clone(), title: name.clone(), note: "Settings", msg: .Settings(section) })
     }
     let q = std.text.ascii_lower_str(s.query.value.trim())
-    [f.clone() for f in all if std.text.ascii_lower_str("${f.title} ${f.note}").contains(q)]
+    let out: Vec<Found> = []
+    for f in all {
+        // The line is told only when the title does not say already why it is here.
+        if std.text.ascii_lower_str("${f.title} ${f.note}").contains(q) { out.push(Found { line: "", ..f.clone() }) }
+        else if !f.line.is_empty() { out.push(f.clone()) }
+    }
+    out
 }
 
 pub const SECTIONS: [(str, Section); 11] = [
@@ -449,6 +463,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Query(change) => {
             let _ = s.query.apply_change(change)
             s.picked = 0
+            s.seek_soon(mut cmds)
         },
         .ChooseFolder => s.todo.push(.ChooseFolder),
         .UseFolder => if !s.folder.value.trim().is_empty() {
@@ -599,6 +614,11 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.panel = .Files
             s.on_files(.Look(linked_file(s.work_folder(), to)))
         },
+        .Seek(words) => s.seek(words),
+        .Connect(id) => {
+            update(mut s, .Settings(.Models), mut cmds)
+            update(mut s, .Link(.Add(id)), mut cmds)
+        },
         .Find(m) => s.on_find(move m, mut cmds),
         .Keys(m) => s.on_keys(move m, mut cmds),
         .Notify(on) => {
@@ -661,7 +681,7 @@ priv fn State.send(mut s: State, after: bool, mut cmds: ui.Cmds<Msg>) {
 
 /// Carries out a slash command of the app. Returns false for a message.
 priv fn State.own_command(mut s: State, message: str, mut cmds: ui.Cmds<Msg>) -> bool {
-    let .Some((name, _words)) = command_of(message) else { return false }
+    let .Some((name, words)) = command_of(message) else { return false }
     let msg: Msg = match name {
         "new" => .NewIn(""),
         "model" | "effort" => .Models,
@@ -679,6 +699,15 @@ priv fn State.own_command(mut s: State, message: str, mut cmds: ui.Cmds<Msg>) ->
             .Ask(.Back(n))
         },
         "copy" => .Copy(s.last_reply()),
+        "add-dir" | "remove-dir" => {
+            let project = s.work_folder()
+            if project.is_empty() { s.notice = "Choose a project first."; return true }
+            s.draft.set("")
+            if words.is_empty() {
+                s.ask_folder(name == "remove-dir")
+            } else { s.todo.push(.AddFolder { project, path: words, remove: name == "remove-dir" }) }
+            return true
+        },
         "login" => .Settings(.Models),
         "rename" | "pin" | "archive" | "export" => {
             let .Some(x) = s.open() else {

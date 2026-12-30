@@ -30,6 +30,8 @@ pub enum Chore {
     Storage, Clean,
     /// Looks at what the app needs, and puts damaged settings aside.
     Health, Repair,
+    /// Looks for the words in `path` in what was said in every conversation.
+    Seek,
 }
 
 @derive(std.Json)
@@ -73,6 +75,7 @@ pub struct Answer {
     pub text: str = "",
     pub storage: Option<Storage> = .None,
     pub health: Option<Health> = .None,
+    pub said: Vec<Spoken> = [],
 }
 
 /// A patch longer than this is cut.
@@ -138,7 +141,7 @@ pub fn do_job(name: str) -> u8 needs { agent.Machine } {
 pub fn carry_out(home: str, j: Job) -> Answer needs { agent.Machine } {
     try {
         let apart = j.chore is .Status | .Summary | .FilePatch | .CommitPatch | .Act | .Title | .Suggest
-            | .Limits | .Codex | .Storage | .Clean | .Health | .Repair
+            | .Limits | .Codex | .Storage | .Clean | .Health | .Repair | .Seek
         if !apart { settle(session_dir(home, j.session))? }
         match j.chore {
             .Status => Answer { status: .Some(gitflow.git_status(j.folder)?) },
@@ -158,6 +161,7 @@ pub fn carry_out(home: str, j: Job) -> Answer needs { agent.Machine } {
             .Suggest => Answer { text: suggest(home, j.session)? },
             .Limits => { let _ = providers.read_limits(home)?; Answer {} },
             .Codex => Answer { problem: providers.install_codex() },
+            .Seek => Answer { said: said(home, j.path) },
             .Storage => Answer { storage: .Some(measure(home)) },
             .Health => Answer { health: .Some(health(home)) },
             .Repair => {

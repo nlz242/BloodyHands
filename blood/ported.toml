@@ -291,3 +291,8 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 upstream = "src/freehand/web/app.js"
 blood = ["app/find.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+[[port]]
+upstream = "src/freehand/session_search.py"
+blood = ["app/seek.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"

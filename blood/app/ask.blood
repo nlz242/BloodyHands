@@ -5,6 +5,8 @@ pub enum Then {
     Git(gitflow.Request), Undo, Revert(str)
     /// A comment on a file, or on a line of it, for the next message.
     Comment { path: str, line: u64, quote: str }
+    /// A folder to add to what an @ finds, or to take off, and where to save a copy of a file.
+    AddFolder { project: str, remove: bool }, SaveAs(str)
     /// The title of a conversation, and the name of a project.
     Title(str), Project(str)
     Trash(str)
@@ -58,6 +60,14 @@ pub fn State.put(mut s: State, move a: Ask, value: str = "") {
     s.ask_opened = true
 }
 
+/// Asks which folder to add to what an @ finds here, or to take off.
+pub fn State.ask_folder(mut s: State, remove: bool) {
+    let project = s.work_folder()
+    s.put(Ask { title: if remove { "Take a folder off" } else { "Add a folder" },
+        text: "An @ in a message also finds the files of the folders that you add to this project.",
+        hint: "Path of the folder", button: if remove { "Remove" } else { "Add" }, then: .AddFolder { project, remove } })
+}
+
 pub fn State.focus_question(mut s: State, mut cmds: ui.Cmds<Msg>) {
     if s.ask_opened { cmds.focus(ask_field_id()) }
     s.ask_opened = false
@@ -78,6 +88,8 @@ pub fn State.on_ask(mut s: State, move m: AskMsg) {
             s.ask = .None
             match a.then {
                 .Undo => s.review_job(.Undo, ""),
+                .AddFolder { project, remove } => s.todo.push(.AddFolder { project, path: typed, remove }),
+                .SaveAs(from) => s.todo.push(.Files(.SaveAs { from, to: typed })),
                 .Comment { path, line, quote } => s.add_comment(path, line, quote, typed),
                 .Revert(path) => s.review_job(.Revert, path),
                 .Title(id) => s.todo.push(.Manage(.Name { id: id.clone(), title: typed })),

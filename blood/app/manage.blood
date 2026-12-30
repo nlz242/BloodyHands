@@ -165,7 +165,7 @@ pub fn State.on_manage(mut s: State, move m: ManageMsg, mut cmds: ui.Cmds<Msg>) 
     }
 }
 
-priv fn State.open_row_menu(mut s: State, of: str) {
+fn State.open_row_menu(mut s: State, of: str) {
     s.over = .Row
     s.menu_of = of.clone()
     s.menu_more = false
@@ -300,7 +300,10 @@ pub fn row_menu(s: State, k: Look, mut v: ui.View<Msg>) {
     let high: f32 = 7.0 * 34.0 + 13.0
     let top = if y + high + 12.0 > v.height() { v.height() - high - 12.0 } else { y }
     let b = ui.Box { w: .Fixed(232.0), pad: ui.Insets.all(6.0) }
-    over(mut v, "row-menu", SIDE_W - 44.0, top, false, b, k, .None) { mut v =>
+    let of_file = s.menu_of.starts_with("file:") || s.menu_of.starts_with("folder:")
+    let left = if of_file { v.width() - 232.0 - 40.0 } else { SIDE_W - 44.0 }
+    over(mut v, "row-menu", left, top, false, b, k, .None) { mut v =>
+        if of_file { file_menu(s, s.menu_of, k, mut v); return }
         if s.menu_of.starts_with("project:") { project_menu(s, s.menu_of["project:".len()..], k, mut v); return }
         if s.session(s.menu_of) is .Some(x) { session_menu(s, x, false, k, mut v) }
     }
@@ -308,6 +311,12 @@ pub fn row_menu(s: State, k: Look, mut v: ui.View<Msg>) {
 
 /// The row that the open menu belongs to. A pinned conversation has two; its first is used.
 pub fn State.menu_row(s: State) -> Vec<ui.Id> {
+    if s.menu_of.starts_with("file:") || s.menu_of.starts_with("folder:") {
+        let shown = s.files.shown()
+        let tree = ui.key("root").child("app").child("panel").child("files").child("tree")
+        for i in 0..shown.len() { if s.menu_of.ends_with(":${shown[i].path}") { return [tree.child("item").index(i)] } }
+        return []
+    }
     let list = ui.key("root").child("app").child("side").child("sessions")
     [list.child("pinned-${s.menu_of}"), list.child("session-${s.menu_of}"), list.child(s.menu_of)]
 }

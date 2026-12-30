@@ -1,0 +1,103 @@
+namespace bloodyhands
+
+priv fn talk_with(home: str, id: str, lines: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = agent.native("$home/sessions/$id")
+    std.sys.Fs.make_dir_all("$dir/log")?
+    std.sys.write_text("$dir/session.json", "{\"title\":\"Talk $id\",\"cwd\":\"/w\"}")?
+    std.sys.write_text("$dir/log/journal.jsonl", std.text.join(lines, "\n"))?
+}
+
+test "a conversation is found by what was said in it" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("seek")?
+        defer std.test.TempDir.close_quiet(move t)
+        let home = agent.native(t.path())
+        talk_with(home, "a", ["{\"kind\":\"user\",\"text\":\"Hello\\nWhere is the Tokenizer?\"}"])?
+        talk_with(home, "b", ["{\"kind\":\"user\",\"text\":\"Hi\"}", "{\"kind\":\"assistant\",\"text\":\"The \\\"tokenizer\\\" is gone.\"}"])?
+        talk_with(home, "c", ["{\"kind\":\"user\",\"text\":\"Nothing\",\"other\":\"tokenizer\"}"])?
+        let found = [(x.id.clone(), x.line.clone()) for x in said(home, "TOKENIZER")]
+        found.sort()
+        assert found == [("a", "Where is the Tokenizer?"), ("b", "The \"tokenizer\" is gone.")]
+        assert said(home, "\"tok").len() == 1
+    }
+    assert line_with("${"x".repeat(60)} é word ${"y".repeat(100)}", "word").starts_with("…xxx")
+}
+
+test "the search box shows the line, and only for the words that are typed" {
+    let s = sample()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Search, mut cmds)
+    s.query.set("needle")
+    assert s.found().is_empty()
+    update(mut s, .Seek("need"), mut cmds)
+    assert !s.todo.any({ t => t is .Job(_) })
+    update(mut s, .Seek("needle"), mut cmds)
+    assert s.todo.any({ t => t is .Job(j) && j.chore is .Seek && j.path == "needle" })
+    s.took_seek(Job { chore: .Seek, path: "needle" }, Answer { said: [Spoken { id: "b", line: "a needle here" }] })
+    assert s.found().len() == 1 && s.found()[0].title == "Second" && s.found()[0].line == "a needle here"
+    let _ = scene(s)
+    s.query.set("needles")
+    assert s.found().is_empty()
+}
+
+test "folders are added to what an @ finds, and taken off again" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("added")?
+        defer std.test.TempDir.close_quiet(move t)
+        let top = gitflow.real(agent.native(t.path()))
+        let (home, project, other) = (agent.join(top, "home"), agent.join(top, "project"), agent.join(top, "other one"))
+        for d in [home.clone(), project.clone(), other.clone()] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.write_text(agent.join(other, "notes.md"), "x")?
+        assert change_folders(home, project, "\"../other one\"", false)? == [other.clone()]
+        assert change_folders(home, project, other, false)?.len() == 1
+        assert added_files(home, project) == ["${other.replace("\\", "/")}/notes.md"]
+        for wrong in [".", "missing", "~somebody"] {
+            let now: Option<Vec<str>> = try change_folders(home, project, wrong, false)
+            assert now.is_none()
+        }
+        // Another project does not see it.
+        assert added_files(home, home).is_empty()
+        std.sys.Fs.remove_tree(other)?
+        assert added_files(home, project).is_empty() && change_folders(home, project, other, true)?.is_empty()
+        // A copy never replaces a file.
+        let (from, to) = (agent.join(project, "a"), agent.join(project, "b"))
+        std.sys.write_text(from, "new")?
+        save_copy(from, to)?
+        std.sys.write_text(from, "newer")?
+        let again: Option<()> = try save_copy(from, to)
+        assert again.is_none() && std.sys.Fs.read_text(to)? == "new"
+    }
+}
+
+test "a file's menu opens from its row, and puts it in the message" {
+    let s = sample()
+    let cmds = ui.Cmds.new<Msg>()
+    s.current = "b"
+    s.panel = .Files
+    s.files.items = [Item { name: "src", path: "/two/src", folder: true }, Item { name: "a.py", path: "/two/a.py", folder: false }]
+    update(mut s, .Files(.Row("file:/two/a.py")), mut cmds)
+    assert s.over is .Row
+    let sc = scene(s)
+    assert s.menu_row().len() == 1
+    assert sc.rect_of(s.menu_row()[0]).is_some()
+    s.menu_y = .Some(100.0)
+    let _ = scene(s)
+    s.draft.set("See")
+    update(mut s, .Files(.Mention("/two/a.py")), mut cmds)
+    assert s.draft.text == "See @a.py " && s.over is .None
+    s.draft.set("/add-dir")
+    update(mut s, .Send, mut cmds)
+    assert s.over is .Ask && s.ask is .Some(a) && a.title == "Add a folder"
+}
+
+test "without a connection the start page offers services" {
+    let s = sample()
+    let cmds = ui.Cmds.new<Msg>()
+    assert !s.needs_service()
+    s.links.known = true
+    assert s.needs_service()
+    let start = main_id().child("start")
+    assert scene(s).rect_of(start.child("tiles")).is_some()
+    update(mut s, .Connect("openai"), mut cmds)
+    assert s.over is .Settings && s.section is .Models && s.links.adding == "openai"
+}

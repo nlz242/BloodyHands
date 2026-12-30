@@ -136,9 +136,21 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
         .OpenFolder(path) => launch(path)?,
         .Files(f) => do_files(mut s, f)?,
         .Trust { folder, yes } => set_trust(s.home, folder, yes)?,
+        .AddFolder { project, path, remove } => {
+            let now = change_folders(s.home, project, path, remove) catch {
+                NotAdded { why } => { s.notice = why; return },
+                _ => ?,
+            }
+            s.hints.at = "?"
+            let n = now.len()
+            s.say(if n == 0 { "No additional folders" } else {
+                "@ also finds files in ${std.text.join([folder_name(x) for x in now], ", ")}"
+            })
+        },
         .Hints(folder) => {
             s.hints.commands = commands(s.home, folder, s.is_trusted())
             s.hints.files = if folder.is_empty() { [] } else { files_under(folder) }
+            for f in added_files(s.home, folder) { s.hints.files.push(f.clone()) }
             s.hints.at = folder.clone()
             s.hint_again()
         },
@@ -465,6 +477,7 @@ pub fn State.take_answer(mut s: State, j: Job, move a: Answer) {
         .Limits | .Codex => s.took_limits(j, a),
         .Storage | .Clean => s.took_storage(j, a),
         .Health | .Repair => s.took_health(j, a),
+        .Seek => s.took_seek(j, a),
         // Without a title, the conversation keeps its first line.
         .Title => for x in mut s.sessions {
             if x.id == j.session && !a.text.is_empty() { x.title = a.text.clone() }
