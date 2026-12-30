@@ -85,6 +85,53 @@ test "OPENAI_API_KEY goes to OpenAI only" {
     assert !is_this_machine("https://localhost.example/v1")
 }
 
+test "keys of OpenAI and Anthropic stay with them" {
+    assert key_name(parse("{\"provider\":\"openai-chat\",\"api_base\":\"https://api.openai.com/v1\"}")) == ""
+    assert key_name(parse("{\"provider\":\"anthropic\",\"api_base\":\"https://api.anthropic.com/\"}"))
+        == "ANTHROPIC_API_KEY"
+    assert key_name(parse("{\"provider\":\"anthropic\",\"api_base\":\"https://gateway.example\"}")) == ""
+}
+
+test "what one service wrote for itself is not sent to another" {
+    let items = elements(parse("""
+        [{"type": "reasoning", "provider": "openai-chat", "text": "hm"},
+         {"type": "reasoning", "provider": "anthropic", "block": {"type": "thinking", "thinking": "a", "signature": "b"}},
+         {"type": "function_call", "call_id": "a|b", "name": "bash", "arguments": "{", "extra": {"x": 1}},
+         {"type": "function_call_output", "call_id": "a|b", "output": "o"}]
+    """))
+    let claude = list(claude_messages(items, "claude-opus-5-5")).encode()
+    assert claude.contains("\"signature\":\"b\"") && !claude.contains("hm") && !claude.contains("extra")
+    // Both sides of a call keep the same id, and arguments that were cut off become an empty object.
+    assert claude.contains("\"id\":\"a_b_") && claude.contains("\"tool_use_id\":\"a_b_") && !claude.contains("a|b")
+    assert claude.contains("\"input\":{}")
+    let rules = ChatRules { send_reasoning: true, fill_empty: false, mistral: false }
+    let chat = list(chat_messages(items, rules)).encode()
+    assert chat.contains("\"reasoning_content\":\"hm\"") && chat.contains("\"x\":1") && !chat.contains("signature")
+}
+
+test "images are sent in each service's form" {
+    let items = elements(parse("""
+        [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "see"},
+          {"type": "input_image", "image_url": "data:image/png;base64,QUJD"}]}]
+    """))
+    assert list(claude_messages(items, "claude-opus-5-5")).encode().contains(
+        "{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"QUJD\"}",
+    )
+    let rules = ChatRules { send_reasoning: false, fill_empty: false, mistral: false }
+    assert list(chat_messages(items, rules)).encode().contains(
+        "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QUJD\"}}",
+    )
+}
+
+test "cache marks go where earlier requests ended" {
+    let messages = elements(parse("""
+        [{"role": "user", "content": [{"type": "text"}]}, {"role": "assistant", "content": [{"type": "thinking"}]},
+         {"role": "system", "content": "x"}, {"role": "user", "content": [{"type": "text"}]}]
+    """))
+    assert cache_marks([3], messages).view_of()[0] == 0
+    assert cache_marks([1, 3, 4], messages).len() == 1 && cache_marks([], messages).is_empty()
+}
+
 test "files saved with Windows line ends read the same" {
     assert unix_lines("a\r\nb\rc\n") == "a\nb\nc\n"
 }

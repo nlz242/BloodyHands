@@ -1,0 +1,686 @@
+/// The Chat Completions API, which most services and local servers offer. The transcript stays a list of Responses
+/// items: a request turns it into messages, and a reply is turned back into items.
+namespace agent
+
+pub const CHAT: str = "openai-chat"
+
+/// The text of a message or of a command's result, whichever way it is written.
+pub fn plain(content: std.json.Value) -> str {
+    if content.as_str() is .Some(s) { return s }
+    let out = ""
+    for part in elements(content) {
+        let kind = field(part, "type")
+        if kind == "text" || kind == "input_text" || kind == "output_text" { out.push(field(part, "text")) }
+    }
+    out
+}
+
+/// The address of an image part, or "".
+pub fn image_url(part: std.json.Value) -> str {
+    let raw = child(part, "image_url")
+    if raw.is_object() { field(raw, "url") } else { raw.as_str() ?? "" }
+}
+
+priv fn text_part(t: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("type", text("text"))
+    o.push("text", text(t))
+    o.finish()
+}
+
+priv fn chat_user(content: std.json.Value) -> std.json.Value {
+    let parts: Vec<std.json.Value> = []
+    let images = false
+    for part in elements(content) {
+        let url = image_url(part)
+        if url.is_empty() {
+            if !field(part, "text").is_empty() { parts.push(text_part(field(part, "text"))) }
+        } else {
+            images = true
+            let at = std.json.object()
+            at.push("url", text(url))
+            let o = std.json.object()
+            o.push("type", text("image_url"))
+            o.push("image_url", at.finish())
+            parts.push(o.finish())
+        }
+    }
+    chat_message("user", if images { list(parts) } else { text(plain(content)) })
+}
+
+priv fn chat_message(role: str, content: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    o.push("role", text(role))
+    o.push("content", content)
+    o.finish()
+}
+
+/// An assistant message that is still being put together from items.
+struct ChatDraft {
+    open: bool = false, content: str = "", calls: Vec<std.json.Value> = [], reasoning: str = "",
+    details: std.json.Value = .Null,
+}
+
+priv fn chat_call(it: std.json.Value) -> std.json.Value {
+    let called = std.json.object()
+    called.push("name", text(field(it, "name")))
+    called.push("arguments", text(field(it, "arguments")))
+    let o = std.json.object()
+    o.push("id", child(it, "call_id"))
+    o.push("type", text("function"))
+    o.push("function", called.finish())
+    // What the service sent with the call and wants back, such as Gemini's signature of its thoughts.
+    let extra = child(it, "extra")
+    for k in keys_of(extra) { o.push(k, child(extra, k)) }
+    o.finish()
+}
+
+/// How a request must be written for the service behind an address and model.
+@derive(Copy)
+struct ChatRules { send_reasoning: bool, fill_empty: bool, mistral: bool }
+
+/// Adds a finished assistant message, unless there is nothing in it: most services refuse an empty one.
+priv fn close_draft(mut out: Vec<std.json.Value>, mut d: ChatDraft, rules: ChatRules) {
+    let thought = rules.send_reasoning && (!d.reasoning.is_empty() || truthy(d.details))
+    if d.open && (!d.content.is_empty() || !d.calls.is_empty() || thought) {
+        let o = std.json.object()
+        o.push("role", text("assistant"))
+        o.push("content", text(d.content))
+        if !d.calls.is_empty() { o.push("tool_calls", list(d.calls.clone())) }
+        if rules.send_reasoning {
+            if !d.reasoning.is_empty() { o.push("reasoning_content", text(d.reasoning)) }
+            if truthy(d.details) { o.push("reasoning_details", d.details) }
+            if d.reasoning.is_empty() && rules.fill_empty && !d.calls.is_empty() {
+                o.push("reasoning_content", text(""))
+            }
+        }
+        out.push(o.finish())
+    }
+    d = ChatDraft {}
+}
+
+/// The transcript as Chat Completions messages, without the system message.
+pub fn chat_messages(items: Vec<std.json.Value>, rules: ChatRules) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let d = ChatDraft {}
+    for it in items {
+        let kind = field(it, "type")
+        let role = field(it, "role")
+        if kind == "reasoning" {
+            // Reasoning only means something to the kind of service that wrote it.
+            if field(it, "provider") == CHAT {
+                if !d.content.is_empty() || !d.calls.is_empty() { close_draft(mut out, mut d, rules) }
+                d.open = true
+                d.reasoning.push(field(it, "text"))
+                d.details = child(it, "details")
+            }
+            continue
+        }
+        if kind == "function_call" {
+            d.open = true
+            d.calls.push(chat_call(it))
+            continue
+        }
+        if role == "assistant" {
+            if !d.calls.is_empty() { close_draft(mut out, mut d, rules) }
+            d.open = true
+            d.content.push(plain(child(it, "content")))
+            continue
+        }
+        close_draft(mut out, mut d, rules)
+        if kind == "function_call_output" {
+            let o = std.json.object()
+            o.push("role", text("tool"))
+            o.push("tool_call_id", child(it, "call_id"))
+            o.push("content", text(plain(child(it, "output"))))
+            out.push(o.finish())
+        } else if role == "developer" || role == "system" {
+            out.push(chat_message("user", text(plain(child(it, "content")))))
+        } else if role == "user" {
+            let content = child(it, "content")
+            out.push(if content.is_str() { chat_message("user", content) } else { chat_user(content) })
+        }
+    }
+    close_draft(mut out, mut d, rules)
+    if rules.mistral { mistral_messages(out) } else { out }
+}
+
+/// Mistral takes only ids of nine letters and digits, and no user message right after a command's result.
+priv fn mistral_messages(messages: Vec<std.json.Value>) -> Vec<std.json.Value> {
+    let ids: Vec<(str, str)> = []
+    let out: Vec<std.json.Value> = []
+    let after_result = false
+    for m in messages {
+        let role = field(m, "role")
+        let copy = m.clone()
+        if has(m, "tool_calls") {
+            let calls: Vec<std.json.Value> = []
+            for call in elements(child(m, "tool_calls")) {
+                let c = call.clone()
+                put(mut c, "id", text(mistral_id(field(call, "id"), mut ids)))
+                calls.push(c)
+            }
+            put(mut copy, "tool_calls", list(calls))
+        }
+        if role == "tool" { put(mut copy, "tool_call_id", text(mistral_id(field(m, "tool_call_id"), mut ids))) }
+        if role == "user" && after_result { out.push(chat_message("assistant", text("Done."))) }
+        out.push(copy)
+        after_result = role == "tool"
+    }
+    out
+}
+
+priv fn mistral_id(raw: str, mut known: Vec<(str, str)>) -> str {
+    for (from, to) in known { if from == raw { return to.clone() } }
+    let clean = ""
+    for i in 0..raw.len() { if is_word(raw.byte(i)) { clean.push(raw[i..i + 1]) } }
+    let id = if clean.len() >= 9 { clean[0..9].clone() } else { "$clean${sha256(raw)}"[0..9].clone() }
+    while known.find_index({ x => x.1 == id }).is_some() { id = sha256("${id}x")[0..9].clone() }
+    known.push((raw.clone(), id.clone()))
+    id
+}
+
+pub fn is_word(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+// ---- What each service understands ----
+
+struct ChatTarget { host: str, raw: str, slug: str }
+
+priv fn chat_target(cfg: std.json.Value) -> ChatTarget {
+    let raw = std.text.lower(field(cfg, "model"))
+    let parts = raw.split("/")
+    let base = field(cfg, "api_base")
+    ChatTarget {
+        host: if base.is_empty() { "" } else { host_of(base) },
+        slug: parts[parts.len() - 1].split("@")[0].clone(),
+        raw,
+    }
+}
+
+priv fn starts(s: str, prefixes: str) -> bool {
+    for p in prefixes.split(" ") { if s.starts_with(p) { return true } }
+    false
+}
+
+priv fn ends(s: str, suffixes: str) -> bool {
+    for p in suffixes.split(" ") { if s.ends_with(p) { return true } }
+    false
+}
+
+priv fn in_domain(host: str, domain: str) -> bool { host == domain || host.ends_with(".$domain") }
+
+/// Whether a service wants its earlier reasoning back, and refuses a call that has none. Others often refuse fields
+/// that they do not know.
+priv fn chat_rules(cfg: std.json.Value, t: ChatTarget, items: Vec<std.json.Value>) -> ChatRules {
+    let details = items.find_index({ it => field(it, "provider") == CHAT && truthy(child(it, "details")) }).is_some()
+    let interleaved = details || ends(t.host, joined([
+        "deepseek.com moonshot.ai moonshot.cn kimi.ai kimi.com bigmodel.cn z.ai minimax.io minimax.cn minimaxi.com ",
+        "aliyuncs.com qwencloud.com",
+    ])) || matches(joined([
+        "^(?:deepseek-(?:reasoner|r\\d|v3\\.2|v[4-9]|flash)|kimi-k[2-9]|glm-(?:4\\.[5-9]|[5-9])|",
+        "minimax-m[2-9]|qwen[3-9]|qwq)",
+    ]), t.slug)
+    let fill = ends(t.host, "deepseek.com moonshot.ai moonshot.cn kimi.ai kimi.com bigmodel.cn z.ai")
+        || matches("^(?:deepseek-(?:reasoner|r\\d|v[4-9])|kimi-k[2-9]|glm-)", t.slug)
+    let setting = child(cfg, "send_reasoning")
+    let word = setting.as_str() ?? ""
+    let always = (setting.as_bool() ?? false) || word == "on" || word == "true" || word == "always"
+    let never = !(setting.as_bool() ?? true) || word == "off" || word == "false" || word == "never"
+    ChatRules {
+        send_reasoning: always || (!never && (interleaved || t.host.contains("openrouter.ai"))),
+        fill_empty: fill && !never,
+        mistral: t.host.ends_with("mistral.ai") || starts(t.slug, "mistral codestral devstral ministral pixtral"),
+    }
+}
+
+priv fn thinking(kind: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("type", text(kind))
+    o.finish()
+}
+
+/// The effort in the field that each service reads.
+priv fn chat_effort(mut o: std.json.Value, effort: str, t: ChatTarget) {
+    if effort.is_empty() { return }
+    let off = effort == "none" || effort == "off"
+    let host = t.host.clone()
+    let slug = t.slug.clone()
+    let level = text(effort)
+    let level_or_none = if off { text("none") } else { level.clone() }
+    let on_or_off = thinking(if off { "disabled" } else { "enabled" })
+    if host.contains("openrouter.ai") {
+        let r = std.json.object()
+        r.push("effort", level_or_none)
+        put(mut o, "reasoning", r.finish())
+    } else if host.ends_with(".mistral.ai") && slug.starts_with("deepseek-v4") {
+        put(mut o, "reasoning_effort", level_or_none)
+    } else if in_domain(host, "deepseek.com") || starts(slug, "deepseek-reasoner deepseek-v3.2 deepseek-v4") {
+        put(mut o, "thinking", on_or_off)
+        if !off && starts(slug, "deepseek-v4 deepseek-flash") { put(mut o, "reasoning_effort", level) }
+    } else if ends(host, "moonshot.ai moonshot.cn kimi.ai kimi.com") || starts(slug, "kimi-k2 kimi-k3") {
+        if slug.starts_with("kimi-k3") {
+            if !off { put(mut o, "reasoning_effort", level) }
+        } else if slug.starts_with("kimi-k2.7") {
+            put(mut o, "thinking", thinking("enabled"))
+        } else if starts(slug, "kimi-k2.5 kimi-k2.6") { put(mut o, "thinking", on_or_off) }
+    } else if ends(host, "bigmodel.cn z.ai") || starts(slug, "glm-4.5 glm-4.6 glm-4.7 glm-5") {
+        // GLM-5.3 and later always think, and refuse to be told not to.
+        let always = matches("^glm-(?:5\\.[3-9]|[6-9])", slug)
+        put(mut o, "thinking", if always { thinking("enabled") } else { on_or_off })
+        if !off && (always || slug.starts_with("glm-5.2")) { put(mut o, "reasoning_effort", level) }
+    } else if slug == "minimax-m4"
+        && (host == "api.minimax.io" || host == "api.minimax.cn" || host == "api.minimaxi.com") {
+        if "low medium high xhigh max".split(" ").contains(effort) { put(mut o, "reasoning_effort", level) }
+    } else if ends(host, "minimax.io minimax.cn minimaxi.com") || starts(slug, "minimax-m2 minimax-m3") {
+        if slug.starts_with("minimax-m3.1") {
+            if !off { put(mut o, "reasoning_effort", level) }
+        } else if slug.starts_with("minimax-m3") {
+            put(mut o, "thinking", thinking(if off { "disabled" } else { "adaptive" }))
+        }
+    } else if ends(host, "aliyuncs.com qwencloud.com") {
+        put(mut o, "enable_thinking", flag(!off))
+        if !off && starts(slug, "qwen3.8 qwen4") { put(mut o, "reasoning_effort", level) }
+    } else if host.ends_with("mistral.ai") || starts(slug, "mistral-large-4 mistral-medium-26 mistral-medium-3") {
+        if slug.starts_with("mistral-large-4") {
+            if !off { put(mut o, "reasoning_effort", level) }
+        } else if starts(slug, "mistral-medium-26 mistral-medium-3") { put(mut o, "reasoning_effort", level_or_none) }
+    } else if in_domain(host, "groq.com") && starts(slug, "gpt-oss qwen3") {
+        if !off { put(mut o, "reasoning_effort", level) }
+        if off && slug.starts_with("qwen3") { put(mut o, "reasoning_effort", text("none")) }
+    } else {
+        let google = in_domain(host, "generativelanguage.googleapis.com")
+        let known = starts(slug, joined([
+            "gemini-2.5 gemini-3 gemini-4 o1 o3 o4 gpt-5 gpt-6 grok-3-mini grok-4 qwen3 qwen4",
+        ]))
+        if (google || known) && !(off && google) { put(mut o, "reasoning_effort", level) }
+    }
+}
+
+/// OpenRouter passes the marks of what to keep in the cache on to Claude.
+priv fn mark_openrouter_cache(mut messages: Vec<std.json.Value>) {
+    for i in 0..messages.len() {
+        if i != 0 && i + 1 != messages.len() { continue }
+        let content = child(messages[i], "content")
+        let blocks = elements(content)
+        if content.is_str() && truthy(content) { blocks.push(text_part(content.as_str() ?? "")) }
+        if blocks.is_empty() { continue }
+        let last = blocks.len() - 1
+        if has(blocks[last], "cache_control") { continue }
+        put(mut blocks[last], "cache_control", thinking("ephemeral"))
+        put(mut messages[i], "content", list(blocks))
+    }
+}
+
+pub fn Agent.chat_body(a: Agent, stream_options: bool) -> std.json.Value {
+    let cfg = a.cfg.clone()
+    let t = chat_target(cfg)
+    let messages: Vec<std.json.Value> = [chat_message("system", text(a.prompt))]
+    for m in chat_messages(a.items, chat_rules(cfg, t, a.items)) { messages.push(m.clone()) }
+    if t.host.contains("openrouter.ai") && (t.raw.contains("anthropic/") || t.slug.starts_with("claude-")) {
+        mark_openrouter_cache(mut messages)
+    }
+    let tools: Vec<std.json.Value> = []
+    for spec in elements(tool_specs(a.user, a.interactive)) {
+        let tool = std.json.object()
+        tool.push("type", text("function"))
+        let f = std.json.object()
+        for k in ["name", "description", "parameters"] { f.push(k, child(spec, k)) }
+        tool.push("function", f.finish())
+        tools.push(tool.finish())
+    }
+    let stream = child(cfg, "stream").as_bool() ?? true
+    let b = std.json.object()
+    b.push("model", text(deployment(cfg)))
+    b.push("messages", list(messages))
+    b.push("tools", list(tools))
+    b.push("stream", flag(stream))
+    let o = b.finish()
+    if stream && stream_options {
+        let usage = std.json.object()
+        usage.push("include_usage", flag(true))
+        put(mut o, "stream_options", usage.finish())
+    }
+    if whole(cfg, "max_output_tokens") > 0 {
+        let named = if starts(t.slug, "o1 o3 o4 gpt-5 gpt-6") { "max_completion_tokens" } else { "max_tokens" }
+        put(mut o, named, child(cfg, "max_output_tokens"))
+    }
+    chat_effort(mut o, field(cfg, "reasoning_effort"), t)
+    // What the person set by hand wins.
+    let extra = child(cfg, "request_extra")
+    for k in keys_of(extra) { put(mut o, k, child(extra, k)) }
+    o
+}
+
+// ---- The reply ----
+
+/// A call that is arriving in pieces. `index` is the service's number for it, or the next free one.
+struct CallSlot { index: i64, id: str = "", name: str = "", arguments: str = "", extra: std.json.Value = .Null }
+
+/// Puts the pieces of calls together, also from services that leave out a call's number, repeat it or give no id.
+pub struct CallPieces {
+    slots: Vec<CallSlot> = [], by_index: Vec<(i64, u64)> = [], by_id: Vec<(str, u64)> = [], reused: Vec<i64> = [],
+    last: Option<u64> = .None,
+}
+
+priv fn whole_json(s: str) -> bool {
+    if s.trim().is_empty() { return false }
+    match try std.json.Value.parse(s) { .Ok(_) => true, .Err(_) => false }
+}
+
+priv fn index_of(v: std.json.Value) -> Option<i64> {
+    if v.as_i64() is .Some(n) { return .Some(n) }
+    let raw = v.as_str() ?? return .None
+    .Some(std.num.parse_i64(raw.trim()) catch { std.Malformed { .. } | std.Overflow { .. } => return .None })
+}
+
+priv fn slot_at(known: Vec<(i64, u64)>, index: i64) -> Option<u64> {
+    for (i, slot) in known { if i == index { return .Some(slot) } }
+    .None
+}
+
+priv fn slot_named(known: Vec<(str, u64)>, id: str) -> Option<u64> {
+    for (i, slot) in known { if i == id { return .Some(slot) } }
+    .None
+}
+
+priv fn CallPieces.set_index(mut c: CallPieces, index: i64, slot: u64) {
+    c.by_index.retain({ x => x.0 != index })
+    c.by_index.push((index, slot))
+}
+
+priv fn CallPieces.set_id(mut c: CallPieces, id: str, slot: u64) {
+    c.by_id.retain({ x => x.0 != id })
+    c.by_id.push((id.clone(), slot))
+}
+
+priv fn CallPieces.fresh(mut c: CallPieces, index: Option<i64>, id: str) -> u64 {
+    let next: i64 = 0
+    for s in c.slots { if s.index >= next { next = s.index + 1 } }
+    let at = c.slots.len()
+    c.slots.push(CallSlot { index: index ?? next })
+    if index is .Some(i) { c.set_index(i, at) }
+    if !id.is_empty() { c.set_id(id, at) }
+    at
+}
+
+priv fn CallPieces.pick(mut c: CallPieces, index: Option<i64>, id: str, name: str) -> u64 fails { Attempt } {
+    let again = match index { .Some(i) => c.reused.contains(i), .None => true }
+    // A piece without an id must not end up in another command that runs beside it.
+    if id.is_empty() && c.slots.len() > 1 && again {
+        let open: Vec<u64> = []
+        for i in 0..c.slots.len() {
+            let same = match index { .Some(n) => c.slots[i].index == n, .None => true }
+            if same && !whole_json(c.slots[i].arguments) { open.push(i) }
+        }
+        if open.len() > 1 {
+            fail .Cut { detail: "ambiguous tool-call continuation without a unique index or ID" }
+        }
+        if open.len() == 1 { return open[0] }
+    }
+    if index is .Some(i) {
+        if slot_at(c.by_index, i) is .Some(there) {
+            let its = c.slots[there].id.clone()
+            if !id.is_empty() && !its.is_empty() && id != its {
+                if !c.reused.contains(i) { c.reused.push(i) }
+                let slot = match slot_named(c.by_id, id) { .Some(s) => s, .None => c.fresh(index, id) }
+                c.set_index(i, slot)
+                return slot
+            }
+            if !id.is_empty() { c.set_id(id, there) }
+            return there
+        }
+        if !id.is_empty() {
+            if slot_named(c.by_id, id) is .Some(s) { c.set_index(i, s); return s }
+        }
+        return c.fresh(index, id)
+    }
+    if !id.is_empty() {
+        if slot_named(c.by_id, id) is .Some(s) { return s }
+        if c.last is .Some(l) {
+            if c.slots[l].id.is_empty() && name.is_empty() { c.set_id(id, l); return l }
+        }
+        return c.fresh(.None, id)
+    }
+    if c.last is .Some(l) {
+        let done = !name.is_empty() && !c.slots[l].name.is_empty() && whole_json(c.slots[l].arguments)
+        if !done { return l }
+    }
+    c.fresh(.None, "")
+}
+
+pub fn CallPieces.add(mut c: CallPieces, piece: std.json.Value) fails { Attempt } {
+    if !piece.is_object() { return }
+    let called = child(piece, "function")
+    let id = field(piece, "id")
+    let name = field(called, "name")
+    let at = c.pick(index_of(child(piece, "index")), id, name)?
+    c.last = .Some(at)
+    let s = c.slots[at].clone()
+    if !id.is_empty() { s.id = id }
+    s.name.push(name)
+    s.arguments.push(field(called, "arguments"))
+    let extra = call_extra(piece)
+    for k in keys_of(extra) {
+        if !s.extra.is_object() { s.extra = std.json.object().finish() }
+        let v = child(extra, k)
+        let old = child(s.extra, k)
+        if v.is_object() && old.is_object() {
+            for inner in keys_of(v) { put(mut old, inner, child(v, inner)) }
+            v = old
+        }
+        put(mut s.extra, k, v)
+    }
+    c.slots[at] = s
+}
+
+/// The fields of a call that only its service understands.
+priv fn call_extra(call: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    for k in keys_of(call) {
+        let own = k == "index" || k == "id" || k == "type" || k == "function"
+        if !own && !child(call, k).is_null() { o.push(k, child(call, k)) }
+    }
+    o.finish()
+}
+
+/// The calls in order, as transcript items. A call without an id gets one that the transcript does not have yet.
+pub fn CallPieces.finish(mut c: CallPieces, used: Vec<str>) -> Vec<std.json.Value> {
+    // Sorting keeps the order of arrival for equal numbers only when it is part of the key.
+    let order: Vec<(i64, u64)> = []
+    for i in 0..c.slots.len() { order.push((c.slots[i].index, i)) }
+    order.sort_by({ (x: (i64, u64), y: (i64, u64)) -> Ordering =>
+        if x.0 == y.0 { x.1.cmp(y.1) } else { x.0.cmp(y.0) }
+    })
+    let taken = used.clone()
+    for s in c.slots { if !s.id.is_empty() { taken.push(s.id.clone()) } }
+    let out: Vec<std.json.Value> = []
+    for n in 0..order.len() {
+        let s = c.slots[order[n].1].clone()
+        let id = s.id.clone()
+        if id.is_empty() {
+            let k = n
+            while taken.contains("call_$k") { k += 1 }
+            id = "call_$k"
+            taken.push(id.clone())
+        }
+        let o = std.json.object()
+        o.push("type", text("function_call"))
+        o.push("call_id", text(id))
+        o.push("name", text(s.name))
+        o.push("arguments", text(s.arguments))
+        if truthy(s.extra) { o.push("extra", s.extra) }
+        out.push(o.finish())
+    }
+    out
+}
+
+/// Adds streamed pieces of reasoning, such as OpenRouter's `reasoning_details`, to what came before.
+priv fn merge_details(mut all: Vec<std.json.Value>, more: std.json.Value) {
+    for piece in elements(more) {
+        if !piece.is_object() { continue }
+        let at = child(piece, "index").as_u64() ?? all.len()
+        if at >= all.len() || field(all[at], "type") != field(piece, "type") {
+            all.push(piece.clone())
+            continue
+        }
+        for k in keys_of(piece) {
+            let v = child(piece, k)
+            let grows = (k == "text" || k == "summary" || k == "data" || k == "signature") && v.is_str()
+            if grows { put(mut all[at], k, text("${field(all[at], k)}${field(piece, k)}")) }
+            if !grows && !v.is_null() { put(mut all[at], k, v) }
+        }
+    }
+}
+
+/// A reply that arrives as Chat Completions chunks.
+pub struct ChatStream {
+    used: Vec<str> = [], content: str = "", reasoning: str = "", details: Vec<std.json.Value> = [],
+    calls: CallPieces = CallPieces {}, usage: std.json.Value = .Null, model: str = "", finish: str = "",
+    refused: bool = false,
+}
+
+/// An error in the shape the rest of the program reads. Some services send a bare text.
+priv fn chat_failure(error: std.json.Value) -> Attempt {
+    let e = error.clone()
+    if !e.is_object() {
+        let m = std.json.object()
+        m.push("message", text(error.as_str() ?? error.encode()))
+        e = m.finish()
+    }
+    let code = child(e, "code")
+    if !truthy(code) { code = child(e, "type") }
+    let o = std.json.object()
+    o.push("error", e)
+    Attempt.Stream {
+        code: code.as_str() ?? (if truthy(code) { code.encode() } else { "" }),
+        body: o.finish().encode(),
+        retry_after: retry_ms(e),
+    }
+}
+
+/// Takes one chunk and returns the text that it adds to the reply.
+pub fn ChatStream.take(mut s: ChatStream, data: str) -> str fails { Attempt } {
+    let d = std.json.Value.parse(data) ?? .Null
+    if !d.is_object() { return "" }
+    if truthy(child(d, "error")) { fail chat_failure(child(d, "error")) }
+    if !field(d, "model").is_empty() { s.model = field(d, "model") }
+    if truthy(child(d, "usage")) { s.usage = child(d, "usage") }
+    let shown = ""
+    for choice in elements(child(d, "choices")) {
+        let delta = child(choice, "delta")
+        if truthy(child(delta, "refusal")) { s.refused = true }
+        merge_details(mut s.details, child(delta, "reasoning_details"))
+        let thought = field(delta, "reasoning_content")
+        s.reasoning.push(if thought.is_empty() { field(delta, "reasoning") } else { thought })
+        shown.push(field(delta, "content"))
+        for piece in elements(child(delta, "tool_calls")) { s.calls.add(piece)? }
+        if !field(choice, "finish_reason").is_empty() { s.finish = field(choice, "finish_reason") }
+    }
+    s.content.push(shown)
+    shown
+}
+
+/// The whole reply, at the end of the stream.
+pub fn ChatStream.reply(mut s: ChatStream, done: bool) -> std.json.Value fails { Attempt } {
+    if !done && s.finish.is_empty() { fail .Cut { detail: "the stream ended before its final chunk" } }
+    let calls = s.calls.finish(s.used)
+    chat_reply(s.content, s.reasoning, list(s.details.clone()), calls, s.usage, s.model, s.finish, s.refused)
+}
+
+priv fn chat_reply(content: str, reasoning: str, details: std.json.Value, calls: Vec<std.json.Value>,
+    usage: std.json.Value, model: str, finish: str, refused: bool) -> std.json.Value {
+    let output: Vec<std.json.Value> = []
+    if !reasoning.is_empty() || truthy(details) {
+        let o = std.json.object()
+        o.push("type", text("reasoning"))
+        o.push("provider", text(CHAT))
+        o.push("text", text(reasoning))
+        if truthy(details) { o.push("details", details) }
+        output.push(o.finish())
+    }
+    if !content.is_empty() {
+        let part = std.json.object()
+        part.push("type", text("output_text"))
+        part.push("text", text(content))
+        let o = std.json.object()
+        o.push("type", text("message"))
+        o.push("role", text("assistant"))
+        o.push("content", list([part.finish()]))
+        output.push(o.finish())
+    }
+    for call in calls { output.push(call.clone()) }
+    let cut = finish == "length"
+    let o = std.json.object()
+    o.push("model", if model.is_empty() { .Null } else { text(model) })
+    o.push("status", text(if cut { "incomplete" } else { "completed" }))
+    o.push("output", list(output))
+    o.push("usage", chat_usage(usage))
+    if cut {
+        let why = std.json.object()
+        why.push("reason", text("length"))
+        o.push("incomplete_details", why.finish())
+    }
+    if refused || finish == "content_filter" { o.push("refusal", thinking("refusal")) }
+    o.finish()
+}
+
+/// A reply that came whole, from a service that does not stream.
+pub fn chat_from_json(data: std.json.Value, used: Vec<str>) -> std.json.Value fails { Attempt } {
+    let choices = elements(child(data, "choices"))
+    let choice = if choices.is_empty() { std.json.Value.Null } else { choices[0].clone() }
+    let m = child(choice, "message")
+    if !m.is_object() || child(choice, "finish_reason").is_null() {
+        fail .Cut { detail: "the API returned an unfinished response: ${head(data.encode(), 500)}" }
+    }
+    let pieces = CallPieces {}
+    for call in elements(child(m, "tool_calls")) {
+        let called = child(call, "function")
+        pieces.slots.push(CallSlot {
+            index: 0, id: field(call, "id"), name: field(called, "name"), arguments: field(called, "arguments"),
+            extra: call_extra(call),
+        })
+    }
+    let thought = field(m, "reasoning_content")
+    if thought.is_empty() { thought = field(m, "reasoning") }
+    chat_reply(plain(child(m, "content")), thought, child(m, "reasoning_details"), pieces.finish(used),
+        child(data, "usage"), field(data, "model"), field(choice, "finish_reason"), truthy(child(m, "refusal")))
+}
+
+pub fn usage_of(input: u64, cached: u64, written: u64, output: u64, reasoning: u64) -> std.json.Value {
+    let i = std.json.object()
+    i.push("cached_tokens", count(cached))
+    i.push("cache_write_tokens", count(written))
+    let r = std.json.object()
+    r.push("reasoning_tokens", count(reasoning))
+    let o = std.json.object()
+    o.push("input_tokens", count(input))
+    o.push("input_tokens_details", i.finish())
+    o.push("output_tokens", count(output))
+    o.push("output_tokens_details", r.finish())
+    o.finish()
+}
+
+priv fn chat_usage(u: std.json.Value) -> std.json.Value {
+    let details = child(u, "prompt_tokens_details")
+    let cached = whole(details, "cached_tokens")
+    if cached == 0 { cached = whole(u, "prompt_cache_hit_tokens") }
+    let out = usage_of(whole(u, "prompt_tokens"), cached, whole(details, "cache_write_tokens"),
+        whole(u, "completion_tokens"), whole(child(u, "completion_tokens_details"), "reasoning_tokens"))
+    if child(u, "cost").is_number() { put(mut out, "cost_usd", child(u, "cost")) }
+    if child(u, "is_byok").as_bool() ?? false {
+        // With the person's own key, the router's fee alone is not what the call cost.
+        let upstream = child(child(u, "cost_details"), "upstream_inference_cost").as_f64()
+        put(mut out, "byok_cost_usd", match upstream {
+            .Some(x) => if x >= 0.0 { number(real(u, "cost") + x) } else { .Null },
+            .None => .Null,
+        })
+    }
+    out
+}
+
+/// The ids of the calls in a transcript.
+pub fn call_ids(items: Vec<std.json.Value>) -> Vec<str> {
+    [field(it, "call_id") for it in items if field(it, "type") == "function_call"]
+}

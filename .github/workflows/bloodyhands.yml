@@ -58,7 +58,9 @@ jobs:
         working-directory: blood
         run: |
           blood build compare.main -o /tmp/compare
-          python3 compare/compare.py /tmp/compare
+          python3 -m venv /tmp/python
+          /tmp/python/bin/pip install -q "anthropic>=1.13,<2"
+          /tmp/python/bin/python compare/compare.py /tmp/compare
       - name: Build and draw the window
         working-directory: blood
         run: |
@@ -118,6 +120,7 @@ jobs:
         run: |
           blood build compare.main -o compare.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install -q "anthropic>=1.13,<2"
           python compare/compare.py compare.exe
           exit $LASTEXITCODE
       - name: Build and draw the window

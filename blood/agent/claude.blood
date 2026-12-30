@@ -1,0 +1,395 @@
+/// Anthropic's Messages API. The transcript stays a list of Responses items: a request turns it into messages, and a
+/// reply is turned back into items. Thinking is kept whole, with its signature, because the API checks it.
+namespace agent
+
+pub const ANTHROPIC: str = "anthropic"
+pub const CLAUDE_BASE: str = "https://api.anthropic.com"
+pub const CLAUDE_VERSION: str = "2023-06-01"
+/// The most tokens of a reply when the settings name no limit: the model's own maximum.
+priv const MAX_TOKENS: u64 = 128000
+priv const OLD_MAX_TOKENS: u64 = 64000
+/// The API's limit of cache marks in a request, the automatic one included.
+priv const CACHE_MARKS: u64 = 4
+
+pub fn claude_base(cfg: std.json.Value) -> str {
+    let base = api_base(cfg)
+    if base.is_empty() { CLAUDE_BASE } else { base }
+}
+
+/// The model's name inside a gateway's: my-gateway-claude-opus-5-5 is claude-opus-5-5.
+priv fn claude_name(model: str) -> str {
+    let at = model.find("claude-") ?? 0
+    std.text.lower(model[at..model.len()])
+}
+
+/// Whether the model takes system messages in the middle of a conversation. Others get such notes as user text.
+priv fn takes_system(model: str) -> bool {
+    let name = claude_name(model)
+    starts(name, joined([
+        "claude-opus-5-5 claude-opus-5 claude-opus-4-8 claude-sonnet-5-5 claude-haiku-5-5 claude-fable-5-2 ",
+        "claude-fable-5-1 claude-fable-5 claude-mythos",
+    ])) || matches("^claude-(?:opus|sonnet|haiku|fable)-(?:[6-9]|\\d{2,})", name)
+}
+
+priv fn thinks_by_budget(model: str) -> bool {
+    starts(claude_name(model), joined([
+        "claude-haiku-4-5 claude-sonnet-4-5 claude-opus-4-5 claude-opus-4-1 claude-opus-4-0 claude-sonnet-4-0 ",
+        "claude-3",
+    ]))
+}
+
+struct Turn { role: str, blocks: Vec<std.json.Value> = [], note: str = "" }
+
+priv fn claude_text(t: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("type", text("text"))
+    o.push("text", text(t))
+    o.finish()
+}
+
+priv fn claude_image(url: str) -> std.json.Value {
+    let source = std.json.object()
+    let comma = url.find(";base64,") ?? 0
+    if url.starts_with("data:") && comma > 0 {
+        source.push("type", text("base64"))
+        source.push("media_type", text(url[5..comma].clone()))
+        source.push("data", text(url[comma + 8..url.len()].clone()))
+    } else {
+        source.push("type", text("url"))
+        source.push("url", text(url))
+    }
+    let o = std.json.object()
+    o.push("type", text("image"))
+    o.push("source", source.finish())
+    o.finish()
+}
+
+priv fn claude_blocks(content: std.json.Value) -> Vec<std.json.Value> {
+    if content.as_str() is .Some(s) { return if s.is_empty() { [] } else { [claude_text(s)] } }
+    let out: Vec<std.json.Value> = []
+    for part in elements(content) {
+        let url = image_url(part)
+        // The API refuses an empty text.
+        if !url.is_empty() { out.push(claude_image(url)) }
+        if url.is_empty() && !field(part, "text").is_empty() { out.push(claude_text(field(part, "text"))) }
+    }
+    out
+}
+
+/// The API takes ids of up to 64 letters, digits, "_" and "-". Other services' can hold more.
+priv fn claude_id(raw: str) -> str {
+    let clean = ""
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        if is_word(c) || c == '_' || c == '-' { clean.push(raw[i..i + 1]) } else { clean.push("_") }
+    }
+    if clean == raw && raw.len() <= 64 && !raw.is_empty() { return raw.clone() }
+    let stem = if clean.len() > 48 { clean[0..48].clone() } else { clean }
+    "${stem}_${sha256(raw)[0..12]}"
+}
+
+priv fn claude_call(it: std.json.Value) -> std.json.Value {
+    let input = std.json.Value.parse(field(it, "arguments")) ?? .Null
+    let o = std.json.object()
+    o.push("type", text("tool_use"))
+    o.push("id", text(claude_id(field(it, "call_id"))))
+    o.push("name", child(it, "name"))
+    o.push("input", if input.is_object() { input } else { std.json.object().finish() })
+    o.finish()
+}
+
+priv fn claude_result(it: std.json.Value) -> std.json.Value {
+    let output = child(it, "output")
+    let o = std.json.object()
+    o.push("type", text("tool_result"))
+    o.push("tool_use_id", text(claude_id(field(it, "call_id"))))
+    o.push("content", if output.is_str() { output } else { list(claude_blocks(output)) })
+    o.finish()
+}
+
+priv fn only_results(t: Turn) -> bool {
+    t.role == "user" && !t.blocks.is_empty()
+        && t.blocks.find_index({ b => field(b, "type") != "tool_result" }).is_none()
+}
+
+/// The transcript as messages of the Messages API.
+pub fn claude_messages(items: Vec<std.json.Value>, model: str) -> Vec<std.json.Value> {
+    let system = takes_system(model)
+    let turns: Vec<Turn> = []
+    for it in items {
+        let kind = field(it, "type")
+        let role = field(it, "role")
+        let last = if turns.is_empty() { Turn { role: "" } } else { turns[turns.len() - 1].clone() }
+        let from = "user"
+        let blocks: Vec<std.json.Value> = []
+        if kind == "reasoning" {
+            if field(it, "provider") != ANTHROPIC { continue }
+            from = "assistant"
+            blocks = [child(it, "block")]
+        } else if kind == "function_call" {
+            from = "assistant"
+            blocks = [claude_call(it)]
+        } else if kind == "function_call_output" {
+            blocks = [claude_result(it)]
+        } else if role == "developer" || role == "system" {
+            let note = plain(child(it, "content"))
+            // A system message only goes after a user message, and the next note joins it.
+            if system && last.role == "system" {
+                turns[turns.len() - 1].note = "${last.note}\n$note"
+                continue
+            }
+            if system && last.role == "user" {
+                turns.push(Turn { role: "system", note })
+                continue
+            }
+            if !note.is_empty() { blocks = [claude_text(note)] }
+        } else if role == "user" || role == "assistant" {
+            from = role.clone()
+            blocks = claude_blocks(child(it, "content"))
+        }
+        if blocks.is_empty() { continue }
+        let next = Turn { role: from, blocks }
+        // The results of calls that were made together go out together: some services refuse them apart.
+        if (next.role == "assistant" && last.role == "assistant") || (only_results(next) && only_results(last)) {
+            for b in next.blocks { turns[turns.len() - 1].blocks.push(b.clone()) }
+        } else { turns.push(next) }
+    }
+    let out: Vec<std.json.Value> = []
+    for i in 0..turns.len() {
+        let t = turns[i].clone()
+        let o = std.json.object()
+        if t.role == "system" {
+            // Anywhere but at the end or before a reply, the API refuses a system message.
+            let fits = i + 1 == turns.len() || turns[i + 1].role == "assistant"
+            o.push("role", text(if fits { "system" } else { "user" }))
+            o.push("content", text(t.note))
+        } else {
+            o.push("role", text(t.role))
+            o.push("content", list(t.blocks))
+        }
+        out.push(o.finish())
+    }
+    out
+}
+
+priv fn cacheable(m: std.json.Value) -> bool {
+    let blocks = child(m, "content")
+    if !blocks.is_array() || blocks.len() == 0 { return false }
+    let last = elements(blocks)[blocks.len() - 1].clone()
+    let kind = field(last, "type")
+    kind != "thinking" && kind != "redacted_thinking" && !has(last, "cache_control")
+}
+
+/// The messages that get a cache mark: where each of the last requests ended. The automatic mark caches the whole
+/// request, but after an edit of the transcript only an older mark still fits.
+pub fn cache_marks(ends: Vec<u64>, messages: Vec<std.json.Value>) -> Vec<u64> {
+    let sorted = ends.clone()
+    sorted.sort_by({ (x: u64, y: u64) -> Ordering => y.cmp(x) })
+    let out: Vec<u64> = []
+    for end in sorted {
+        if out.len() >= CACHE_MARKS - 1 || messages.len() < 2 { break }
+        // The last message has the automatic mark.
+        let after = std.num.min(end, messages.len() - 1)
+        while after > 0 && !cacheable(messages[after - 1]) { after -= 1 }
+        if after > 0 && !out.contains(after - 1) { out.push(after - 1) }
+    }
+    out
+}
+
+/// The session's counters with the end of this request, for the marks of the next ones.
+pub fn with_request_end(ends: std.json.Value, messages: u64) -> std.json.Value {
+    let all = elements(ends)
+    all.push(count(messages))
+    while all.len() > 3 { let _ = all.try_remove(0) }
+    list(all)
+}
+
+pub fn Agent.claude_body(a: Agent) -> std.json.Value {
+    let cfg = a.cfg.clone()
+    let model = field(cfg, "model")
+    let old = thinks_by_budget(model)
+    let messages = claude_messages(a.items, model)
+    let ends = [e.as_u64() ?? 0 for e in elements(child(a.meta, "request_ends"))]
+    for i in cache_marks(ends, messages) {
+        let blocks = elements(child(messages[i], "content"))
+        put(mut blocks[blocks.len() - 1], "cache_control", thinking("ephemeral"))
+        put(mut messages[i], "content", list(blocks))
+    }
+    let tools: Vec<std.json.Value> = []
+    for spec in elements(tool_specs(a.user, a.interactive)) {
+        let tool = std.json.object()
+        tool.push("name", child(spec, "name"))
+        tool.push("description", child(spec, "description"))
+        tool.push("input_schema", child(spec, "parameters"))
+        tool.push("eager_input_streaming", flag(true))
+        tools.push(tool.finish())
+    }
+    let most = whole(cfg, "max_output_tokens")
+    if most == 0 { most = if old { OLD_MAX_TOKENS } else { MAX_TOKENS } }
+    let o = std.json.object()
+    o.push("model", text(deployment(cfg)))
+    o.push("max_tokens", count(most))
+    o.push("system", text(a.prompt))
+    o.push("messages", list(messages))
+    o.push("tools", list(tools))
+    o.push("cache_control", thinking("ephemeral"))
+    let effort = field(cfg, "reasoning_effort")
+    if !old && (effort == "none" || effort == "off") {
+        o.push("thinking", thinking("disabled"))
+    } else if !old {
+        let t = thinking("adaptive")
+        if truthy(child(cfg, "reasoning_summary")) { put(mut t, "display", text("summarized")) }
+        o.push("thinking", t)
+        let config = std.json.object()
+        config.push("effort", text(if effort.is_empty() { "medium" } else { effort }))
+        o.push("output_config", config.finish())
+    }
+    if !(child(cfg, "parallel_tool_calls").as_bool() ?? true) {
+        let choice = thinking("auto")
+        put(mut choice, "disable_parallel_tool_use", flag(true))
+        o.push("tool_choice", choice)
+    }
+    o.push("stream", flag(true))
+    o.finish()
+}
+
+pub fn claude_needs_key(name: str) -> Attempt {
+    let need = if name.is_empty() {
+        "name the variable that holds the key for this address (\"api_key_env\")"
+    } else { "set $name" }
+    let e = thinking("authentication_error")
+    put(mut e, "message", text(need))
+    let o = std.json.object()
+    o.push("error", e)
+    Attempt.Status { status: 401, body: o.finish().encode(), retry_after: .None }
+}
+
+// ---- The reply ----
+
+/// A reply that arrives as events of the Messages API.
+pub struct ClaudeStream {
+    message: std.json.Value = .Null, blocks: Vec<std.json.Value> = [],
+    /// The JSON of each call's input, which arrives in pieces.
+    inputs: Vec<str> = [],
+    pub stopped: bool = false,
+}
+
+/// Takes one event and returns the text that it adds to the reply.
+pub fn ClaudeStream.take(mut s: ClaudeStream, event: str, data: str) -> str fails { Attempt } {
+    let d = std.json.Value.parse(data) ?? .Null
+    if !d.is_object() { return "" }
+    let kind = if has(d, "type") { field(d, "type") } else { event.clone() }
+    match kind {
+        "error" => fail chat_failure(child(d, "error")),
+        "message_start" => s.message = child(d, "message"),
+        "content_block_start" => {
+            s.blocks.push(child(d, "content_block"))
+            s.inputs.push("")
+        },
+        "content_block_delta" => {
+            let at = whole(d, "index")
+            if at >= s.blocks.len() { fail .Cut { detail: "a part of the reply has no beginning" } }
+            let delta = child(d, "delta")
+            let grown = match field(delta, "type") {
+                "text_delta" => "text",
+                "thinking_delta" => "thinking",
+                "signature_delta" => "signature",
+                "input_json_delta" => { s.inputs[at].push(field(delta, "partial_json")); "" },
+                _ => "",
+            }
+            if !grown.is_empty() {
+                put(mut s.blocks[at], grown, text("${field(s.blocks[at], grown)}${field(delta, grown)}"))
+            }
+            if grown == "text" { return field(delta, "text") }
+        },
+        "message_delta" => {
+            for k in keys_of(child(d, "delta")) { put(mut s.message, k, child(child(d, "delta"), k)) }
+            if has(d, "input_transformations") {
+                put(mut s.message, "input_transformations", child(d, "input_transformations"))
+            }
+            let usage = child(s.message, "usage")
+            if !usage.is_object() { usage = std.json.object().finish() }
+            for k in keys_of(child(d, "usage")) {
+                let v = child(child(d, "usage"), k)
+                if !v.is_null() { put(mut usage, k, v) }
+            }
+            put(mut s.message, "usage", usage)
+        },
+        "message_stop" => s.stopped = true,
+        _ => {},
+    }
+    ""
+}
+
+/// The whole reply. Without a reason to stop, the stream was cut.
+pub fn ClaudeStream.reply(mut s: ClaudeStream) -> std.json.Value fails { Attempt } {
+    let blocks: Vec<std.json.Value> = []
+    for i in 0..s.blocks.len() {
+        let b = s.blocks[i].clone()
+        if field(b, "type") == "tool_use" && !s.inputs[i].is_empty() { put(mut b, "input_json", text(s.inputs[i])) }
+        blocks.push(b)
+    }
+    let m = s.message.clone()
+    if m.is_object() { put(mut m, "content", list(blocks)) }
+    claude_from_json(m)?
+}
+
+/// A message of the API as a Responses reply.
+pub fn claude_from_json(m: std.json.Value) -> std.json.Value fails { Attempt } {
+    let stop = field(m, "stop_reason")
+    if stop.is_empty() { fail .Cut { detail: "the stream ended before message_stop (no stop_reason)" } }
+    let cut = stop == "max_tokens" || stop == "model_context_window_exceeded"
+    let output: Vec<std.json.Value> = []
+    for b in elements(child(m, "content")) {
+        let kind = field(b, "type")
+        let o = std.json.object()
+        if kind == "thinking" || kind == "redacted_thinking" {
+            // Without its signature, a thought cut off half-way would be refused in every later request.
+            if field(b, "signature").is_empty() && field(b, "data").is_empty() { continue }
+            o.push("type", text("reasoning"))
+            o.push("provider", text(ANTHROPIC))
+            o.push("block", b)
+        } else if kind == "text" {
+            if field(b, "text").is_empty() { continue }
+            let part = std.json.object()
+            part.push("type", text("output_text"))
+            part.push("text", child(b, "text"))
+            o.push("type", text("message"))
+            o.push("role", text("assistant"))
+            o.push("content", list([part.finish()]))
+        } else if kind == "tool_use" {
+            o.push("type", text("function_call"))
+            o.push("call_id", child(b, "id"))
+            o.push("name", child(b, "name"))
+            o.push("arguments", text(if has(b, "input_json") {
+                field(b, "input_json")
+            } else { child(b, "input").encode() }))
+            if cut || stop == "refusal" {
+                o.push("invalid", text(
+                    "the response was cut off before this call was complete; it was not run",
+                ))
+            }
+        } else { continue }
+        output.push(o.finish())
+    }
+    let u = child(m, "usage")
+    let read = whole(u, "cache_read_input_tokens")
+    let written = whole(u, "cache_creation_input_tokens")
+    let o = std.json.object()
+    o.push("model", child(m, "model"))
+    o.push("status", text(if cut { "incomplete" } else { "completed" }))
+    o.push("output", list(output))
+    o.push("usage", usage_of(whole(u, "input_tokens") + read + written, read, written, whole(u, "output_tokens"), 0))
+    let details = child(m, "stop_details")
+    if cut || stop == "refusal" {
+        let why = std.json.object()
+        why.push("reason", text(stop))
+        if truthy(details) { why.push("stop_details", details) }
+        o.push("incomplete_details", why.finish())
+    }
+    if stop == "refusal" { o.push("refusal", if truthy(details) { details } else { thinking("refusal") }) }
+    if truthy(child(m, "input_transformations")) {
+        o.push("input_transformations", child(m, "input_transformations"))
+    }
+    o.finish()
+}

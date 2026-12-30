@@ -151,7 +151,10 @@ pub fn Agent.call_model(mut a: Agent) -> Reply needs { agent.Machine } fails { M
             std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
             e => { failed = e; .None },
         }
-        if sent is .Some(resp) { return Reply { resp: resp.clone(), seconds: t.elapsed_ms().to_f64() / 1000.0 } }
+        if sent is .Some(resp) {
+            a.remember(resp)?
+            return Reply { resp: resp.clone(), seconds: t.elapsed_ms().to_f64() / 1000.0 }
+        }
         let last = ModelError.new(0, "")
         let after: Option<f64> = .None
         let reason = ""
@@ -201,6 +204,23 @@ pub fn Agent.call_model(mut a: Agent) -> Reply needs { agent.Machine } fails { M
         if retries >= limit { fail a.gave_up(move last)? }
         if !a.backoff(after ?? retry_delay(retries), reason, retries, last.status)? { fail a.gave_up(move last)? }
         retries += 1
+    }
+}
+
+/// Keeps what the next request to the same service needs to know.
+priv fn Agent.remember(mut a: Agent, resp: std.json.Value)
+    needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    for it in elements(child(resp, "output")) {
+        if field(it, "type") != "reasoning" { continue }
+        let thoughts = [field(part, "text") for part in elements(child(it, "summary"))]
+        thoughts.push(field(it, "text"))
+        thoughts.push(field(child(it, "block"), "thinking"))
+        for t in thoughts { if !t.trim().is_empty() { a.journal_text("reasoning", "text", t)? } }
+    }
+    if has(resp, "_no_stream_options") { put(mut a.meta, "no_stream_options", flag(true)) }
+    if api_of(a.cfg) is .Claude {
+        let sent = claude_messages(a.items, field(a.cfg, "model")).len()
+        put(mut a.meta, "request_ends", with_request_end(child(a.meta, "request_ends"), sent))
     }
 }
 
@@ -256,9 +276,13 @@ pub fn Agent.account(mut a: Agent, r: Reply) needs { std.sys.Clock, std.sys.Fs }
     let written = whole(child(u, "input_tokens_details"), "cache_write_tokens")
     let output = whole(u, "output_tokens")
     let reasoning = whole(child(u, "output_tokens_details"), "reasoning_tokens")
-    let rate = rates(a.cfg, input)
-    let known = truthy(rate) || child(u, "cost_usd").is_number()
-    let cost = real(u, "cost_usd")
+    // What a service reports for a call with the person's own key beats the price table, but not a price they set.
+    let own_key = has(u, "byok_cost_usd")
+    let reported = child(u, if own_key { "byok_cost_usd" } else { "cost_usd" })
+    let priced = truthy(child(a.cfg, "pricing_per_token")) || !own_key || !reported.is_number()
+    let rate = if priced { rates(a.cfg, input) } else { std.json.Value.Null }
+    let known = truthy(rate) || reported.is_number()
+    let cost = reported.as_f64() ?? 0.0
     if truthy(rate) {
         // Input tokens neither read from the cache nor written to it.
         let plain = if input > cached + written { input - cached - written } else { 0 }

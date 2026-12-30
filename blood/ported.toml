@@ -13,10 +13,11 @@ upstream = "src/freehand/runtime/agent.py"
 blood = ["agent/loop.blood", "agent/model.blood", "agent/session.blood", "agent/errors.blood", "agent/pricing.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
-# The OpenAI Responses API only.
+# The Responses, Chat Completions and Messages APIs. Every transcript is kept as Responses items, and other APIs get a
+# translation. Not ported yet: Copilot, Vertex AI, WebSocket steering, images from files and cache keep-alives.
 [[port]]
 upstream = "src/freehand/runtime/providers.py"
-blood = ["agent/responses.blood"]
+blood = ["agent/responses.blood", "agent/chat.blood", "agent/claude.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 [[port]]
