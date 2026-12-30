@@ -147,7 +147,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python app/turn_test.py ../out/bloodyhands.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ../out/bloodyhands.exe --headless-render ../out/window-windows.png --frames 5
+          # PowerShell waits for a program without a console only when something reads its output.
+          ../out/bloodyhands.exe --headless-render ../out/window-windows.png --frames 5 | Out-Host
           exit $LASTEXITCODE
       # On its own, so that a failure in the conversation does not hide one here.
       - name: Try MCP servers

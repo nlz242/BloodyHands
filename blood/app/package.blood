@@ -27,7 +27,8 @@ Package {
     ffi: Ffi {
         symbols: ["bloodyhands_*"]
         common: Link { c_sources: ["clip.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] }
-        windows: Link { libs: ["user32"] }
+        // Without this, Windows opens a console before the window.
+        windows: Link { libs: ["user32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
     windows: Windows { icon: "logo/bloodyhands.ico", product: "BloodyHands", description: "BloodyHands" }
 }
