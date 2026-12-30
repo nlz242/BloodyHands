@@ -36,7 +36,7 @@ upstream = "src/freehand/runtime/osutil.py"
 blood = ["agent/shell.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
-# Saved connections and the services known by name. Not ported: Vertex AI, Cloudflare's gateway, icons, and the
+# Saved connections and the services known by name. Not ported: Vertex AI, Cloudflare's gateway, and the
 # questions of the command line.
 [[port]]
 upstream = "src/freehand/connections.py"
@@ -109,17 +109,17 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 upstream = "src/freehand/web/app.js"
 blood = [
     "app/icons.blood", "app/view.blood", "app/chat.blood", "app/conversation.blood", "app/review.blood",
-    "app/ask.blood", "app/diff.blood", "app/connections.blood", "app/manage.blood", "app/usage.blood",
+    "app/ask.blood", "app/diff.blood", "app/connections.blood", "app/picks.blood", "app/manage.blood", "app/usage.blood",
     "app/keys.blood", "app/notify.blood",
 ]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
-# The Models, Workspaces and About pages. Icons of services and models, the list of models to offer, gateways and the retry settings are
+# The Models, Workspaces and About pages. The brand logos of services and models, gateways and the retry settings are
 # not ported. A model's own settings are edited one model at a time, and its limits are not filled in from the catalog:
 # the conversation finds them by itself when the box is empty.
 [[port]]
 upstream = "src/freehand/web/workbench.js"
-blood = ["app/connections.blood", "app/storage.blood", "app/about.blood"]
+blood = ["app/connections.blood", "app/picks.blood", "app/storage.blood", "app/about.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 [[port]]

@@ -26,6 +26,28 @@ pub struct Connection {
     pub key_name: str = "",
     /// The models that the person listed. Empty: ask the service.
     pub models: Vec<str> = [],
+    /// What the person chose to stand beside its name. None: the first letter of the name.
+    pub icon: Option<Icon> = .None,
+}
+
+/// One or two characters on a colour, "#rrggbb".
+pub struct Icon { pub text: str, pub color: str }
+
+/// The icons that upstream takes as well, which reads the same file.
+pub fn Icon.is_valid(i: Icon) -> bool {
+    let n = agent.char_count(i.text)
+    // Neither control characters nor those that show nothing.
+    for c in i.text.chars() {
+        if c < 32 || (c >= 127 && c < 160) || c == 0xad || (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e)
+            || (c >= 0x2060 && c <= 0x206f) || (c >= 0xe000 && c <= 0xf8ff) || c == 0xfeff { return false }
+    }
+    n >= 1 && n <= 2 && i.text.trim() == i.text && !has_space(i.text) && agent.matches("^#[0-9a-fA-F]{6}$$", i.color)
+}
+
+priv fn icon_of(c: std.json.Value) -> Option<Icon> {
+    let v = agent.child(c, "icon")
+    let i = Icon { text: agent.field(v, "text"), color: agent.field(v, "color") }
+    if v.is_object() && i.is_valid() { .Some(i) } else { .None }
 }
 
 pub fn Connection.provider(c: Connection) -> str {
@@ -172,6 +194,7 @@ pub fn connections(home: str) -> Connections needs { std.sys.Env, std.sys.Fs } f
             id: id.clone(), name: agent.field(c, "name"), signed_by: signed_by(home, config),
             key_name: key_name_of(config), config,
             models: [m.as_str() ?? "" for m in agent.elements(agent.child(c, "models")) if m.is_str()],
+            icon: icon_of(c),
         })
     }
     Connections { active: agent.field(data, "active_connection"), items }
@@ -309,17 +332,53 @@ pub fn remove(home: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError, 
     store(home, data)?
 }
 
+/// The names to save, each once. The limits are those of upstream, which reads the same file.
+pub fn clean_models(models: Vec<str>) -> Vec<str> fails { Refused } {
+    let kept: Vec<str> = []
+    let size: u64 = 2
+    for m in models {
+        let name = m.trim()
+        if name.is_empty() || kept.contains(name) { continue }
+        if agent.char_count(name) > 1000 { fail refuse("A model's name has at most 1000 characters.") }
+        for c in name.chars() { if c < 32 || c == 127 { fail refuse("A model's name must be a single line.") } }
+        size += agent.text(name).encode().len() + (if kept.is_empty() { 0 } else { 2 })
+        kept.push(name)
+    }
+    if kept.len() > 1000 { fail refuse("At most 1000 models can be chosen (got ${kept.len()}).") }
+    if size > 100000 { fail refuse("The list of models is too long to save.") }
+    kept
+}
+
 /// Saves the models to offer for a connection, or with none goes back to asking the service.
 pub fn set_models(home: str, id: str, models: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
     let data = with_connections(home)?
     let all = agent.child(data, "connections")
     let c = agent.child(all, id)
     if !c.is_object() { fail refuse("Connection not found.") }
-    let kept: Vec<str> = []
-    for m in models { if !m.trim().is_empty() && !kept.contains(m.trim()) { kept.push(m.trim()) } }
-    if kept.len() > 1000 { fail refuse("At most 1000 models can be listed (got ${kept.len()}).") }
+    let kept = clean_models(models)?
     if kept.is_empty() { c = agent.without(c, "models") } else {
         agent.put(mut c, "models", agent.list([agent.text(m) for m in kept]))
+    }
+    agent.put(mut all, id, c)
+    agent.put(mut data, "connections", all)
+    store(home, data)?
+}
+
+/// Saves the icon of a connection, or with none goes back to its first letter.
+pub fn set_icon(home: str, id: str, icon: Option<Icon>) needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let data = with_connections(home)?
+    let all = agent.child(data, "connections")
+    let c = agent.child(all, id)
+    if !c.is_object() { fail refuse("Connection not found.") }
+    match icon {
+        .Some(i) => {
+            if !i.is_valid() { fail refuse("An icon has one or two characters and a colour such as #2563eb.") }
+            let o = std.json.object()
+            o.push("text", agent.text(i.text))
+            o.push("color", agent.text(i.color))
+            agent.put(mut c, "icon", o.finish())
+        },
+        .None => c = agent.without(c, "icon"),
     }
     agent.put(mut all, id, c)
     agent.put(mut data, "connections", all)
@@ -340,12 +399,12 @@ pub fn session_settings(c: Connection, model: str) -> std.json.Value {
     out
 }
 
-/// The models that a connection's service offers now. Waits for the service, so call it outside the window's process.
+/// The models that a connection's service offers now, whatever the person chose of them. Waits for the service, so call
+/// it outside the window's process.
 pub fn models_of(home: str, c: Connection) -> agent.Offer
     needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll,
             std.sys.Process }
     fails { agent.Attempt, agent.SignInError, std.sys.IoError } {
-    if !c.models.is_empty() { return agent.Offer { names: c.models.clone() } }
     if c.provider() == agent.COPILOT { return agent.Offer { names: copilot_models(home)? } }
     let cfg = session_settings(c, "")
     if agent.plan_signs(cfg, home) {

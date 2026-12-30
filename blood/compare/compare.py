@@ -869,6 +869,36 @@ def compare_settings(binary):
     return "\n".join(problems) or None
 
 
+def compare_choices(binary):
+    """Which lists of chosen models and which icons of a connection are accepted, and what is saved of a list."""
+    from freehand import connections
+    from freehand.workbench import WorkbenchError
+    lists = [[], ["a", " b ", "a", "", "  "], ["a\nb"], ["a\x7fb"], ["x" * 1000], ["x" * 1001], ["é/ü"],
+             [f"m{i}" for i in range(1000)], [f"m{i}" for i in range(1001)], [f"m{i % 9}" for i in range(2000)],
+             [f"{i:0>990}" for i in range(100)], [f"{i:0>996}" for i in range(100)], [f"{i:0>997}" for i in range(100)]]
+    texts = ["", "A", "é", "AB", "ABC", " A", "A ", "a\n", "\x00", "\u00a0", "\u200b", "\u00ad", "\u202e", "\u2066", "\ue000", "\ufeff", "🦊", "🦊x", "漢字", "\x85", "\x7f"]
+    colors = ["#2563eb", "#2563EB", "#2563e", "2563eb0", "#2563eg", "#2563eb0", "red", ""]
+    icons = [{"text": t, "color": "#2563eb"} for t in texts] + [{"text": "A", "color": c} for c in colors]
+    cases = [{"models": x} for x in lists] + icons
+    file = Path(tempfile.mkdtemp(prefix="compare-")) / "choices.json"
+    file.write_text(json.dumps(cases), "utf-8")
+    out = subprocess.run([str(binary), "models-and-icons", str(file)], capture_output=True, encoding="utf-8",
+                         check=True).stdout
+    problems = []
+    for case, got in zip(cases, out.split("\n")[:-1], strict=True):
+        if "models" in case:
+            try:
+                want = connections.clean_models(case["models"])
+            except WorkbenchError:
+                want = "refused"
+            got = got if got == "refused" else json.loads(got)
+        else:
+            want, got = connections.valid_icon(case), got == "true"
+        if got != want:
+            problems.append(f"{json.dumps(case)[:80]}: python {str(want)[:80]}, blood {str(got)[:80]}")
+    return "\n".join(problems) or None
+
+
 def compare_limits(binary):
     """What is left of a ChatGPT plan, as a scripted Codex tells it. "manage" and the like are the page's own text."""
     problems = []
@@ -918,6 +948,7 @@ def compare_limits(binary):
 
 TABLES = {"sign-in": compare_sign_in, "copilot sign-in": compare_device_sign_in, "prices": compare_prices,
           "models": compare_models, "plan limits": compare_limits, "connection settings": compare_settings,
+          "chosen models and icons": compare_choices,
           "request bodies": compare_bodies, "questions": compare_questions}
 
 
