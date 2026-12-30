@@ -15,10 +15,10 @@ blood = ["agent/loop.blood", "agent/model.blood", "agent/session.blood", "agent/
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 # The Responses, Chat Completions and Messages APIs. Every transcript is kept as Responses items, and other APIs get a
-# translation. Not ported yet: WebSocket steering.
+# translation.
 [[port]]
 upstream = "src/freehand/runtime/providers.py"
-blood = ["agent/responses.blood", "agent/chat.blood", "agent/claude.blood"]
+blood = ["agent/responses.blood", "agent/chat.blood", "agent/claude.blood", "agent/steer.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 [[port]]

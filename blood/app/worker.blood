@@ -543,6 +543,7 @@ priv fn load(mut s: State) needs { std.sys.Clock, std.sys.Fs } {
     if s.current.is_empty() { return }
     let dir = session_dir(s.home, s.current)
     let working = s.is_working()
+    if !working { agent.release_messages(dir) }
     s.waiting = agent.waiting(dir)
     if !working && !s.waiting.is_empty() {
         for i in 0..s.waiting.len() {

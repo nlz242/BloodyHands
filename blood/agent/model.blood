@@ -3,7 +3,7 @@ namespace agent
 
 pub bundle agent.Machine = {
     http.Tls, http.HostLookup, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process,
-    std.sys.Random, std.sys.Stdio, std.tasks.Tasks
+    std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, std.tasks.Tasks
 }
 
 priv const RETRY_DELAY_S: f64 = 0.2
@@ -189,6 +189,8 @@ pub fn Agent.call_model(mut a: Agent) -> Reply needs { agent.Machine } fails { M
             std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
             e => { failed = e; .None },
         }
+        // Each response that a message was sent into counts, also when a later one failed.
+        for one in std.mem.replace(mut a.earlier, []) { a.account(Reply { resp: one.clone(), seconds: 0.0 })? }
         if sent is .Some(resp) {
             a.remember(resp)?
             return Reply { resp: resp.clone(), seconds: t.elapsed_ms().to_f64() / 1000.0 }
@@ -243,6 +245,12 @@ pub fn Agent.call_model(mut a: Agent) -> Reply needs { agent.Machine } fails { M
                     continue
                 }
             },
+        }
+        if retries >= limit && a.on_socket {
+            if after is .Some(wait) && !a.backoff(wait, reason, retries, last.status)? { fail a.gave_up(move last)? }
+            a.leave_socket(reason)?
+            retries = 0
+            continue
         }
         if retries >= limit { fail a.gave_up(move last)? }
         if !a.backoff(after ?? retry_delay(retries), reason, retries, last.status)? { fail a.gave_up(move last)? }

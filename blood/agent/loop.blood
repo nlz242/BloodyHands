@@ -303,6 +303,7 @@ pub fn Agent.run_turn(mut a: Agent) -> Outcome needs { agent.Machine } fails { s
         a.edited_pending = false
         a.edit_tail = []
         a.meta = without(a.meta, "rejected_compaction")
+        a.journal_steered()?
         a.account(r)?
         if truthy(counted) {
             put(mut counted, "tokens", child(a.meta, "last_context_tokens"))

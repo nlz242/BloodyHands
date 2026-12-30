@@ -1,0 +1,197 @@
+/// The Responses API over a WebSocket. A message that the person sends while the model writes goes into the running
+/// response instead of waiting for the next call: the service ends the response at the item it is at and goes on in a
+/// new one that has the message. Only the GPT-6 family at OpenAI has this.
+namespace agent
+
+/// The largest event that is taken in. A finished response comes as one.
+priv const SOCKET_MOST: u64 = 67_108_864
+priv const SOCKET_OPEN_MS: u64 = 15000
+priv const WORD_MS: u64 = 10000
+
+/// One reply over a socket: which response is running, and what was sent into it.
+priv struct Chain {
+    current: str = "",
+    sent: Vec<Waiting> = [],
+    accepted: Vec<Waiting> = [],
+    /// Messages that a response has taken in.
+    consumed: Vec<Waiting> = [],
+    items: Vec<std.json.Value> = [],
+    /// The responses that ended, the last one also here.
+    ended: Vec<std.json.Value> = [],
+}
+
+/// Why there is no socket to use. HTTP does the same but for the messages in between.
+/// With `once` that may pass: a refused sign-in or a busy service, whose own words only HTTP tells.
+struct NoSocket { why: str, once: bool = false }
+
+/// Whether this call goes over a socket. `mid_turn_steering` in config.json: "auto", or true or false for any service.
+fn Agent.steers(a: Agent) -> bool {
+    if !a.watched || a.summarizing || a.no_socket { return false }
+    if !(api_of(a.cfg) is .Responses) { return false }
+    let set = child(a.cfg, "mid_turn_steering")
+    if set.as_bool() is .Some(on) { return on }
+    let said = set.as_str() ?? "auto"
+    if said == "on" || said == "off" { return said == "on" }
+    let parts = std.text.lower(field(a.cfg, "model")).split("/")
+    let model = parts[parts.len() - 1].clone()
+    host_of(api_base(a.cfg)) == "api.openai.com" && matches("^gpt-(?:[6-9]|[0-9]{2,})(?:[.-]|$$)", model)
+}
+
+/// Goes back to HTTP for the rest of this turn.
+fn Agent.leave_socket(mut a: Agent, why: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    a.no_socket = true
+    a.on_socket = false
+    a.log("Falling back from WebSockets to HTTPS transport. ${head(why, 2000)}")?
+}
+
+fn socket_failure(e: http.WsConnError) -> str { std.text.show(e) }
+
+priv fn soon(ms: u64) -> u64 needs { std.sys.Clock } { http.read_deadline(std.sys.Clock.now(), ms) }
+
+/// One call over a socket. Responses that follow each other come back as one, with each message where it went in.
+fn Agent.send_socket(mut a: Agent, key: str, body: std.json.Value) -> std.json.Value
+    needs { agent.Machine } fails { Attempt, NoSocket } {
+    let (url, headers) = a.route(key, body)
+    headers.push(("Content-Type", "application/json"))
+    headers.push(("User-Agent", "bloodyhands/0.0.1"))
+    let config = http.WsDialConfig {
+        allow_insecure: true, allow_private_ips: true, connect_timeout_ms: SOCKET_OPEN_MS,
+        client: http.WsClientConfig { max_frame_bytes: SOCKET_MOST, max_message_bytes: SOCKET_MOST },
+    }
+    let at = if url.starts_with("http") { "ws${url[4..url.len()]}" } else { url }
+    a.on_socket = true
+    let ws = http.WsConn.connect(at, headers, .None, config) catch { e => {
+        let once = e is .Protocol(.BadUpgrade { status, .. }) && (status == 401 || status == 429 || status >= 500)
+        fail NoSocket { why: socket_failure(e), once }
+    } }
+    defer (move ws).close(http.WsClose.normal(), 200)
+    let ask = without(without(body, "stream"), "background")
+    put(mut ask, "type", text("response.create"))
+    ws.send_text(ask.encode(), soon(SOCKET_OPEN_MS)) catch { e => fail NoSocket { why: socket_failure(e) } }
+    let c = Chain {}
+    let made = try { a.follow(mut ws, mut c)? } catch { e => {
+        // The responses that ended are paid for, and what did not get an answer waits for the next call.
+        for one in c.ended { a.earlier.push(one.clone()) }
+        release_messages(a.home)
+        fail e
+    } }
+    a.steered = c.consumed
+    for m in a.steered { forget_held(a.home, m.id) }
+    release_messages(a.home)
+    made
+}
+
+/// Sends the messages that wait into the running response. One with a picture goes with the next call, and none may
+/// overtake it.
+priv fn Agent.steer(a: Agent, mut ws: http.WsConn, mut c: Chain) needs { agent.Machine } {
+    let all = [m.clone() for m in waiting(a.home) if !m.after && !m.held]
+    for m in all { if !m.pictures.is_empty() { return } }
+    for m in all {
+        if !hold_message(a.home, m.id) { continue }
+        let o = std.json.object()
+        o.push("type", text("response.steer"))
+        o.push("previous_response_id", text(c.current))
+        o.push("input", text(m.text))
+        // A socket that broke is noticed where it is read.
+        if (try ws.send_text(o.finish().encode(), soon(SOCKET_OPEN_MS))) is .Err(_) { return }
+        c.sent.push(m.clone())
+    }
+}
+
+/// Reads until the last response of the chain has ended.
+priv fn Agent.follow(mut a: Agent, mut ws: http.WsConn, mut c: Chain) -> std.json.Value
+    needs { agent.Machine } fails { Attempt } {
+    let idle = idle_limit(a.cfg)
+    // Any sign of life, and any that says something.
+    let (silent, quiet) = (std.time.Timer.start(), std.time.Timer.start())
+    let part = Assembly {}
+    let streaming = true
+    show_live(a, "", true)
+    loop {
+        if a.stopping() { fail .Cut { detail: "stopped" } }
+        if !c.current.is_empty() { a.steer(mut ws, mut c) }
+        let raw = ""
+        match try ws.next_event(soon(200)) {
+            .Ok(.Some(.Message(.Text(said)))) => { raw = said.clone(); quiet = std.time.Timer.start() },
+            .Ok(.Some(.Closed(_))) | .Ok(.None) => fail .Cut {
+                detail: "the WebSocket closed before the response finished",
+            },
+            .Ok(.Some(_)) => silent = std.time.Timer.start(),
+            .Err(.Transport(.Timeout {})) => {
+                // A finished reply does not wait long for word of a message; that one goes with the next call.
+                if !streaming && c.accepted.is_empty() && silent.elapsed_ms() > WORD_MS { return a.whole_chain(c) }
+                if silent.elapsed_ms() > idle { fail .Cut { detail: "the WebSocket stalled" } }
+                continue
+            },
+            .Err(e) => fail .Cut { detail: "the WebSocket closed before the response finished (${socket_failure(e)})" },
+        }
+        if raw.is_empty() {
+            if quiet.elapsed_ms() > idle * 4 { fail .Cut { detail: "only keep-alives and no reply data" } }
+            continue
+        }
+        silent = std.time.Timer.start()
+        let d = std.json.Value.parse(raw) ?? .Null
+        let kind = field(d, "type")
+        let ended = false
+        if kind == "response.steer.accepted" {
+            let first: Option<Waiting> = try c.sent.remove(0)
+            if first is .Some(m) { c.accepted.push(m.clone()) }
+        } else if kind == "response.steer.failed" {
+            // It stays with this process until the reply is there, and then waits again.
+            let _: Option<Waiting> = try c.sent.remove(0)
+        } else {
+            if kind == "response.created" {
+                if !c.current.is_empty() {
+                    for m in c.accepted {
+                        c.items.push(user_with(m.text, []))
+                        c.consumed.push(m.clone())
+                    }
+                    c.accepted = []
+                    show_live(a, "\n\n", false)
+                }
+                c.current = field(child(d, "response"), "id")
+                part = Assembly {}
+                streaming = true
+            }
+            part.take(kind, raw)?
+            if kind == "response.output_text.delta" { show_live(a, field(d, "delta"), false) }
+            if part.done is .Some(done) && streaming {
+                let whole = checked(done)?
+                for it in elements(child(whole, "output")) { c.items.push(it.clone()) }
+                c.ended.push(whole)
+                streaming = false
+                ended = true
+            }
+        }
+        if streaming || !(ended || kind.starts_with("response.steer.")) { continue }
+        let last = c.ended[c.ended.len() - 1].clone()
+        // The service does not go on after a command: what was sent into it waits for the next call.
+        let calls = false
+        for it in elements(child(last, "output")) { if field(it, "type") == "function_call" { calls = true } }
+        if !calls && !(c.sent.is_empty() && c.accepted.is_empty()) { continue }
+        return a.whole_chain(c)
+    }
+}
+
+/// The responses that ended as one, with the last one's status and usage. Those before it are counted by themselves.
+priv fn Agent.whole_chain(mut a: Agent, c: Chain) -> std.json.Value {
+    let n = c.ended.len()
+    if n == 0 { return .Null }
+    for i in 0..n - 1 { a.earlier.push(c.ended[i].clone()) }
+    let last = c.ended[n - 1].clone()
+    put(mut last, "output", list(c.items.clone()))
+    last
+}
+
+/// Tells the journal which messages went into the reply.
+fn Agent.journal_steered(mut a: Agent) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let all = a.steered.clone()
+    a.steered = []
+    for m in all {
+        let o = std.json.object()
+        o.push("text", text(m.text))
+        o.push("queued", flag(true))
+        o.push("steered", flag(true))
+        a.journal("user", o.finish())?
+    }
+}

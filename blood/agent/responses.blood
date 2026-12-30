@@ -409,6 +409,18 @@ pub fn Agent.send(mut a: Agent, key: str) -> std.json.Value needs { agent.Machin
     if api_of(a.cfg) is .Copilot { return a.ask_copilot()? }
     let body = a.request_body()
     if !(api_of(a.cfg) is .Chat) {
+        a.on_socket = false
+        if a.steers() {
+            let why = ""
+            let resp: Option<std.json.Value> = try { .Some(a.send_socket(key, body)?) } catch {
+                NoSocket { why: said, once } => { if !once { why = said }; .None },
+                e => fail e,
+            }
+            if resp is .Some(done) { return done.clone() }
+            // The journal of the turn does not depend on this line.
+            a.on_socket = false
+            if !why.is_empty() { let _ = try a.leave_socket(why) }
+        }
         let sent = std.time.Timer.start()
         let resp = a.post(key, body)?
         a.note_cached(body, resp, sent)

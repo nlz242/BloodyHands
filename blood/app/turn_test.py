@@ -21,6 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
 
+from fake_ws import FakeResponsesWS  # noqa: E402
 from fakes import FakeResponses, call, make_session, say  # noqa: E402
 
 EXE = str(Path(sys.argv[1]).resolve())
@@ -195,6 +196,28 @@ def stop_during_a_reply(tmp: Path):
     assert done(session)["status"] == "interrupted", done(session)
     finish.set()
     server.shutdown()
+
+
+def a_message_into_a_reply_that_breaks(tmp: Path):
+    """A response that ended is paid for, also when the one that has the message breaks off. The message is kept."""
+    api = FakeResponsesWS([{"output": [say("Half.")], "hold": True, "continue": [object()]},
+                           {"output": [say("Again.")], "hold": True, "continue": [say("Fine.")]}])
+    api.httpd.handle_error = lambda *_: None        # the fake cannot write object(), so it falls silent there
+    session = session_in(tmp, api.url)
+    config = json.loads(read(session / "config.json"))
+    (session / "config.json").write_text(json.dumps({**config, "mid_turn_steering": True,
+                                                      "stream_idle_timeout_ms": 1500}), encoding="utf-8")
+    turn = start(session, tmp / "home", "Talk")
+    assert api.holding.wait(20)
+    leave(session, "1", "Shorter")
+    assert turn.wait(60) == 0
+    assert done(session)["status"] == "replied", done(session)
+    assert [x["input"] for x in api.steers] == ["Shorter", "Shorter"] and not api.http, api.steers
+    meta = json.loads(read(session / ".state/meta.json"))
+    assert (meta["model_calls"], meta["input_tokens"]) == (3, 320), meta
+    assert json.dumps(json.loads(read(session / "transcript.json"))).count("Shorter") == 1
+    assert not list((session / ".state/inbox").iterdir())
+    api.close()
 
 
 def the_models_of_a_service(tmp: Path):
@@ -393,7 +416,8 @@ def undo_and_going_back(tmp: Path):
 
 for test in (the_models_of_a_service, a_turn_and_the_next, undo_and_going_back, what_a_folder_adds,
              messages_while_it_works, messages_after_a_stop, questions_for_the_person,
-             stop_while_it_asks, title_and_suggestion, stop_during_a_command, stop_during_a_reply):
+             stop_while_it_asks, title_and_suggestion, stop_during_a_command, stop_during_a_reply,
+             a_message_into_a_reply_that_breaks):
     # The names of tests can follow the program's, to run only those.
     if sys.argv[2:] and test.__name__ not in sys.argv[2:]:
         continue

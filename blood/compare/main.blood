@@ -1,4 +1,5 @@
-/// `compare.main run SESSION` works on the session's task.md. `compare.main submit SESSION MESSAGE...` sends messages.
+/// `compare.main run SESSION` works on the session's task.md. `compare.main submit SESSION MESSAGE...` sends messages,
+/// and `compare.main steer SESSION MESSAGE...` too, as from a window.
 /// `compare.main prices MODEL...` prints the rates of each model, and `models FILE` what changes in each of the file's
 /// {"cfg", "model"} for that model. `settings FILE` tells which of the file's connection settings are accepted, and
 /// `routes FILE` where a gateway sends each of its {"gateway", "model"}.
@@ -128,6 +129,8 @@ priv fn command(args: Vec<str>) -> u8
     a.log_to_stderr = true
     a.keys_home = home.clone()
     if args[0] == "run" { return a.run()? }
+    // A window follows this one, so messages that are left for it go into the running reply.
+    a.watched = args[0] == "steer"
     let _ = a.start()?
     for i in 2..args.len() {
         let end = a.submit(args[i])?

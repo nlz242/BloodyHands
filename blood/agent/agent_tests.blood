@@ -181,3 +181,17 @@ test "waiting messages are taken in order, by one side only" {
     assert next_message(home).is_none()
     }
 }
+
+test "a message that is on its way into a reply cannot be taken back, and waits again when no reply took it" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("inbox")?
+        defer std.test.TempDir.close_quiet(move t)
+        let home = t.path()
+        leave_message(home, Waiting { text: "one" })?
+        let id = waiting(home)[0].id.clone()
+        assert hold_message(home, id) && !hold_message(home, id) && !take_message(home, id)
+        assert waiting(home).len() == 1 && waiting(home)[0].held && waiting(home)[0].id == id
+        release_messages(home)
+        assert !waiting(home)[0].held && take_message(home, id) && waiting(home).is_empty()
+    }
+}
