@@ -38,6 +38,7 @@ pub fn icon_path(name: str) -> str {
         ]),
         "copy" => "M 9 9 L 19 9 L 19 19 L 9 19 L 9 9 M 5 15 L 5 5 L 15 5",
         "side" => "M 4 5 L 20 5 L 20 19 L 4 19 L 4 5 M 9.5 5 L 9.5 19",
+        "terminal" => "M 3 5 L 21 5 L 21 19 L 3 19 L 3 5 M 6 9 L 9 12 L 6 15 M 12 15 L 17 15",
         "folder" => "M 3 7 L 3 5 L 9 5 L 11 7 L 21 7 L 21 20 L 3 20 L 3 7",
         "refresh" => agent.joined([
             "M 20 5 L 20 10 L 15 10 M 20 10 C 18.84 6.46 15.41 4.19 11.7 4.52 C 8 4.84 5 7.67 4.48 11.35 C ",

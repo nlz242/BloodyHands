@@ -58,6 +58,9 @@ pub enum Msg {
     HintPick(u64)
     HintClose
     Skill(SkillMsg)
+    Terminal(terminals.Msg)
+    /// Moves the keyboard to the terminal, or back from it.
+    Settle
     Show(Shown)
     Up
     Down
@@ -99,6 +102,8 @@ pub enum Task {
     Skills
     SaveSkill { name: str, text: str }
     RemoveSkill(str)
+    /// Makes the conversation in view, which has no message yet.
+    Begin
 }
 
 pub struct State {
@@ -111,6 +116,9 @@ pub struct State {
     /// The page that the panel opens on.
     pub tab: Panel = .Files,
     pub files: Browser = Browser {},
+    pub terms: terminals.Terminals = terminals.Terminals {},
+    /// A terminal, and not a message, waits for its conversation.
+    pub shell_waits: bool = false,
     pub showing: Shown = .Running,
     /// The time, in seconds since 1970, for the ages in the lists.
     pub now: i64 = 0,
@@ -223,6 +231,7 @@ pub fn State.found(s: State) -> Vec<Found> {
     all.push(Found { group: act.clone(), title: "New conversation", note: "Start without a project", msg: .NewIn("") })
     all.push(Found { group: act.clone(), title: "Activity", note: "Side panel", msg: .Activity })
     all.push(Found { group: act.clone(), title: "Files", note: "Side panel", msg: .Panel(.Files) })
+    all.push(Found { group: act.clone(), title: "Terminal", note: "Ctrl+J", msg: .Terminal(.Toggle) })
     all.push(Found { group: act.clone(), title: "Show or hide the sidebar", note: "Ctrl+B", msg: .Sidebar })
     for i in 0..SECTIONS.len() {
         let (name, section) = SECTIONS[i]
@@ -298,7 +307,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Trust(yes) => {
             s.over = .None
             s.todo.push(.Trust { folder: s.place.clone(), yes })
-            update(mut s, .Send, mut cmds)
+            if s.shell_waits { s.todo.push(.Begin) } else { update(mut s, .Send, mut cmds) }
         },
         .HintUp => if s.hints.picked > 0 { s.hints.picked -= 1 },
         .HintDown => if s.hints.picked + 1 < s.hints.shown.len() { s.hints.picked += 1 },
@@ -340,6 +349,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(draft_id())
         },
         .Send => {
+            s.shell_waits = false
             let message = s.message()
             if message.is_empty() || s.is_working() { return }
             s.hints.shown = []
@@ -395,6 +405,16 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Panel(page) => s.show_panel(page),
         .TogglePanel => s.show_panel(if s.has_panel() { .None } else { s.tab }),
         .Files(m) => s.on_files(move m),
+        .Terminal(m) => {
+            s.over = .None
+            s.on_terminal(move m)
+        },
+        .Settle => {
+            if s.terms.focus is .Some(on) {
+                cmds.focus(if on { terminals.screen_id(dock_id()) } else { draft_id() })
+            }
+            s.terms.focus = .None
+        },
         .Show(which) => s.showing = which,
         .Up => if s.picked > 0 { s.picked -= 1 },
         .Down => if s.picked + 1 < s.found().len() { s.picked += 1 },
@@ -428,6 +448,11 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ToTrash(id) => {
             s.over = .None
             if s.working.contains(id) { s.notice = "Stop this conversation before you delete it."; return }
+            if s.terms.running(id) > 0 {
+                s.notice = "Close this conversation's terminals before you delete it."
+                return
+            }
+            s.terms.forget(id)
             s.todo.push(.ToTrash(id))
         },
         .Restore(id) => s.todo.push(.Restore(id)),

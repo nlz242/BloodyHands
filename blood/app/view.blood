@@ -9,7 +9,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.over is .None { shortcuts(mut v) }
         v.row("app", ui.Box { h: .Fill }) { mut v =>
             if s.sidebar { sidebar(s, k, mut v) }
-            v.col("main", ui.Box { h: .Fill }) { mut v => chat_page(s, k, mut v) }
+            v.col("main", ui.Box { h: .Fill }) { mut v => 
+                chat_page(s, k, mut v)
+                dock(s, mut v)
+            }
             if s.has_panel() { side_panel(s, k, mut v) }
         }
         match s.over {
@@ -32,6 +35,7 @@ pub fn shortcuts(mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'b' }, ctrl, .Sidebar)
     v.key(.Char { ch: ',' }, ctrl, .Settings(.General))
     v.key(.Char { ch: 'b' }, ui.Mods { cmd: true, opt: true }, .TogglePanel)
+    v.key(.Char { ch: 'j' }, ctrl, .Terminal(.Toggle))
     v.key(.Char { ch: '1' }, ui.Mods { opt: true }, .Panel(.Files))
     v.key(.Char { ch: '4' }, ui.Mods { opt: true }, .Activity)
 }

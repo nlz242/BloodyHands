@@ -45,6 +45,7 @@ pub enum Msg {
     /// The drawer's top edge is held, with the drawer's height then, and dragged so far down.
     Grab(f32)
     Drag(f32)
+    Drop
     Key { key: vt.Key, mods: vt.KeyMods, repeat: bool }
     Wheel { lines: f32, x: f32, y: f32, mods: vt.KeyMods }
     Copy
@@ -188,6 +189,7 @@ pub fn Terminals.update(mut t: Terminals, move msg: Msg) {
         },
         .Grab(h) => t.held = h,
         .Drag(dy) => t.height = if t.held - dy < 120.0 { 120.0 } else { t.held - dy },
+        .Drop => t.focus = .Some(true),
         .Key { key, mods, repeat } => {
             let action: vt.KeyAction = if repeat { .Repeat } else { .Press }
             let text = if key == .Char(' ') && !mods.ctrl && !mods.alt { " " } else { "" }
@@ -199,6 +201,8 @@ pub fn Terminals.update(mut t: Terminals, move msg: Msg) {
             // The next Ctrl+C is for the program again.
             if t.at(t.current) is .Some(i) {
                 t.tabs[i].pane.selection = .None
+                // The pane copies the selection back from its emulator at each output.
+                t.tabs[i].pane.term.clear_selection()
                 t.tabs[i].pane.dirty = true
             }
         },

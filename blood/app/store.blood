@@ -18,6 +18,8 @@ pub struct Settings {
     pub compact: bool = false,
     /// The size of conversation text, in pixels.
     pub size: u64 = 14,
+    /// The height of the terminal's drawer.
+    pub drawer: u64 = 260,
 }
 
 pub const FIRST_MODEL: str = "gpt-6-astra"
@@ -50,6 +52,8 @@ pub fn load_settings(home: str) -> Settings needs { std.sys.Fs } {
     s.compact = agent.field(v, "density") == "compact"
     let size = agent.whole(v, "font_size")
     for n in SIZES { if n == size { s.size = size } }
+    let drawer = agent.whole(v, "terminal_height")
+    if drawer >= 120 && drawer <= 4000 { s.drawer = drawer }
     s
 }
 
@@ -64,6 +68,7 @@ pub fn save_settings(home: str, s: Settings) needs { std.sys.Fs } fails { std.sy
     agent.put(mut v, "theme", agent.text(if s.light { "light" } else { "dark" }))
     agent.put(mut v, "density", agent.text(if s.compact { "compact" } else { "comfortable" }))
     agent.put(mut v, "font_size", agent.count(s.size))
+    agent.put(mut v, "terminal_height", agent.count(s.drawer))
     let _ = agent.write_json("$home/settings.json", v)?
 }
 
@@ -217,6 +222,15 @@ pub fn create_session(home: str, folder: str, title: str, s: Settings) -> Sessio
     info.push("interactive", agent.flag(true))
     let _ = agent.write_json("$dir/session.json", info.finish())?
     Session { id, title: title.clone(), folder, own, changed: std.time.wall_ns() / 1000000000, model: s.model.clone() }
+}
+
+/// Names a conversation that was made before its first message.
+pub fn name_session(home: str, id: str, title: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "${session_dir(home, id)}/session.json"
+    let info = json_at(path)
+    if !info.is_object() { return }
+    agent.put(mut info, "title", agent.text(title))
+    let _ = agent.write_json(path, info)?
 }
 
 /// Changes the model and effort of an open conversation, which its next turn reads.

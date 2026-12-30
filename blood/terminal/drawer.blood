@@ -46,13 +46,16 @@ priv fn line_font(size: f32) -> ui.Font {
 pub fn draw(t: Terminals, key: str, height: f32, mut v: ui.View<Msg>) {
     let ground = v.style(ui.Style { bg: .Some(ink(0x111113)), clip_children: true })
     v.col(key, ui.Box { h: .Fixed(height), style: ground }) { mut v =>
-        let grip = v.style(ui.Style { bg: .Some(ink(0x27272d)), hover_bg: .Some(ink(0x4f8cff)) })
-        v.rect("grip", ui.Box { h: .Fixed(4.0), style: grip })
+        let grip = v.style(ui.Style { hover_bg: .Some(ink(0x2b3a57)) })
+        let hair = v.style(ui.Style { bg: .Some(ink(0x27272d)) })
+        v.col("grip", ui.Box { h: .Fixed(5.0), style: grip }) { mut v =>
+            v.rect("edge", ui.Box { h: .Fixed(1.0), style: hair })
+        }
         v.on_drag { e =>
             match e.kind {
                 .Start => .Some(.Grab(height)),
-                .Move | .End => .Some(.Drag(e.y - e.start_y)),
-                .Cancel => .None,
+                .Move => .Some(.Drag(e.y - e.start_y)),
+                .End | .Cancel => .Some(.Drop),
             }
         }
         bar(t, mut v)

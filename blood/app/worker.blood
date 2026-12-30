@@ -25,6 +25,7 @@ pub struct Worker {
 pub fn Worker.open(mut w: Worker, mut s: State, home: str) needs { Files } {
     s.home = home.clone()
     s.settings = load_settings(home)
+    s.terms.height = s.settings.drawer.to_f64().to_f32()
     s.has_key = has_key(home, s.settings.api_base)
     s.now = std.time.wall_ns() / 1000000000
     s.sessions = sessions(home)
@@ -78,6 +79,10 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
                 load(mut s)
             }
         },
+        .Begin => if begin(mut s, s.place.clone(), "")? is .Some(_) {
+            s.shell_waits = false
+            s.terms.open = true
+        },
         .OpenFolder(path) => launch(path)?,
         .Files(f) => do_files(mut s, f)?,
         .Trust { folder, yes } => set_trust(s.home, folder, yes)?,
@@ -118,11 +123,9 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
     }
 }
 
-priv fn Worker.start(mut w: Worker, mut s: State, message: str, folder: str) needs { Files } fails { std.sys.IoError } {
-    if !has_key(s.home, s.active().api_base) && key_name(s.active().api_base) == "OPENAI_API_KEY" {
-        s.notice = "Add your OpenAI API key in Settings first."
-        return
-    }
+/// Makes the conversation in view when it is new, or names it when it has no name yet. Returns the message to
+/// send, where a command stands for its text, or nothing when the conversation cannot work.
+priv fn begin(mut s: State, folder: str, message: str) -> Option<str> needs { Files } fails { std.sys.IoError } {
     // Without a folder, the conversation gets one of its own.
     let place = agent.native(folder)
     let is_folder = try { if !place.is_empty() { std.sys.Fs.list(place)? }; true } catch {
@@ -130,25 +133,41 @@ priv fn Worker.start(mut w: Worker, mut s: State, message: str, folder: str) nee
     }
     if !is_folder {
         s.notice = "This folder cannot be opened: $folder"
-        return
+        return .None
     }
     if s.current.is_empty() && !place.is_empty() && trust(s.home, place).is_none() {
         s.over = .Trust
-        return
+        return .None
     }
     // The person's words stay in the box when they name a command that is not here.
     let sent = match expand(commands(s.home, place, s.is_trusted()), message) {
         .Ok(text) => text,
-        .Err(why) => { s.notice = why; return },
+        .Err(why) => { s.notice = why; return .None },
     }
+    let title = if message.is_empty() { "" } else { title_of(message) }
     if s.current.is_empty() {
-        let made = create_session(s.home, place, title_of(message), s.settings)?
+        let made = create_session(s.home, place, title, s.settings)?
         s.current = made.id.clone()
         s.chat = s.settings.clone()
         let all: Vec<Session> = [made]
         for x in s.sessions { all.push(x.clone()) }
         s.sessions = all
+    } else if !title.is_empty() {
+        for x in mut s.sessions {
+            if x.id != s.current || !x.title.is_empty() { continue }
+            name_session(s.home, x.id, title)?
+            x.title = title.clone()
+        }
     }
+    .Some(sent)
+}
+
+priv fn Worker.start(mut w: Worker, mut s: State, message: str, folder: str) needs { Files } fails { std.sys.IoError } {
+    if !has_key(s.home, s.active().api_base) && key_name(s.active().api_base) == "OPENAI_API_KEY" {
+        s.notice = "Add your OpenAI API key in Settings first."
+        return
+    }
+    let .Some(sent) = begin(mut s, folder, message)? else { return }
     let dir = session_dir(s.home, s.current)
     let pid = start_turn(dir, sent)?
     w.running.push(Running { id: s.current.clone(), pid, since_ms: w.clock.elapsed_ms() })

@@ -78,6 +78,21 @@ test "a program cannot put text on the clipboard" {
     assert t.copied.is_none()
 }
 
+test "after a copy, the next Ctrl+C is for the program" {
+    let t = opened()
+    t.take(0, std.bytes.of_str("hello"))
+    t.tabs[0].pane.term.set_selection(vt.Selection { anchor: vt.AbsPoint.new(0, 0), focus: vt.AbsPoint.new(0, 4), kind: .Char })
+    t.take(0, std.bytes.of_str(" "))
+    let _ = t.tick(1, .None, .None)
+    assert t.tabs[0].pane.selection.is_some()
+    t.update(.Copy)
+    assert t.copied == .Some("hello")
+    // More output must not bring the selection back.
+    t.take(0, std.bytes.of_str("world"))
+    let _ = t.tick(2, .None, .None)
+    assert t.tabs[0].pane.selection.is_none()
+}
+
 test "a paste is bounded, and marked for a program that asks" {
     let t = opened()
     t.todo = []
@@ -97,6 +112,10 @@ test "the drawer is dragged by its edge, within bounds" {
     t.update(.Drag(-40.0))
     t.update(.Drag(-100.0))
     assert t.height == 360.0
+    // The keyboard goes back to the shell.
+    t.focus = .None
+    t.update(.Drop)
+    assert t.focus == .Some(true)
     t.update(.Drag(900.0))
     assert t.height == 120.0
     t.update(.Grab(260.0))
