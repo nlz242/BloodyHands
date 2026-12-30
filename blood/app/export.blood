@@ -35,7 +35,8 @@ pub fn as_markdown(dir: str, x: Session) -> str needs { std.sys.Clock, std.sys.F
     let meta = json_at("$dir/.state/meta.json")
     let provider = agent.field(json_at("$dir/config.json"), "provider")
     let service = if provider.is_empty() { "openai-responses" } else { provider }
-    let out: Vec<str> = ["# ${x.label()}", "", "BloodyHands session `${x.id}` · ${x.folder} · $service ${x.model}", ""]
+    let out: Vec<str> = ["# ${x.label()}", "", "BloodyHands session `${x.id}` · ${x.folder} · $service ${x.model}",
+        ""]
     let fence = "````"
     let open = false
     let (turn, k) = (0u64, 0u64)
@@ -62,12 +63,24 @@ pub fn as_markdown(dir: str, x: Session) -> str needs { std.sys.Clock, std.sys.F
                 k += 1
                 let args = std.json.Value.parse(agent.field(r, "args")) ?? .Null
                 command = agent.field(args, "command")
+                if agent.field(r, "tool") == agent.ASKING {
+                    for q in agent.elements(agent.child(args, "questions")) {
+                        out.push("> ? The model asked: ${agent.field(q, "title")}\n")
+                    }
+                    continue
+                }
                 if command.is_empty() { out.push("`${agent.field(r, "tool")}` ${agent.field(r, "args")}\n") } else {
                     out.push("${fence}console\n$$ $command")
                     open = true
                 }
             },
             "tool_result" => {
+                if agent.field(r, "tool") == agent.ASKING {
+                    let got = agent.receipt(agent.field(r, "result"))
+                    if got.word == "Skipped" { out.push("## You\n\nSkipped the questions.\n") }
+                    for (_q, answer) in got.pairs { out.push("## You\n\n$answer\n") }
+                    continue
+                }
                 if !open { out.push("${fence}console") }
                 let path = "$dir/log/outputs/${output_name(turn, k)}.txt"
                 let raw = agent.unix_lines((agent.read_optional(path) catch { std.sys.IoError { .. } => .None }) ?? "")

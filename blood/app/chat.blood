@@ -71,7 +71,9 @@ priv fn talk(s: State, k: Look, mut v: ui.View<Msg>) {
     if s.is_working() {
         v.row("working", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             ui.kit.spinner(mut v, "spin", 13.0, k.p.muted)
-            let what = if s.stopping.contains(s.current) { "Stopping" } else { "Working" }
+            let what = if s.stopping.contains(s.current) { "Stopping" } else if s.form.is_waiting() {
+                "Waiting for your answer"
+            } else { "Working" }
             v.text_box("what", what, .Hug, .Hug, k.t13_muted)
         }
     }
@@ -104,6 +106,7 @@ priv fn composer_box(s: State, k: Look, mut v: ui.View<Msg>) {
                 one_line(mut v, "text", s.notice, k.problem)
             }
         }
+        question_card(s, k, mut v)
         queued(s, k, mut v)
         let fresh = s.current.is_empty()
         let st = v.style(ui.Style { radius: 16.0, bg: .Some(k.p.raised), border_w: 1.0,
@@ -114,11 +117,17 @@ priv fn composer_box(s: State, k: Look, mut v: ui.View<Msg>) {
             let hinting = !s.hints.shown.is_empty() && s.over is .None
             attachments(s, k, mut v)
             v.row("around", ui.Box { pad: room }) { mut v =>
-                draw_writer(mut v, "draft", "Ask anything, or describe a task", s.draft, s.writing(mut v), hinting, k) {
+                let offered = !s.suggestion.is_empty() && s.draft.text.is_empty() && !s.is_working()
+                let hint = if offered { "${s.suggestion}  (Tab)" } else { "Ask anything, or describe a task" }
+                draw_writer(mut v, "draft", hint, s.draft, s.writing(mut v), hinting, k) {
                     move act, top => .Write { act, top }
                 }
                 v.on_key(.Enter, ui.Mods {}, if hinting { .HintTake } else { .Send })
                 v.on_key(.Enter, ui.Mods { cmd: true }, .SendAfter)
+                if offered && !hinting {
+                    v.on_key(.Tab, ui.Mods {}, .Suggested(true))
+                    v.on_key(.Escape, ui.Mods {}, .Suggested(false))
+                }
                 if hinting {
                     v.on_key(.Tab, ui.Mods {}, .HintTake)
                     v.on_key(.Up, ui.Mods {}, .HintUp)
@@ -207,6 +216,8 @@ priv fn entry(s: State, e: Entry, i: u64, k: Look, mut v: ui.View<Msg>) {
             let label = if files.len() == 1 { "1 file changed" } else { "${files.len()} files changed" }
             chip(mut v, "chip", label, files, k, .Review(.Turn { commit: commit.clone(), to: to.clone() }))
         },
+        .Asked { word, titles } => asked_line(word, titles, k, mut v),
+        .Answered { pairs } => answered_bubble(pairs, k, mut v),
         .Edited { what, note } => edited_line(what, note, k, mut v),
         .Note { text } => v.text("note", text, k.t13_muted),
         .Problem { text } => v.text("problem", text, k.problem),

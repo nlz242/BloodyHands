@@ -234,6 +234,78 @@ def the_models_of_a_service(tmp: Path):
     assert "Nothing answers" in ask(base)["problem"], ask(base)
 
 
+def questions(session: Path) -> list:
+    raw = read(session / ".state/questions.json")
+    return json.loads(raw) if raw else []
+
+
+def questions_for_the_person(tmp: Path):
+    """The model goes on after one question and waits for the next; the window's answers reach it both ways."""
+    ask = {"questions": [{"title": "Which colour?", "options": ["red", "blue"]}]}
+    wait = {"questions": [{"title": "How big?"}], "append": True, "wait": True}
+    api = FakeResponses([[call("request_user_input", 1, **ask)], [call("request_user_input", 2, **wait)],
+                         [say("Thanks.")], [say("Again.")]])
+    session = session_in(tmp, api.url)
+    (session / "prompt.md").write_text("Tool: bash.\n")
+    turn = start(session, tmp / "home", "Begin")
+    wait_for("question", lambda: any(q["wait"] for q in questions(session)))
+    first, second = questions(session)
+    assert [q["title"] for q in first["questions"]] == ["Which colour?"] and not first["wait"], first
+    # What the window writes for a model that waits.
+    (session / ".state/questions.json").write_text(json.dumps([first, {**second, "answers": ["big, é"],
+                                                                       "state": "answered"}]))
+    assert turn.wait(60) == 0 and done(session)["summary"] == "Thanks.", done(session)
+    assert "Tools: bash, request_user_input." in api.requests[0]["instructions"]
+    assert "## Progress updates" in api.requests[0]["instructions"]
+    assert [t["name"] for t in api.requests[0]["tools"]] == ["bash", "request_user_input"]
+    told = [json.loads(i["output"]) for i in api.requests[-1]["input"] if i.get("type") == "function_call_output"]
+    assert told[0] == {"status": "pending", "request_id": first["id"]}, told
+    assert told[1]["answers"] == [{"question": "How big?", "answer": "big, é"}], told
+    # Nobody began to answer the first one.
+    assert questions(session) == []
+    (tmp / "home/settings.json").write_text(json.dumps({"request_user_input": False, "progress_updates": False}))
+    assert start(session, tmp / "home", "And now?").wait(60) == 0
+    assert [t["name"] for t in api.requests[-1]["tools"]] == ["bash"]
+    assert "Tool: bash." in api.requests[-1]["instructions"] and "Progress" not in api.requests[-1]["instructions"]
+    api.close()
+
+
+def stop_while_it_asks(tmp: Path):
+    api = FakeResponses([[call("request_user_input", 1, questions=[{"title": "Go on?"}], wait=True)], [say("No.")]])
+    session = session_in(tmp, api.url)
+    turn = start(session, tmp / "home", "Begin")
+    wait_for("question", lambda: questions(session))
+    (session / ".state/stop").write_text("")
+    assert turn.wait(20) == 0 and done(session)["status"] == "interrupted", done(session)
+    assert questions(session) == [] and len(api.requests) == 1
+    api.close()
+
+
+def title_and_suggestion(tmp: Path):
+    api = FakeResponses([[say("Done: the parser reads é.")], [say('**Title: "Fix the parser"**')], [say("Run the tests")]])
+    home, session = tmp / "home", tmp / "home/sessions/s1"
+    made = session_in(tmp, api.url)
+    session.parent.mkdir()
+    made.rename(session)
+    info = {"id": session.name, "title": "please fix the parser", "title_from": "message"}
+    (session / "session.json").write_text(json.dumps(info))
+    assert start(session, home, "please fix the parser").wait(60) == 0
+    before = {n: read(session / n) for n in ("transcript.json", "log/journal.jsonl", ".state/meta.json", "config.json")}
+    named = job(home, chore="Title", session=session.name)
+    assert named["text"] == "Fix the parser" and not named["problem"], named
+    assert json.loads(read(session / "session.json")) == {"id": session.name, "title": "Fix the parser"}
+    # A name stays.
+    assert job(home, chore="Title", session=session.name)["text"] == "" and len(api.requests) == 2
+    assert job(home, chore="Suggest", session=session.name)["text"] == "Run the tests"
+    assert job(home, chore="Suggest", session=session.name)["text"] == "" and len(api.requests) == 3
+    assert not any(r.get("tools") for r in api.requests[1:])
+    assert api.requests[2]["max_output_tokens"] == 512 and "Done: the parser reads é." in json.dumps(
+        api.requests[2], ensure_ascii=False)
+    assert before == {n: read(session / n) for n in before}
+    assert not list((home / "jobs").glob("*.aside"))
+    api.close()
+
+
 def job(home: Path, **question) -> dict:
     """What the window's Git and Changes pages ask for, each in a process of its own."""
     (home / "jobs").mkdir(exist_ok=True)
@@ -320,7 +392,8 @@ def undo_and_going_back(tmp: Path):
 
 
 for test in (the_models_of_a_service, a_turn_and_the_next, undo_and_going_back, what_a_folder_adds,
-             messages_while_it_works, messages_after_a_stop, stop_during_a_command, stop_during_a_reply):
+             messages_while_it_works, messages_after_a_stop, questions_for_the_person,
+             stop_while_it_asks, title_and_suggestion, stop_during_a_command, stop_during_a_reply):
     # The names of tests can follow the program's, to run only those.
     if sys.argv[2:] and test.__name__ not in sys.argv[2:]:
         continue

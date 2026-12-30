@@ -1,0 +1,270 @@
+/// The model's questions for the person, above the message box: one at a time, with its suggested answers and room for
+/// another one. The keyboard stays where it was when one arrives.
+namespace bloodyhands
+
+pub enum QuestionMsg {
+    /// Takes a suggested answer.
+    Pick(u64)
+    Type(ui.FieldChange)
+    /// To the question before, or the next one.
+    Turn(bool)
+    /// Goes on to the next question of its group, or sends the group's answers.
+    Next
+    Skip
+    Fold
+}
+
+pub enum QuestionTask {
+    /// The answers to a request, or None when the person skips it.
+    Answer { id: str, answers: Option<Vec<str>> }
+    /// Whether an answer has been begun, which keeps the question open past the end of the turn.
+    Draft { id: str, on: bool }
+}
+
+/// What was picked or typed for one question.
+pub struct Said { pub id: str, pub n: u64, pub picked: Option<u64> = .None, pub field: ui.TextField = ui.TextField {} }
+
+pub struct QuestionForm {
+    /// The open conversation's questions.
+    pub open: Vec<agent.Request> = [],
+    pub said: Vec<Said> = [],
+    /// The question in view: its request, and its place there.
+    pub id: str = "",
+    pub n: u64 = 0,
+    pub folded: bool = false,
+    /// How many questions each conversation waits with.
+    pub counts: Vec<(str, u64)> = [],
+    /// Requests whose answer is on its way.
+    pub sending: Vec<str> = [],
+}
+
+/// Every question that is open, in the order in which they are shown.
+priv fn QuestionForm.pages(f: QuestionForm) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    for r in f.open { for i in 0..r.questions.len() { out.push((r.id.clone(), i)) } }
+    out
+}
+
+priv fn QuestionForm.at(f: QuestionForm) -> u64 {
+    let all = f.pages()
+    for i in 0..all.len() { if all[i].0 == f.id && all[i].1 == f.n { return i } }
+    0
+}
+
+priv fn QuestionForm.request(f: QuestionForm, id: str) -> Option<agent.Request> {
+    for r in f.open { if r.id == id { return .Some(r.clone()) } }
+    .None
+}
+
+fn QuestionForm.entry(f: QuestionForm, id: str, n: u64) -> Said {
+    for x in f.said { if x.id == id && x.n == n { return x.clone() } }
+    Said { id: id.clone(), n }
+}
+
+fn QuestionForm.keep(mut f: QuestionForm, x: Said) {
+    f.said = [y.clone() for y in f.said if y.id != x.id || y.n != x.n]
+    f.said.push(x.clone())
+}
+
+/// The answer to one question so far, or "".
+fn QuestionForm.reply(f: QuestionForm, id: str, n: u64) -> str {
+    let x = f.entry(id, n)
+    let .Some(r) = f.request(id) else { return "" }
+    if x.picked is .Some(i) && i < r.questions[n].options.len() { return r.questions[n].options[i].clone() }
+    x.field.value.trim()
+}
+
+/// Whether there is an answer to any question of a request.
+priv fn QuestionForm.begun(f: QuestionForm, id: str) -> bool {
+    f.pages().any({ p => p.0 == id && !f.reply(id, p.1).is_empty() })
+}
+
+/// Takes the questions that are open now, and leaves the person where they are.
+pub fn QuestionForm.take(mut f: QuestionForm, all: Vec<agent.Request>) {
+    for r in all {
+        if f.request(r.id).is_some() || r.answers.is_empty() { continue }
+        // An answer that was taken back is there again.
+        for i in 0..std.num.min(r.questions.len(), r.answers.len()) {
+            let x = Said { id: r.id.clone(), n: i }
+            let options = r.questions[i].options.clone()
+            for j in 0..options.len() { if options[j] == r.answers[i] { x.picked = .Some(j) } }
+            if x.picked.is_none() { x.field.set(r.answers[i]) }
+            f.keep(x)
+        }
+    }
+    f.open = all.clone()
+    f.sending = [x.clone() for x in f.sending if f.request(x).is_some()]
+    let pages = f.pages()
+    if pages.is_empty() { f.id = ""; f.n = 0; f.folded = false; return }
+    if !pages.any({ p => p.0 == f.id && p.1 == f.n }) { f.id = pages[0].0.clone(); f.n = pages[0].1 }
+}
+
+pub fn QuestionForm.count_of(f: QuestionForm, id: str) -> u64 {
+    for (x, n) in f.counts { if x == id { return n } }
+    0
+}
+
+pub fn QuestionForm.count(mut f: QuestionForm, id: str, n: u64) {
+    f.counts = [(x.clone(), m) for (x, m) in f.counts if x != id]
+    if n > 0 { f.counts.push((id.clone(), n)) }
+}
+
+/// Whether the model does nothing until an answer comes.
+pub fn QuestionForm.is_waiting(f: QuestionForm) -> bool { f.open.any({ r => r.wait }) }
+
+pub fn State.on_question(mut s: State, move m: QuestionMsg) {
+    let id = s.form.id.clone()
+    let n = s.form.n
+    let .Some(r) = s.form.request(id) else { return }
+    if s.form.sending.contains(id) { return }
+    let begun = s.form.begun(id)
+    match move m {
+        .Pick(i) => s.form.keep(Said { id: id.clone(), n, picked: .Some(i) }),
+        .Type(change) => {
+            let x = s.form.entry(id, n)
+            let _ = x.field.apply_change(change)
+            // Moving the caret takes no choice away.
+            if !x.field.value.is_empty() { x.picked = .None }
+            s.form.keep(x)
+        },
+        .Turn(on) => s.turn_question(on),
+        .Fold => s.form.folded = !s.form.folded,
+        .Skip => {
+            s.form.sending.push(id.clone())
+            s.todo.push(.Question(.Answer { id: id.clone(), answers: .None }))
+            return
+        },
+        .Next => {
+            if s.form.reply(id, n).is_empty() { return }
+            if n + 1 < r.questions.len() { s.turn_question(true); return }
+            let all = [s.form.reply(id, i) for i in 0..r.questions.len()]
+            if all.any({ x => x.is_empty() }) { return }
+            s.form.sending.push(id.clone())
+            s.todo.push(.Question(.Answer { id: id.clone(), answers: .Some(all) }))
+            return
+        },
+    }
+    let now = s.form.begun(id)
+    if now != begun { s.todo.push(.Question(.Draft { id, on: now })) }
+}
+
+priv fn State.turn_question(mut s: State, on: bool) {
+    let all = s.form.pages()
+    let i = s.form.at()
+    if (on && i + 1 >= all.len()) || (!on && i == 0) { return }
+    let next = all[if on { i + 1 } else { i - 1 }].clone()
+    s.form.id = next.0
+    s.form.n = next.1
+}
+
+/// Reads the questions of the open conversation.
+pub fn read_questions(mut s: State) needs { std.sys.Fs } {
+    let all = if s.current.is_empty() { [] } else { agent.open_questions(session_dir(s.home, s.current)) }
+    let n: u64 = 0
+    for r in all { n += r.questions.len() }
+    s.form.count(s.current.clone(), n)
+    s.form.take(all)
+}
+
+/// Counts what a conversation that is not in view waits with. Returns whether there is more than before.
+pub fn count_questions(mut s: State, id: str) -> bool needs { std.sys.Fs } {
+    let n: u64 = 0
+    for r in agent.open_questions(session_dir(s.home, id)) { n += r.questions.len() }
+    let before = s.form.count_of(id)
+    s.form.count(id, n)
+    n > before
+}
+
+// ---- drawing
+
+pub fn question_card(s: State, k: Look, mut v: ui.View<Msg>) {
+    let f = s.form
+    let .Some(r) = f.request(f.id) else { return }
+    let pages = f.pages()
+    let i = f.at()
+    let q = r.questions[f.n].clone()
+    let reply = f.reply(f.id, f.n)
+    let sending = f.sending.contains(f.id)
+    let st = v.style(ui.Style { radius: 14.0, bg: .Some(k.p.raised), border_w: 1.0, border: .Some(k.p.hair),
+        pad: ui.Insets.xy(16.0, 12.0) })
+    v.col("question", ui.Box { gap: 6.0, style: st }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(26.0), gap: 6.0, align: .Center }) { mut v =>
+            if f.folded { one_line(mut v, "brief", q.title, k.t13_strong) } else {
+                v.text_box("kicker", "Question", .Hug, .Hug, k.t12_muted)
+                if pages.len() > 1 { v.text_box("place", "· ${i + 1} / ${pages.len()}", .Hug, .Hug, k.t12_faint) }
+                let note = if r.wait { "Waiting for your answer." } else if s.is_working() {
+                    "Still working. Answer when you can."
+                } else { "Answer to continue from here." }
+                one_line(mut v, "note", "· $note", k.t12_faint)
+                if pages.len() > 1 {
+                    icon_button(mut v, "back", "back", 26.0, "Previous question", false, k, .Question(.Turn(false)))
+                    icon_button(mut v, "next", "chev", 26.0, "Go to next question", false, k, .Question(.Turn(true)))
+                }
+            }
+            let label = if f.folded { "Show question" } else { "Hide question" }
+            icon_button(mut v, "fold", if f.folded { "up" } else { "down" }, 26.0, label, false, k, .Question(.Fold))
+        }
+        if f.folded { return }
+        v.text("title", q.title, k.t16_strong)
+        v.spacer("gap", .Fixed(1.0), .Fixed(2.0))
+        let x = f.entry(f.id, f.n)
+        for j in 0..q.options.len() {
+            let on = x.picked == .Some(j)
+            let row = v.style(ui.Style { radius: 8.0, hover_bg: .Some(k.p.hover), pad: ui.Insets.xy(8.0, 7.0),
+                bg: if on { .Some(k.p.strong) } else { .None } })
+            v.row_at("option", j, ui.Box { gap: 10.0, align: .Center, style: row }) { mut v =>
+                v.on_click(.Question(.Pick(j)))
+                let mark = v.style(ui.Style { radius: 6.0, bg: .Some(if on { k.p.accent } else { k.p.fill }) })
+                let b = ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: mark }
+                v.row("mark", b) { mut v =>
+                    if on { icon(mut v, "check", "check", 13.0, rgb(0xffffff)) } else {
+                        v.text_box("n", "${j + 1}", .Hug, .Hug, k.t12_muted)
+                    }
+                }
+                v.text("text", q.options[j], k.t14)
+            }
+        }
+        let hint = if q.options.is_empty() { "Type your answer…" } else { "Something else…" }
+        let box = field_style(mut v, x.field.value.is_empty(), k)
+        // Named by its question, so that the next one does not take over its caret.
+        v.text_field("own-${f.id}-${f.n}", hint, x.field, ui.FieldSpec { style: box }) { move c =>
+            Msg.Question(.Type(move c))
+        }
+        v.on_key(.Enter, ui.Mods {}, .Question(.Next))
+        v.on_key(.Escape, ui.Mods {}, .Question(.Fold))
+        v.row("foot", ui.Box { gap: 8.0, align: .Center, justify: .End }) { mut v =>
+            let many = r.questions.len() > 1
+            let last = f.n + 1 == r.questions.len()
+            if sending { v.text_box("sending", "Sending…", .Hug, .Hug, k.t13_muted) }
+            push_button(mut v, "skip", if many { "Skip all" } else { "Skip" }, .Quiet, k, .Question(.Skip))
+            let label = if !last { "Next" } else if many { "Send answers" } else { "Send answer" }
+            let kind: Kind = if reply.is_empty() { .Quiet } else { .Primary }
+            push_button(mut v, "send", label, kind, k, .Question(.Next))
+        }
+    }
+    v.spacer("under-question", .Fixed(1.0), .Fixed(8.0))
+}
+
+/// What the model asked, as a step of the conversation.
+priv fn asked_line(word: str, titles: Vec<str>, k: Look, mut v: ui.View<Msg>) {
+    v.col("asked", ui.Box { gap: 4.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        v.text("word", word, k.t13_muted)
+        for i in 0..titles.len() { v.row_ix(i, ui.Box {}) { mut v => v.text("title", titles[i], k.t13_soft) } }
+    }
+}
+
+/// The person's answers, each under its question.
+priv fn answered_bubble(pairs: Vec<(str, str)>, k: Look, mut v: ui.View<Msg>) {
+    v.row("answered", ui.Box { justify: .End }) { mut v =>
+        let st = v.style(ui.Style { radius: 16.0, bg: .Some(k.p.strong), pad: ui.Insets.xy(15.0, 9.0) })
+        v.col("bubble", ui.Box { w: .Hug, max_w: 600.0, gap: 8.0, style: st }) { mut v =>
+            for i in 0..pairs.len() {
+                v.col_ix(i, ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+                    v.text_box("question", pairs[i].0, .Hug, .Hug, k.t13_muted)
+                    if !pairs[i].1.is_empty() { v.text_box("answer", pairs[i].1, .Hug, .Hug, k.body) }
+                }
+            }
+            if !pairs.any({ p => !p.1.is_empty() }) { v.text_box("skipped", "Skipped", .Hug, .Hug, k.body) }
+        }
+    }
+}

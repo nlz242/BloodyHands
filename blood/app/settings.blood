@@ -119,12 +119,6 @@ priv fn setting(mut v: ui.View<Msg>, key: str, title: str, note: str, k: Look, c
     }
 }
 
-/// Stands where FreeHand has a switch that this port has nothing behind yet.
-priv fn later(mut v: ui.View<Msg>, k: Look) {
-    let st = v.style(ui.Style { radius: 8.0, bg: .Some(k.p.fill), pad: ui.Insets.xy(10.0, 5.0) })
-    v.row("later", ui.Box { w: .Hug, style: st }) { mut v => v.text_box("text", "Not yet", .Hug, .Hug, k.t12_muted) }
-}
-
 priv fn general(s: State, k: Look, mut v: ui.View<Msg>) {
     card(mut v, "commands", k) { mut v =>
         setting(mut v, "run", "Commands", agent.joined([
@@ -132,21 +126,30 @@ priv fn general(s: State, k: Look, mut v: ui.View<Msg>) {
             "restore, such as a Git repository.",
         ]), k) { _v => () }
     }
+    heading(mut v, "h1", "Conversation", k)
+    v.text("lede1", "For every conversation, from its next turn on.", k.t13_muted)
+    card(mut v, "talk", k) { mut v =>
+        let set = s.settings.clone()
+        let all: Vec<(str, str, Talk, bool)> = [
+            ("Progress updates", "Get brief progress updates while the model works.", .Updates, set.updates),
+            ("Proactive questions", "Let the model ask you questions while it works.", .Asks, set.asks),
+            ("Automatic titles", "Name a conversation after its first reply, with one small call to its model.",
+                .Titles, set.titles),
+            ("Next question", "Suggest a follow-up after each reply. Nothing is sent automatically.", .Suggests,
+                set.suggests),
+        ]
+        for i in 0..all.len() {
+            if i > 0 { line(mut v, "line-$i", k) }
+            setting(mut v, "talk-$i", all[i].0, all[i].1, k) { mut v =>
+                switch(mut v, "on", all[i].0, all[i].3, k, .Talk(all[i].2))
+            }
+        }
+    }
     heading(mut v, "h0", "Notifications", k)
     card(mut v, "notices", k) { mut v =>
         let note = "A notification, while you are in another window or conversation"
         setting(mut v, "ready", "When a reply is ready", note, k) { mut v =>
             switch(mut v, "on", "When a reply is ready", s.settings.notify, k, .Notify(!s.settings.notify))
-        }
-    }
-    heading(mut v, "h1", "In FreeHand, not here yet", k)
-    card(mut v, "missing", k) { mut v =>
-        setting(mut v, "progress", "Progress updates", "Brief updates while work goes on", k) { mut v =>
-            later(mut v, k)
-        }
-        line(mut v, "l1", k)
-        setting(mut v, "next", "Next question", "A suggested next message after a reply", k) { mut v =>
-            later(mut v, k)
         }
     }
 }

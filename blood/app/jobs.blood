@@ -22,6 +22,8 @@ pub enum Chore {
     Branch,
     /// Records the end of a turn whose process was ended before it could.
     Close,
+    /// Asks the conversation's model for a title, and for what the person may write next.
+    Title, Suggest,
 }
 
 @derive(std.Json)
@@ -126,7 +128,8 @@ pub fn do_job(name: str) -> u8 needs { agent.Machine } {
 
 pub fn carry_out(home: str, j: Job) -> Answer needs { agent.Machine } {
     try {
-        if !(j.chore is .Status | .Summary | .FilePatch | .CommitPatch | .Act) { settle(session_dir(home, j.session))? }
+        let apart = j.chore is .Status | .Summary | .FilePatch | .CommitPatch | .Act | .Title | .Suggest
+        if !apart { settle(session_dir(home, j.session))? }
         match j.chore {
             .Status => Answer { status: .Some(gitflow.git_status(j.folder)?) },
             .Summary => Answer { sum: .Some(gitflow.summary(j.folder, true)?) },
@@ -141,6 +144,8 @@ pub fn carry_out(home: str, j: Job) -> Answer needs { agent.Machine } {
             .Preview => preview(home, j),
             .Rewind => rewind(home, j)?,
             .Branch => branch(home, j)?,
+            .Title => Answer { text: name_it(home, j.session)? },
+            .Suggest => Answer { text: suggest(home, j.session)? },
             .Close => {
                 close_turn(session_dir(home, j.session), j.folder)
                 Answer {}

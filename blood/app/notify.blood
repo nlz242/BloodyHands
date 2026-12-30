@@ -34,6 +34,14 @@ priv fn notify_script() -> str {
     ], "; ")
 }
 
+/// Tells the person that a model asks them something, in a conversation that they do not look at.
+pub fn tell_asked(mut s: State, id: str) needs { Files } {
+    if !count_questions(mut s, id) || !s.settings.notify { return }
+    let title = if s.session(id) is .Some(x) { x.label() } else { return }
+    if s.away { let _ = try notify(title, "The model has a question for you."); return }
+    s.say("“${agent.head(title, 60)}” has a question for you", "Open", .Some(.Open(id.clone())))
+}
+
 /// Tells the person that a turn ended in a conversation.
 pub fn tell_done(mut s: State, id: str) needs { Files } {
     let good = agent.field(json_at("${session_dir(s.home, id)}/.state/done.json"), "status") != "error"

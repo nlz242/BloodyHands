@@ -83,6 +83,12 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
             let dir = session_dir(s.home, s.current)
             for m in s.waiting {
                 if m.id != id { continue }
+                if m.text.starts_with("Reply to ") && agent.take_message(dir, id) {
+                    // An answer goes back to its question, not to the box.
+                    if !agent.reopen_question(dir, m.text)? { s.give_back(m.text, []) }
+                    read_questions(mut s)
+                    continue
+                }
                 if !take_back(mut s, dir, m) { s.notice = "The model has read this message already." }
             }
             s.waiting = agent.waiting(dir)
@@ -167,13 +173,19 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
         .Paste | .Copy(_) => (),
         .Job(j) => w.begin(mut s, j)?,
         .Manage(t) => do_manage(mut s, t)?,
+        .Question(t) => w.answer(mut s, t)?,
+        .NoSuggestion => {
+            let dir = session_dir(s.home, s.current)
+            save_suggestion(dir, agent.whole(json_at("$dir/.state/meta.json"), "turn"), "")?
+        },
         .OpenSite(url) => open_site(url)?,
     }
 }
 
 /// Makes the conversation in view when it is new, or names it when it has no name yet. Returns the message to
 /// send, where a command stands for its text, or nothing when the conversation cannot work.
-priv fn begin(mut s: State, folder: str, message: str, title: str) -> Option<str> needs { Files } fails { std.sys.IoError } {
+priv fn begin(mut s: State, folder: str, message: str, title: str) -> Option<str>
+    needs { Files } fails { std.sys.IoError } {
     // Without a folder, the conversation gets one of its own.
     let place = agent.native(folder)
     let is_folder = try { if !place.is_empty() { std.sys.Fs.list(place)? }; true } catch {
@@ -194,15 +206,18 @@ priv fn begin(mut s: State, folder: str, message: str, title: str) -> Option<str
     }
     if s.current.is_empty() {
         let made = create_session(s.home, place, title, s.settings, s.run_on())?
-        s.current = made.id.clone()
+        let made_id = made.id.clone()
+        s.current = made_id.clone()
         s.chat = Settings { link: s.links.active.clone(), ..s.settings.clone() }
         let all: Vec<Session> = [made]
         for x in s.sessions { all.push(x.clone()) }
         s.sessions = all
+        if !title.is_empty() { mark_first_line(s.home, made_id)? }
     } else if !title.is_empty() {
         for x in mut s.sessions {
             if x.id != s.current || !x.title.is_empty() { continue }
             name_session(s.home, x.id, title)?
+            mark_first_line(s.home, x.id)?
             x.title = title.clone()
         }
     }
@@ -214,6 +229,7 @@ priv fn Worker.start(mut w: Worker, mut s: State, message: str, folder: str) nee
         s.notice = "${c.name}: ${missing(c)}. Open Models in Settings first."
         return
     }
+    w.drop_suggestions(s, w.clock.elapsed_ms())
     let title = if !message.is_empty() { title_of(message) } else if s.attached.is_empty() { "" } else {
         s.attached[0].name.clone()
     }
@@ -228,6 +244,53 @@ priv fn Worker.start(mut w: Worker, mut s: State, message: str, folder: str) nee
     if s.panel is .Files { s.list_files() }
     // Shown at once; the journal has it a moment later.
     s.entries.push(.User { text: sent, pictures: [agent.picture_path(dir, p) for p in pictures] })
+}
+
+/// Gives the person's answers to the model: it waits for them, or gets them as a message.
+priv fn Worker.answer(mut w: Worker, mut s: State, t: QuestionTask) needs { Files } fails { std.sys.IoError } {
+    let dir = session_dir(s.home, s.current)
+    match t {
+        .Draft { id, on } => agent.note_draft(dir, id, on)?,
+        .Answer { id, answers } => {
+            let working = s.is_working()
+            let words = agent.answer_question(dir, id, answers, working) catch {
+                agent.BadQuestion { why } => { s.notice = why; "" },
+                std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
+            }
+            if words.is_empty() { () } else if working {
+                agent.leave_message(dir, agent.Waiting { text: words })?
+                s.waiting = agent.waiting(dir)
+            } else {
+                let pid = start_turn(dir, words, [])?
+                w.running.push(Running { id: s.current.clone(), pid, since_ms: w.clock.elapsed_ms() })
+                s.working.push(s.current.clone())
+                s.follow = true
+            }
+            read_questions(mut s)
+        },
+    }
+}
+
+/// Asks beside the conversation for its title, and for a suggestion while the person looks at it.
+priv fn after_reply(mut s: State, id: str) needs { std.sys.Fs } {
+    if s.settings.titles && !s.named.contains(id) && has_first_line(s.home, id) {
+        // Once: a try that failed would only cost again.
+        s.named.push(id.clone())
+        s.todo.push(.Job(Job { chore: .Title, session: id.clone() }))
+    }
+    if s.settings.suggests && id == s.current && !s.has_message() && s.form.open.is_empty() {
+        s.todo.push(.Job(Job { chore: .Suggest, session: id.clone() }))
+    }
+}
+
+/// Ends a suggestion that is no longer wanted.
+priv fn Worker.drop_suggestions(w: Worker, s: State, before_ms: u64) needs { std.sys.Fs } {
+    for x in w.jobs {
+        if !(x.job.chore is .Suggest) || x.since_ms > before_ms { continue }
+        let state = "${aside_dir(s.home, x.job.session)}/.state"
+        // Without the folder it has not begun, or has ended.
+        if std.sys.Fs.exists(state) ?? false { let _ = try std.sys.write_text("$state/stop", "") }
+    }
 }
 
 /// The message with its files, and its pictures as the session `dir` keeps them.
@@ -277,6 +340,7 @@ priv fn Worker.poll(mut w: Worker, mut s: State) needs { Files } fails { std.sys
     if s.links.is_busy() { hear_links(mut s, w.clock.elapsed_ms()) }
     if !w.jobs.is_empty() { w.collect(mut s)? }
     let now = w.clock.elapsed_ms()
+    if now > SUGGEST_MS { w.drop_suggestions(s, now - SUGGEST_MS) }
     let left: Vec<Running> = []
     for r in w.running {
         let dir = session_dir(s.home, r.id)
@@ -284,8 +348,11 @@ priv fn Worker.poll(mut w: Worker, mut s: State) needs { Files } fails { std.sys
             kill_turn(dir, r.pid)?
         }
         let done = std.sys.Fs.exists("$dir/.state/done.json")?
+        if r.id != s.current || s.away { tell_asked(mut s, r.id) }
         // The lock is only tried when the end was not reported, because trying it could turn away the process itself.
+        // It may also have ended since the first look.
         let lost = !done && now > r.since_ms + START_MS && !busy(dir)
+            && !(std.sys.Fs.exists("$dir/.state/done.json")?)
         if !done && !lost {
             left.push(Running { id: r.id.clone(), ..r })
             continue
@@ -307,9 +374,13 @@ priv fn Worker.poll(mut w: Worker, mut s: State) needs { Files } fails { std.sys
             }
         }
         if done && r.stop_ms == 0 { tell_done(mut s, r.id) }
+        if r.id != s.current { let _ = count_questions(mut s, r.id) }
         if r.id != s.current { s.set_unread(r.id, true); continue }
         if s.away { s.set_unread(r.id, true) }
         load(mut s)
+        if done && r.stop_ms == 0 && agent.field(json_at("$dir/.state/done.json"), "status") == "replied" {
+            after_reply(mut s, r.id)
+        }
         let why = if done { ended(dir) } else { "The agent stopped unexpectedly. Send a message to continue." }
         if !why.is_empty() { s.notice = why }
     }
@@ -381,6 +452,11 @@ pub fn State.take_answer(mut s: State, j: Job, move a: Answer) {
             s.todo.push(.Refresh)
             s.todo.push(.Manage(.Show(a.text.clone())))
         },
+        // Without a title, the conversation keeps its first line.
+        .Title => for x in mut s.sessions {
+            if x.id == j.session && !a.text.is_empty() { x.title = a.text.clone() }
+        },
+        .Suggest => if j.session == s.current && !s.is_working() { s.suggestion = a.text.clone() },
         .Close => if j.session == s.current { s.read_changes(); s.todo.push(.Load) },
         _ => {
             if j.session != s.current { return }
@@ -447,7 +523,11 @@ priv fn load(mut s: State) needs { std.sys.Clock, std.sys.Fs } {
         s.chat.link = ""
         for c in s.links.all { if c.address() == plain_address(s.chat.api_base) { s.chat.link = c.id.clone() } }
     }
+    read_questions(mut s)
     let meta = json_at("$dir/.state/meta.json")
+    s.suggestion = if working || !s.settings.suggests { "" } else {
+        suggestion_after(dir, agent.whole(meta, "turn"))
+    }
     s.room = context_note(agent.whole(meta, "last_context_tokens"), agent.window_of(config, meta))
     if s.panel is .Context { read_inside(mut s) }
     let known = agent.child(meta, "cost_known").as_bool() ?? false

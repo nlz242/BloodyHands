@@ -233,3 +233,27 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 upstream = "src/freehand/export.py"
 blood = ["app/export.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# Reminders to say how the work goes.
+[[port]]
+upstream = "src/freehand/runtime/progress.py"
+blood = ["agent/progress.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# What the agent asks the person, and the answers. The window draws them in app/questions.blood.
+[[port]]
+upstream = "src/freehand/questions.py"
+blood = ["agent/questions.blood", "app/questions.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# The suggested next message.
+[[port]]
+upstream = "src/freehand/suggestions.py"
+blood = ["app/asides.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+# Names that conversations get after their first exchange.
+[[port]]
+upstream = "src/freehand/session.py"
+blood = ["app/asides.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"

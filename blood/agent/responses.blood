@@ -207,7 +207,7 @@ pub fn tool_specs(user: str, interactive: bool) -> std.json.Value {
 
 /// The tools that a request offers: none when it asks for a summary.
 pub fn Agent.tools(a: Agent) -> std.json.Value {
-    if a.summarizing { list([]) } else { tool_specs(a.user, a.interactive) }
+    if a.summarizing { list([]) } else { a.all_tools() }
 }
 
 /// The kind of service that a session talks to.

@@ -6,6 +6,8 @@ pub enum Then {
     /// The title of a conversation, and the name of a project.
     Title(str), Project(str)
     Trash(str)
+    /// Suggestions for the next message.
+    Suggest
 }
 
 /// One question. With a `hint` it has a box to type in, whose text goes to the part of the request that `into` names.
@@ -72,6 +74,11 @@ pub fn State.on_ask(mut s: State, move m: AskMsg) {
                 .Title(id) => s.todo.push(.Manage(.Name { id: id.clone(), title: typed })),
                 .Project(path) => s.renamed_project(path, typed),
                 .Trash(id) => s.discard(id),
+                .Suggest => {
+                    s.settings.suggests = true
+                    s.over = .Settings
+                    s.todo.push(.SaveLook)
+                },
                 .Git(asked) => {
                     let r = asked.clone()
                     if !a.hint.is_empty() {

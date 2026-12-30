@@ -16,6 +16,8 @@ pub struct Agent {
     pub user: str = "",
     /// Whether a person is talking to the agent, rather than a script running it.
     pub interactive: bool = false,
+    /// Whether questions to the person reach them, as they do from a window.
+    pub answers: bool = false,
     pub log_to_stderr: bool = false,
     /// The folder with auth.json, where saved keys are; "" when only the environment holds keys.
     pub keys_home: str = "",
@@ -211,6 +213,13 @@ pub fn Agent.load_config(mut a: Agent) needs { std.sys.Fs } fails { std.sys.IoEr
 pub fn Agent.load_prompt(mut a: Agent) needs { std.sys.Fs } fails { std.sys.IoError } {
     let raw = read_optional("${a.home}/prompt.md")? ?? "You are a coding agent.\n"
     a.prompt = raw.replace("{transcript_path}", native("${a.home}/transcript.json")).replace("{image_part}", IMAGE_PART)
+    if a.may_ask() {
+        let at = a.prompt.find("Tool: bash.") ?? a.prompt.len()
+        if at < a.prompt.len() {
+            a.prompt = "${a.prompt[0..at]}Tools: bash, $ASKING.${a.prompt[at + 11..a.prompt.len()]}"
+        }
+    }
+    if child(a.cfg, "progress_updates").as_bool() ?? false { a.prompt = "${a.prompt}${progress_prompt()}" }
 }
 
 pub fn Agent.save_transcript(mut a: Agent, good: bool) needs { std.sys.Fs } fails { std.sys.IoError } {

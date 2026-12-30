@@ -223,6 +223,9 @@ SCENARIOS = {
                                         [say("Done ✓")]]),
     "messages from a person": dict(messages=["Hi, naïve 🙂 test", "And \"again\"\n\tplease"], fake=[
         [call("bash", 1, command="echo one", description="Print one")], [say("first")], [say("second")]]),
+    "progress updates": dict(config={"progress_updates": True}, fake=[
+        *[[call("bash", k, command=f"echo {k}")] for k in range(12)], [say("Half way."), call("bash", 20, command="ls")],
+        *[[call("bash", k, command=f"echo {k}")] for k in range(30, 48)], [say("ok")]]),
     "command results": dict(fake=[
         [call("bash", 1, command="printf 'no newline'"), call("bash", 2, command="true"),
          call("bash", 3, command="echo out; echo err >&2; exit 3"), call("bash", 4, command="printf '\\xff\\xfe bad'"),
@@ -665,6 +668,43 @@ def compare_bodies(binary):
     return None
 
 
+def compare_questions(binary):
+    """The tool for questions, and what the model is told after each call that does not wait for the person."""
+    from freehand import questions
+    one = {"questions": [{"title": "Which one?", "options": ["a", "b é"]}]}
+    calls = [
+        one, one, {"questions": [{"title": "Another?"}]}, {**one, "append": True},
+        {"questions": [{"title": "Third?"}, {"title": "Fourth?", "options": []}], "append": True, "wait": False},
+        {"request_id": "0123456789ab", "wait": True}, {"request_id": "0123456789ab"}, {"request_id": " ", "wait": True},
+        {"request_id": "x", "wait": True, "questions": []}, {}, {"questions": []}, {"questions": [{}] * 4},
+        {"questions": "x"}, {"questions": ["x"]}, {"questions": [{"title": "x", "more": 1}]}, {**one, "wait": "yes"},
+        {**one, "append": 1}, {**one, "other": 1}, {"questions": [{"title": "x", "options": "abc"}]},
+        {"questions": [{"title": "x", "options": list("abcdefg")}]}, {"questions": [{"title": "two\nlines"}]},
+        {"questions": [{"title": "x", "options": [" "]}]}, {"questions": [{"title": "é" * 500}], "append": True},
+        {"questions": [{"title": "é" * 501}]}, {"questions": [{"title": 5}]},
+    ]
+    asked = questions.Questions(threading.RLock(), lambda: None, lambda text: None)
+    python = [json.dumps(questions.SPEC)]
+    for args in calls:
+        try:
+            python.append(asked(args, lambda: None))
+        except ValueError as exc:
+            python.append(str(exc))
+    folder = Path(tempfile.mkdtemp(prefix="compare-"))
+    (folder / "calls").write_text("".join(json.dumps(c) + "\n" for c in calls), "utf-8")
+    done = subprocess.run([str(binary), "questions", str(folder), str(folder / "calls")], capture_output=True, text=True,
+                          encoding="utf-8", timeout=60)
+    if done.returncode:
+        return done.stderr
+    # Ids are random; the ones that were asked for by name are not.
+    def plain(line):
+        line = re.sub(r"[0-9a-f]{12}", lambda m: m[0] if m[0] == "0123456789ab" else "ID", line)
+        return json.loads(line) if line.startswith("{") else line
+    ours, theirs = [plain(x) for x in done.stdout.splitlines()], [plain(x) for x in python]
+    return "\n".join(f"{c}:\n  {p}\n  {b}" for c, p, b in zip(["the tool", *calls], theirs, ours, strict=True)
+                     if p != b) or None
+
+
 def compare_sign_in(binary):
     """Signs in twice and out again with both, playing the browser, and compares what the service got and what is kept."""
     from freehand.runtime import auth
@@ -790,7 +830,7 @@ def compare_device_sign_in(binary):
 
 
 TABLES = {"sign-in": compare_sign_in, "copilot sign-in": compare_device_sign_in, "prices": compare_prices,
-          "models": compare_models, "request bodies": compare_bodies}
+          "models": compare_models, "request bodies": compare_bodies, "questions": compare_questions}
 
 
 def main():

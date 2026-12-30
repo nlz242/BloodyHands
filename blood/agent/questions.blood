@@ -1,0 +1,391 @@
+/// Questions of the model for the person. The turn's process and the window share them in the session's
+/// `.state/questions.json`, which each changes only while it holds the lock beside it. The model either waits for the
+/// answer, or goes on and gets it later as a message.
+namespace agent
+
+pub const ASKING: str = "request_user_input"
+
+@derive(std.Json, Eq)
+pub struct Question { pub title: str, pub options: Vec<str> = [] }
+
+@derive(std.Json, Eq)
+pub struct Request {
+    pub id: str,
+    /// The model does nothing until this is answered.
+    pub wait: bool = false,
+    pub questions: Vec<Question>,
+    /// It was asked in this turn, and goes away at its end unless the person has begun to answer.
+    pub fresh: bool = false,
+    pub drafted: bool = false,
+    /// What the person said, for the model that waits; or before they took it back.
+    pub answers: Vec<str> = [],
+    /// "" while it is open, "answered", "skipped", or "sent" for an answer that left as a message.
+    pub state: str = "",
+}
+
+priv const AS_MESSAGE: str = "sent"
+
+pub fn question_spec() -> std.json.Value {
+    let about = joined([
+        "Ask the user only when missing information, preferences, or genuine ambiguity cannot be resolved ",
+        "by exploration and would materially affect the outcome. Prefer reasonable assumptions over routine ",
+        "confirmation. Send one to three short, self-contained questions together; each accepts one option ",
+        "or free text. Set wait=true to wait for the reply now, or leave wait=false (default) to get a ",
+        "request_id and keep working on independent steps while replies arrive as user messages. If you ",
+        "later need an answer from a pending request, pass only request_id and wait=true instead of asking ",
+        "again. Unanswered requests without a draft expire when you finish the turn. While questions are ",
+        "pending, use append=true only for new, independent questions.",
+    ])
+    let v = std.json.Value.parse("""
+    {"type": "function", "name": "request_user_input", "strict": false, "description": "",
+     "parameters": {"type": "object", "properties": {
+        "wait": {"type": "boolean", "description": "Wait for the answers instead of continuing. Default false."},
+        "request_id": {"type": "string", "description": ""},
+        "append": {"type": "boolean",
+            "description": "Ask a separate group without replacing pending questions."},
+        "questions": {"type": "array", "minItems": 1, "maxItems": 3, "description": "", "items": {}}},
+      "additionalProperties": false}}
+    """) ?? .Null
+    let title = std.json.object()
+    title.push("type", text("string"))
+    title.push("description", text(joined([
+        "One clear, concise question about a single fact or decision. ", "Include the context needed to answer it.",
+    ])))
+    let options = std.json.Value.parse("""
+    {"type": "array", "items": {"type": "string"}, "maxItems": 6}
+    """) ?? .Null
+    put(mut options, "description", text(joined([
+        "Suggested single-select answers. Each must directly answer the question. ",
+        "Keep choices concise, meaningful, and mutually exclusive. ",
+        "Do not combine independent decisions or add assumptions. ",
+        "Offer common answers when useful; omit options when free text alone is ",
+        "more appropriate. Do not include Other or a free-text placeholder. ",
+        "The UI provides free-text input automatically.",
+    ])))
+    let fields = std.json.object()
+    fields.push("title", title.finish())
+    fields.push("options", options)
+    let item = std.json.object()
+    item.push("type", text("object"))
+    item.push("properties", fields.finish())
+    item.push("required", list([text("title")]))
+    item.push("additionalProperties", flag(false))
+    let parameters = child(v, "parameters")
+    let properties = child(parameters, "properties")
+    let known = child(properties, "request_id")
+    put(mut known, "description", text(joined([
+        "Pending request ID from an earlier wait=false call. ",
+        "Pass with wait=true and omit questions and append.",
+    ])))
+    let questions = child(properties, "questions")
+    put(mut questions, "description", text(joined([
+        "Present independent questions together in display order. ",
+        "Do not combine separate facts or decisions to ask fewer questions.",
+    ])))
+    put(mut questions, "items", item.finish())
+    put(mut properties, "request_id", known)
+    put(mut properties, "questions", questions)
+    put(mut parameters, "properties", properties)
+    put(mut v, "description", text(about))
+    put(mut v, "parameters", parameters)
+    v
+}
+
+/// Whether the model may ask the person: where a window can show the questions, unless the settings say no.
+pub fn Agent.may_ask(a: Agent) -> bool {
+    a.interactive && a.answers && (child(a.cfg, ASKING).as_bool() ?? true)
+}
+
+/// Every tool that this session offers.
+pub fn Agent.all_tools(a: Agent) -> std.json.Value {
+    let out = elements(tool_specs(a.user, a.interactive))
+    if a.may_ask() { out.push(question_spec()) }
+    list(out)
+}
+
+pub struct BadQuestion { pub why: str }
+
+priv fn is_printable(s: str) -> bool { !std.bytes.of_str(s).any({ b => b < 32 || b == 127 }) }
+
+priv fn is_line(s: str) -> bool { !s.trim().is_empty() && char_count(s) <= 500 && is_printable(s) }
+
+/// The questions that the arguments hold: none for a call that only names an earlier request.
+pub fn questions_in(args: std.json.Value) -> Vec<Question> fails { BadQuestion } {
+    let keys = keys_of(args)
+    if has(args, "request_id") {
+        let id = field(args, "request_id")
+        let only = keys.len() == 2 && (child(args, "wait").as_bool() ?? false)
+        if !only || id.trim().is_empty() || !is_printable(id) {
+            fail BadQuestion { why: "to wait for an existing request, provide only request_id and wait=true" }
+        }
+        return []
+    }
+    let odd = keys.any({ k => !"questions wait append".split(" ").contains(k) })
+    if odd || (has(args, "wait") && child(args, "wait").as_bool().is_none()) {
+        fail BadQuestion { why: "expected questions and an optional boolean wait" }
+    }
+    if has(args, "append") && child(args, "append").as_bool().is_none() {
+        fail BadQuestion { why: "append must be a boolean" }
+    }
+    let given = elements(child(args, "questions"))
+    if given.is_empty() || given.len() > 3 { fail BadQuestion { why: "provide one to three questions" } }
+    let out: Vec<Question> = []
+    for q in given {
+        let choices = child(q, "options")
+        if !q.is_object() || keys_of(q).any({ k => k != "title" && k != "options" }) {
+            fail BadQuestion { why: "each question needs a title and optional options" }
+        }
+        let options = [x.as_str() ?? "" for x in elements(choices)]
+        if (has(q, "options") && !choices.is_array()) || options.len() > 6 {
+            fail BadQuestion { why: "provide at most six options per question" }
+        }
+        let title = field(q, "title")
+        if !is_line(title) || options.any({ x => !is_line(x) }) {
+            fail BadQuestion {
+                why: "use non-empty, single-line questions and options up to 500 characters each",
+            }
+        }
+        out.push(Question { title, options })
+    }
+    out
+}
+
+priv fn questions_file(session: str) -> str { native("$session/.state/questions.json") }
+
+priv fn read_requests(session: str) -> Vec<Request> needs { std.sys.Fs } {
+    let raw = read_optional(questions_file(session)) catch { std.sys.IoError { .. } => return [] }
+    std.json.decode<Vec<Request>>(raw ?? "[]") catch { std.json.Bad { .. } => [] }
+}
+
+/// The questions that are open, those that the model waits for first.
+pub fn open_questions(session: str) -> Vec<Request> needs { std.sys.Fs } {
+    let all = [r.clone() for r in read_requests(session) if r.state.is_empty()]
+    let out = [r.clone() for r in all if r.wait]
+    for r in all { if !r.wait { out.push(r.clone()) } }
+    out
+}
+
+priv fn hold_requests(session: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(native("$session/.state/questions.lock"), .ReadWriteCreate)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.lock(fd, .Exclusive)?
+    fd
+}
+
+priv fn write_requests(session: str, all: Vec<Request>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = questions_file(session)
+    if all.is_empty() && !(std.sys.Fs.exists(path)?) { return }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(all)))?
+}
+
+priv fn told(o: std.json.Value) -> str { python_json(o, false) }
+
+/// Puts the model's questions to the person. Returns what the model is told: at once, or with the answer.
+pub fn Agent.ask_person(mut a: Agent, args: std.json.Value) -> str
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { BadQuestion, std.sys.IoError } {
+    let questions = questions_in(args)?
+    let wait = child(args, "wait").as_bool() ?? false
+    let id = field(args, "request_id")
+    let o = std.json.object()
+    let early = a.note_question(questions, wait, mut id, child(args, "append").as_bool() ?? false)?
+    if !early.is_empty() { return early }
+    if !wait {
+        o.push("status", text("pending"))
+        o.push("request_id", text(id))
+        return told(o.finish())
+    }
+    while !a.stopping() {
+        if a.take_answer(id)? is .Some(said) { return said }
+        std.time.sleep(std.time.millis(100))
+    }
+    ""
+}
+
+/// Adds the questions, or marks the ones that the model now waits for. Returns what to tell the model in place of that.
+priv fn Agent.note_question(a: Agent, questions: Vec<Question>, wait: bool, mut id: str, append: bool) -> str
+    needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let held = hold_requests(a.home)?
+    defer std.sys.Fs.close_quiet(move held)
+    let all = read_requests(a.home)
+    let open = [r.clone() for r in all if r.state.is_empty()]
+    let o = std.json.object()
+    if !id.is_empty() {
+        let known = false
+        for r in mut all { if r.id == id && r.state.is_empty() { r.wait = true; known = true } }
+        if known { write_requests(a.home, all)?; return "" }
+        // An answer that came first is on its way as a message, and must not be given twice.
+        o.push("status", text("not_pending"))
+        o.push("request_id", text(id))
+        o.push("message", text("Check for a reply with this ID. Do not infer an answer."))
+        return told(o.finish())
+    }
+    let titles: Vec<str> = []
+    for r in open { for q in r.questions { titles.push(q.title.clone()) } }
+    if !open.is_empty() && !(append && !questions.any({ q => titles.contains(q.title) })) {
+        let pending: Vec<std.json.Value> = []
+        for r in open {
+            let one = std.json.object()
+            one.push("request_id", text(r.id))
+            one.push("questions", list([text(q.title) for q in r.questions]))
+            pending.push(one.finish())
+        }
+        o.push("status", text("already_pending"))
+        o.push("pending", list(pending))
+        o.push("message", text(joined([
+            "Nothing added. Wait with request_id and wait=true, or use append=true ",
+            "with only new questions and distinct titles.",
+        ])))
+        return told(o.finish())
+    }
+    let fresh_id = new_id()?
+    id = fresh_id[0..12].clone()
+    all.push(Request { id: id.clone(), wait, questions: questions.clone(), fresh: !wait })
+    write_requests(a.home, all)?
+    ""
+}
+
+/// The answer that the person left for the model that waits.
+priv fn Agent.take_answer(a: Agent, id: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Option<Request> = .None
+    for r in read_requests(a.home) { if r.id == id && !r.state.is_empty() { found = .Some(r.clone()) } }
+    let .Some(r) = found else { return .None }
+    let held = hold_requests(a.home)?
+    defer std.sys.Fs.close_quiet(move held)
+    write_requests(a.home, [x.clone() for x in read_requests(a.home) if x.id != id])?
+    let o = std.json.object()
+    o.push("status", text(r.state))
+    o.push("request_id", text(id))
+    if r.state == "answered" {
+        let pairs: Vec<std.json.Value> = []
+        for i in 0..std.num.min(r.questions.len(), r.answers.len()) {
+            let one = std.json.object()
+            one.push("question", text(r.questions[i].title))
+            one.push("answer", text(r.answers[i]))
+            pairs.push(one.finish())
+        }
+        o.push("answers", list(pairs))
+    }
+    .Some(told(o.finish()))
+}
+
+/// Takes the person's answers, or None when they skip the questions. Returns the message that must go to the model, or
+/// "" when it is waiting and reads them itself. `at_work` says whether a turn is running at all.
+pub fn answer_question(session: str, id: str, answers: Option<Vec<str>>, at_work: bool) -> str
+    needs { std.sys.Fs } fails { std.sys.IoError, BadQuestion } {
+    let held = hold_requests(session)?
+    defer std.sys.Fs.close_quiet(move held)
+    let all = read_requests(session)
+    let message: Option<str> = .None
+    for r in mut all {
+        if r.id != id || !r.state.is_empty() { continue }
+        let said = [x.trim() for x in answers ?? []]
+        if answers.is_some() && (said.len() != r.questions.len() || said.any({ x => x.is_empty() })) {
+            fail BadQuestion { why: "Answer each question before submitting." }
+        }
+        r.answers = said.clone()
+        if r.wait && at_work {
+            r.state = if answers.is_some() { "answered" } else { "skipped" }
+            message = .Some("")
+            continue
+        }
+        r.state = AS_MESSAGE.clone()
+        let lines: Vec<str> = ["Reply to $id:"]
+        if answers.is_none() { lines.push("Skipped.") }
+        for i in 0..said.len() {
+            lines.push(r.questions[i].title.clone())
+            lines.push(said[i].clone())
+        }
+        message = .Some(std.text.join(lines, "\n"))
+    }
+    let .Some(words) = message else { fail BadQuestion { why: "This question is no longer pending." } }
+    write_requests(session, all)?
+    words.clone()
+}
+
+/// An answer that is taken back before the model read it opens its questions again, with what was said. False when the
+/// text is no answer.
+pub fn reopen_question(session: str, message: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let first = message.split("\n")[0]
+    if !first.starts_with("Reply to ") || !first.ends_with(":") { return false }
+    let id = first[9..first.len() - 1]
+    let held = hold_requests(session)?
+    defer std.sys.Fs.close_quiet(move held)
+    let all = read_requests(session)
+    let known = false
+    for r in mut all {
+        if r.id != id || r.state != AS_MESSAGE { continue }
+        r.state = ""
+        // Nobody waits for it any more.
+        r.wait = false
+        r.drafted = !r.answers.is_empty()
+        known = true
+    }
+    if known { write_requests(session, all)? }
+    known
+}
+
+/// Notes whether the person has begun to answer.
+pub fn note_draft(session: str, id: str, on: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let held = hold_requests(session)?
+    defer std.sys.Fs.close_quiet(move held)
+    let all = read_requests(session)
+    for r in mut all { if r.id == id { r.drafted = on } }
+    write_requests(session, all)?
+}
+
+/// What becomes of the questions at the end of a turn. After an answer, those that nobody began to reply to go away;
+/// after a stop, all of them do.
+pub fn end_questions(session: str, status: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !(std.sys.Fs.exists(questions_file(session))?) { return }
+    let held = hold_requests(session)?
+    defer std.sys.Fs.close_quiet(move held)
+    let replied = status == "replied"
+    let left: Vec<Request> = []
+    for r in read_requests(session) {
+        let gone = status == "interrupted" || !r.state.is_empty() || (replied && r.fresh && !r.drafted && !r.wait)
+        if gone { continue }
+        left.push(Request { fresh: false, ..r.clone() })
+    }
+    write_requests(session, left)?
+}
+
+/// What a `request_user_input` came to, for a line of the conversation: a word, the pairs of question and answer, and
+/// the id of a request that went on without waiting.
+pub struct Receipt { pub word: str, pub pairs: Vec<(str, str)> = [], pub id: str = "" }
+
+pub fn receipt(result: str) -> Receipt {
+    let v = std.json.Value.parse(result) ?? .Null
+    match field(v, "status") {
+        "pending" => Receipt { word: "Asked", id: field(v, "request_id") },
+        "already_pending" => Receipt { word: "Already asked" },
+        "not_pending" => Receipt { word: "No longer waiting" },
+        "skipped" => Receipt { word: "Skipped" },
+        "answered" => Receipt { word: "Answered",
+            pairs: [(field(x, "question"), field(x, "answer")) for x in elements(child(v, "answers"))] },
+        _ => Receipt { word: "Not asked" },
+    }
+}
+
+/// The questions and answers of a message that `answer_question` wrote; `known` holds the titles of its request, which
+/// tell where a longer answer ends. None for any other message.
+pub fn late_reply(message: str, known: Vec<str>) -> Option<Vec<(str, str)>> {
+    let first = message.split("\n")[0]
+    if !matches("^Reply to [0-9a-f]{12}:$$", first) || first.len() == message.len() { return .None }
+    let body = message[first.len() + 1..message.len()].clone()
+    if body == "Skipped." { return .Some([(x.clone(), "") for x in known]) }
+    let out: Vec<(str, str)> = []
+    let rest = body.clone()
+    for i in 0..known.len() {
+        let head = "${known[i]}\n"
+        if !rest.starts_with(head) { break }
+        rest = rest[head.len()..rest.len()].clone()
+        let end = if i + 1 < known.len() { rest.find("\n${known[i + 1]}\n") ?? 0 } else { rest.len() }
+        if end == 0 { break }
+        out.push((known[i].clone(), rest[0..end].clone()))
+        rest = if end < rest.len() { rest[end + 1..rest.len()].clone() } else { "" }
+    }
+    if !known.is_empty() && out.len() == known.len() { return .Some(out) }
+    let lines = body.split("\n")
+    if lines.len() % 2 == 1 { return .None }
+    .Some([(lines[2 * i].clone(), lines[2 * i + 1].clone()) for i in 0..lines.len() / 2])
+}

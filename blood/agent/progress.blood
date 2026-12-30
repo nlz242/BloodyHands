@@ -1,0 +1,45 @@
+/// Short updates while the model works: what it is told about them, and reminders when it has been silent. A reminder
+/// goes with a request that is made anyway.
+namespace agent
+
+pub fn progress_prompt() -> str {
+    joined([
+        "\n## Progress updates\n",
+        "Before your first tool call, state in one sentence what you are about to do. While working, give short ",
+        "updates at\nkey moments: when you find something, change direction, or hit a blocker. Brief is good; ",
+        "silent is not. One sentence\nper update is almost always enough. Use the person's language.\n",
+        "Share useful findings, decisions and next steps, not your internal deliberation. Group related operations ",
+        "into one\nupdate rather than narrating each tool call. Do not invent progress or repeat an update when ",
+        "nothing has changed.\nBefore a lengthy operation, briefly say what you are doing and why. If work ",
+        "remains, include your update with the\nnext tool call in the same response: a reply without a tool call ",
+        "ends your turn. Finish with the result, not a promise\nto keep working.\n",
+    ])
+}
+
+priv const SILENT_RESPONSES: u64 = 5
+priv const SILENT_MS: u64 = 60000
+priv const MAX_REMINDERS: u64 = 3
+
+priv fn reminder() -> str {
+    joined([
+        "[harness] The user hasn't heard from you in a while. As you continue, keep them updated when there's ",
+        "something to tell: a finding, a change of plan, or a blocker. One short sentence is enough; don't ",
+        "narrate internal deliberation or invent progress. If work remains, include the update with your next ",
+        "tool call in the same response.",
+    ])
+}
+
+/// How long one turn has gone without a word to the person. Commands and reasoning are not words to them.
+pub struct Silence { pub since_ms: u64 = 0, pub silent: u64 = 0, pub sent: u64 = 0 }
+
+pub fn Silence.observe(mut p: Silence, reply: str, now_ms: u64) {
+    if reply.trim().is_empty() { p.silent += 1 } else { p = Silence { since_ms: now_ms } }
+}
+
+/// Whether a reminder is due, which it then counts.
+pub fn Silence.is_due(mut p: Silence, now_ms: u64) -> bool {
+    if p.silent == 0 || p.sent >= MAX_REMINDERS { return false }
+    if p.silent < SILENT_RESPONSES && now_ms - p.since_ms < SILENT_MS { return false }
+    p = Silence { since_ms: now_ms, sent: p.sent + 1 }
+    true
+}

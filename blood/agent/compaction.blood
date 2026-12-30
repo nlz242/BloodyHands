@@ -101,7 +101,7 @@ priv fn fingerprint(v: std.json.Value) -> str { sha256(v.encode()) }
 /// What the counted size of a request depends on, besides the conversation.
 pub fn Agent.request_print(a: Agent) -> str {
     let parts: Vec<std.json.Value> = [
-        child(a.cfg, "model"), child(a.cfg, "provider"), text(a.prompt), tool_specs(a.user, a.interactive),
+        child(a.cfg, "model"), child(a.cfg, "provider"), text(a.prompt), a.all_tools(),
     ]
     fingerprint(list(parts))
 }
@@ -124,7 +124,7 @@ pub fn Agent.context_tokens(a: Agent) -> u64 {
         && field(base, "request") == a.request_print() {
         return whole(base, "tokens") + estimate_all(a.items.slice(n, a.items.len()))
     }
-    estimate(text(a.prompt)) + estimate(tool_specs(a.user, a.interactive)) + estimate_all(a.items)
+    estimate(text(a.prompt)) + estimate(a.all_tools()) + estimate_all(a.items)
 }
 
 pub fn item_text(item: std.json.Value) -> str {
@@ -236,7 +236,7 @@ priv fn summary_request(items: Vec<std.json.Value>, previous: str, split: bool, 
 }
 
 /// Why there is no summary.
-priv struct Unfit { why: str }
+pub struct Unfit { why: str }
 
 /// The settings for a summary's request: no tools, and a reply that fits beside what it is about.
 priv fn summary_config(cfg: std.json.Value, window: u64, content: str) -> std.json.Value fails { Unfit } {
@@ -261,8 +261,14 @@ priv fn summary_config(cfg: std.json.Value, window: u64, content: str) -> std.js
     out
 }
 
-/// Asks the model for one summary. The conversation is set aside for the call, whatever comes of it.
+/// Asks the model for one summary.
 pub fn Agent.ask_summary(mut a: Agent, content: str) -> str needs { agent.Machine } fails { Unfit } {
+    a.ask_alone(summary_system(), content)?
+}
+
+/// Asks the model something without tools. The conversation is set aside for the call, whatever comes of it.
+pub fn Agent.ask_alone(mut a: Agent, instructions: str, content: str) -> str
+    needs { agent.Machine } fails { Unfit } {
     let limited = a.budget_stop()
     if !limited.is_empty() { fail Unfit { why: limited } }
     let for_summary = summary_config(a.cfg, a.window(), content)?
@@ -272,7 +278,7 @@ pub fn Agent.ask_summary(mut a: Agent, content: str) -> str needs { agent.Machin
     let last = child(a.meta, "last_context_tokens")
     a.items = [user_item(content)]
     a.cfg = for_summary
-    a.prompt = summary_system()
+    a.prompt = instructions.clone()
     a.summarizing = true
     let why = ""
     let resp: std.json.Value = .Null

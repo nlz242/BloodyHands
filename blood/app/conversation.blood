@@ -15,6 +15,10 @@ pub enum Entry {
     Command(Command)
     /// Where the context was changed, by the model or by the person.
     Edited { what: str, note: str }
+    /// Questions of the model, and what became of them.
+    Asked { word: str, titles: Vec<str> }
+    /// The person's answers, "" for a question that was skipped.
+    Answered { pairs: Vec<(str, str)> }
     /// A line from the app, such as "Stopped".
     Note { text: str }
     Problem { text: str }
@@ -68,6 +72,9 @@ pub fn entries(dir: str, journal: str, working: bool) -> Vec<Entry>
     let open: Option<Command> = .None
     // Where each message that began a turn stands, for going back to it.
     let starts: Vec<u64> = []
+    // The questions of each request, for a reply that names it.
+    let asks: Vec<(str, Vec<str>)> = []
+    let asking = false
     for line in journal.lines() {
         let r = std.json.Value.parse(line) ?? .Null
         let kind = agent.field(r, "kind")
@@ -79,6 +86,10 @@ pub fn entries(dir: str, journal: str, working: bool) -> Vec<Entry>
                 let names = [p.as_str() ?? "" for p in agent.elements(agent.child(r, "pictures"))]
                 let n: Option<u64> = if begins_turn(r) { .Some(starts.len()) } else { .None }
                 if n.is_some() { starts.push(out.len()) }
+                if replied(agent.field(r, "text"), asks) is .Some(pairs) {
+                    out.push(.Answered { pairs: pairs.clone() })
+                    continue
+                }
                 out.push(.User { text: without_context(agent.field(r, "text")), n,
                     pictures: [agent.picture_path(dir, x) for x in names] })
             },
@@ -105,11 +116,31 @@ pub fn entries(dir: str, journal: str, working: bool) -> Vec<Entry>
                 close(mut out, mut open)
                 k += 1
                 let args = std.json.Value.parse(agent.field(r, "args")) ?? .Null
+                asking = agent.field(r, "tool") == agent.ASKING
+                if asking {
+                    let titles = [agent.field(q, "title") for q in agent.elements(agent.child(args, "questions"))]
+                    // Waiting for an earlier request repeats no questions.
+                    if titles.is_empty() { titles = titles_of(asks, agent.field(args, "request_id")) }
+                    out.push(.Asked { word: "Asking you", titles })
+                    continue
+                }
                 let command = agent.field(args, "command")
                 if command.is_empty() { command = "${agent.field(r, "tool")} ${agent.field(r, "args")}" }
                 open = .Some(Command { id: output_name(turn, k), command })
             },
             "tool_result" => {
+                if asking && agent.field(r, "tool") == agent.ASKING {
+                    asking = false
+                    let got = agent.receipt(agent.field(r, "result"))
+                    let n = out.len()
+                    let titles: Vec<str> = []
+                    if n > 0 && out[n - 1] is .Asked { titles: t, .. } { titles = t.clone(); out = out.slice(0, n - 1) }
+                    if !got.id.is_empty() { asks.push((got.id.clone(), titles.clone())) }
+                    if got.word == "Skipped" { out.push(.Answered { pairs: [(t.clone(), "") for t in titles] }) }
+                    else if !got.pairs.is_empty() { out.push(.Answered { pairs: got.pairs.clone() }) }
+                    else { out.push(.Asked { word: got.word, titles }) }
+                    continue
+                }
                 if open is .Some(c) {
                     let done = c.clone()
                     let code = agent.child(r, "exit_code").encode()
@@ -174,6 +205,18 @@ pub fn entries(dir: str, journal: str, working: bool) -> Vec<Entry>
         if !last && out[i] is .Reply { text, .. } { out[i] = .Reply { text: text.clone(), at: "" } }
     }
     out
+}
+
+priv fn titles_of(asks: Vec<(str, Vec<str>)>, id: str) -> Vec<str> {
+    for (x, titles) in asks { if x == id { return titles.clone() } }
+    []
+}
+
+/// The answers in a message that replies to questions asked earlier.
+priv fn replied(text: str, asks: Vec<(str, Vec<str>)>) -> Option<Vec<(str, str)>> {
+    if !text.starts_with("Reply to ") || text.len() < 21 { return .None }
+    let head = agent.head(text, 21)
+    agent.late_reply(text, titles_of(asks, head[9..head.len()]))
 }
 
 /// A time such as "10:02 PM", on this computer's clock.

@@ -112,13 +112,23 @@ pub fn Agent.run_call(mut a: Agent, call: std.json.Value, k: u64) -> str
     o.push("args", text(python_json(args, false)))
     a.journal("tool_call", o.finish())?
     if !problem.is_empty() { return problem }
-    if name != "bash" { return "unknown tool $name" }
+    let asks = name == ASKING && a.may_ask()
+    if name != "bash" && !asks { return "unknown tool $name" }
     let failed = ""
-    let result = a.run_bash(args, k) catch {
+    let result = try { if asks { a.ask_person(args)? } else { a.run_bash(args, k)? } } catch {
         std.sys.IoError { path, kind } => { failed = "${kind.message()}: $path"; "" },
+        BadQuestion { why } => { failed = "ValueError: $why"; "" },
     }
-    if failed.is_empty() { return result }
-    let told = "bash: the tool call failed ($failed)"
+    if failed.is_empty() {
+        if asks && !result.is_empty() {
+            let o = std.json.object()
+            o.push("tool", text(name))
+            o.push("result", text(result))
+            a.journal("tool_result", o.finish())?
+        }
+        return result
+    }
+    let told = "$name: the tool call failed ($failed)"
     a.journal_text("tool_error", "error", told)?
     told
 }
@@ -235,6 +245,9 @@ pub fn Agent.run_turn(mut a: Agent) -> Outcome needs { agent.Machine } fails { s
     let first = whole(a.meta, "turn")
     let empty: u64 = 0
     a.replaced = .None
+    let quiet = Silence {}
+    let clock = std.time.Timer.start()
+    let reminds = child(a.cfg, "progress_updates").as_bool() ?? false
     loop {
         let most = whole(a.cfg, "max_turns")
         if most > 0 && whole(a.meta, "turn") - first >= most {
@@ -262,6 +275,13 @@ pub fn Agent.run_turn(mut a: Agent) -> Outcome needs { agent.Machine } fails { s
         // The summary may have spent the rest of the budget.
         stop = a.budget_stop()
         if !stop.is_empty() { return outcome("stopped_max_cost", stop) }
+        if reminds && quiet.is_due(clock.elapsed_ms()) {
+            a.items.push(note_item(reminder()))
+            let o = std.json.object()
+            o.push("count", count(quiet.sent))
+            a.journal("progress_reminder", o.finish())?
+            a.save_transcript(true)?
+        }
         let counted = if summaries_of(a.cfg).enabled { a.usage_checkpoint() } else { std.json.Value.Null }
         a.step_len = .Some(a.saved_len)
         let rejected: Option<ModelError> = .None
@@ -333,6 +353,7 @@ pub fn Agent.run_turn(mut a: Agent) -> Outcome needs { agent.Machine } fails { s
             continue
         }
         empty = 0
+        quiet.observe(d.reply, clock.elapsed_ms())
         for it in d.kept { a.items.push(it.clone()) }
         if incomplete { a.notes.push("[harness] the model response was cut off: ${python_json(details, true)}") }
         if !d.reply.is_empty() { a.journal_text("assistant", "text", d.reply)? }

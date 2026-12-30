@@ -12,7 +12,7 @@ pub enum Section {
 }
 
 @derive(Copy, Eq)
-pub enum Shown { Running, Unread, Failed, All }
+pub enum Shown { Asking, Running, Unread, Failed, All }
 
 pub enum Msg {
     Tick
@@ -92,7 +92,15 @@ pub enum Msg {
     Usage(UsageMsg)
     Keys(KeyMsg)
     Notify(bool)
+    /// Changes how conversations talk.
+    Talk(Talk)
+    Question(QuestionMsg)
+    /// Puts the suggested message in the box, or takes it away.
+    Suggested(bool)
 }
+
+@derive(Copy, Eq)
+pub enum Talk { Updates, Asks, Titles, Suggests }
 
 pub enum Task {
     Poll
@@ -136,6 +144,9 @@ pub enum Task {
     Server(ServerTask)
     Link(LinkTask)
     Manage(ManageTask)
+    Question(QuestionTask)
+    /// The suggestion is not wanted.
+    NoSuggestion
 }
 
 pub struct State {
@@ -179,6 +190,11 @@ pub struct State {
     /// The person's own shortcuts, and the one that is being changed.
     pub keys: Vec<(str, str)> = [],
     pub recording: str = "",
+    pub form: QuestionForm = QuestionForm {},
+    /// What the person may write next, shown in the empty box.
+    pub suggestion: str = "",
+    /// The conversations that a title was asked for since the window opened.
+    pub named: Vec<str> = [],
     /// Another program's window has the keyboard.
     pub away: bool = false,
     /// The time, in seconds since 1970, for the ages in the lists.
@@ -293,13 +309,15 @@ pub fn State.found(s: State) -> Vec<Found> {
     all.push(Found { group: act.clone(), title: "New conversation", note: "Start without a project", msg: .NewIn("") })
     all.push(Found { group: act.clone(), title: "Activity", note: "Side panel", msg: .Activity })
     all.push(Found { group: act.clone(), title: "Files", note: "Side panel", msg: .Panel(.Files) })
-    all.push(Found { group: act.clone(), title: "Terminal", note: combo_of(binds(s.keys), "terminal"), msg: .Terminal(.Toggle) })
+    all.push(Found { group: act.clone(), title: "Terminal", note: combo_of(binds(s.keys), "terminal"),
+        msg: .Terminal(.Toggle) })
     all.push(Found { group: act.clone(), title: "Git", note: "Side panel", msg: .Panel(.Git) })
     if !s.current.is_empty() {
         all.push(Found { group: act.clone(), title: "Changes", note: "Side panel",
             msg: .Review(.Turn { commit: "", to: "" }) })
     }
-    all.push(Found { group: act.clone(), title: "Show or hide the sidebar", note: combo_of(binds(s.keys), "sidebar"), msg: .Sidebar })
+    all.push(Found { group: act.clone(), title: "Show or hide the sidebar", note: combo_of(binds(s.keys), "sidebar"),
+        msg: .Sidebar })
     for i in 0..SECTIONS.len() {
         let (name, section) = SECTIONS[i]
         all.push(Found { group: act.clone(), title: name.clone(), note: "Settings", msg: .Settings(section) })
@@ -542,6 +560,34 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.settings.notify = on
             s.todo.push(.SaveLook)
         },
+        .Talk(what) => {
+            match what {
+                .Updates => s.settings.updates = !s.settings.updates,
+                .Asks => s.settings.asks = !s.settings.asks,
+                .Titles => s.settings.titles = !s.settings.titles,
+                .Suggests => if s.settings.suggests { s.settings.suggests = false } else {
+                    s.put(Ask {
+                        title: "Enable next-question suggestions for all conversations?",
+                        text: agent.joined([
+                            "This may increase your costs. Each suggestion sends recent messages to that ",
+                            "conversation's model in a separate request, not included in its cost counter. ",
+                            "Cancelling cannot undo tokens already billed. Suggestions never send themselves.",
+                        ]), button: "Enable suggestions", then: .Suggest,
+                    })
+                    return
+                },
+            }
+            s.todo.push(.SaveLook)
+        },
+        .Question(m) => {
+            let before = s.form.sending.len()
+            s.on_question(move m)
+            if s.form.sending.len() > before { cmds.focus(draft_id()) }
+        },
+        .Suggested(take) => {
+            if take { s.draft.act(.Insert(s.suggestion.clone())) } else { s.todo.push(.NoSuggestion) }
+            s.suggestion = ""
+        },
         .Manage(m) => s.on_manage(move m, mut cmds),
         .ToastAct => {
             let .Some(t) = s.toast.clone() else { return }
@@ -646,6 +692,8 @@ pub fn choice(model: str, found: str, offered: Vec<str>) -> str {
 pub fn State.reset_view(mut s: State) {
     s.entries = []
     s.live = ""
+    s.suggestion = ""
+    s.form.take([])
     s.cost = ""
     s.room = ""
     s.notice = ""

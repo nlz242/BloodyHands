@@ -191,6 +191,10 @@ priv fn session_row(s: State, x: Session, part: str, left: f32, k: Look, mut v: 
         one_line(mut v, "title", x.label(), if on || unread { k.t13_strong } else { k.t13_soft })
         if over {
             icon_button(mut v, "more", "more", 18.0, "Menu of ${x.label()}", false, k, .Manage(.Row(x.id.clone())))
+        } else if s.form.count_of(x.id) > 0 && !on {
+            let n = s.form.count_of(x.id)
+            let ink = v.style(ui.Style { color: .Some(k.p.amber), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) })
+            v.text_box("asks", if n > 1 { "$n to answer" } else { "To answer" }, .Hug, .Hug, ink)
         } else { v.text_box("age", age(s.now, x.changed), .Hug, .Hug, k.t12_faint) }
     }
 }
@@ -198,12 +202,13 @@ priv fn session_row(s: State, x: Session, part: str, left: f32, k: Look, mut v: 
 /// The panel's list of conversations that work, failed or just exist.
 pub fn activity_page(s: State, k: Look, mut v: ui.View<Msg>) {
     v.scroll("list", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
-        segments(mut v, "which", ["Running", "Unread", "Failed", "All"], match s.showing {
-            .Running => 0, .Unread => 1, .Failed => 2, .All => 3,
+        segments(mut v, "which", ["To answer", "Running", "Failed", "Unread", "All"], match s.showing {
+            .Asking => 0, .Running => 1, .Failed => 2, .Unread => 3, .All => 4,
         }, false, k) { i =>
-            .Show(match i { 0 => .Running, 1 => .Unread, 2 => .Failed, _ => .All })
+            .Show(match i { 0 => .Asking, 1 => .Running, 2 => .Failed, 3 => .Unread, _ => .All })
         }
         let shown = [x.clone() for x in s.sessions if match s.showing {
+            .Asking => s.form.count_of(x.id) > 0,
             .Running => s.working.contains(x.id), .Unread => s.is_unread(x.id),
             .Failed => x.failed && !s.working.contains(x.id), .All => true,
         }]
@@ -227,7 +232,8 @@ priv fn activity_row(s: State, x: Session, k: Look, mut v: ui.View<Msg>) {
                 icon_button(mut v, "read", "check", 22.0, "Mark as read", false, k, .Manage(.Read(x.id.clone())))
             }
         }
-        let state = if s.working.contains(x.id) { "Working" } else if x.failed { "Failed" } else { "Done" }
+        let state = if s.form.count_of(x.id) > 0 { "Waiting for your answer" }
+            else if s.working.contains(x.id) { "Working" } else if x.failed { "Failed" } else { "Done" }
         let place = s.place_of(x)
         one_line(mut v, "note", "$state · $place · ${age(s.now, x.changed)}", k.t12_muted)
     }
@@ -235,6 +241,7 @@ priv fn activity_row(s: State, x: Session, k: Look, mut v: ui.View<Msg>) {
 
 priv fn nothing(s: State, k: Look, mut v: ui.View<Msg>) {
     let (title, note) = match s.showing {
+        .Asking => ("Nothing to answer", "Conversations whose model has a question for you appear here."),
         .Running => ("Nothing running", "Conversations that are working appear here."),
         .Unread => ("Nothing new", "Conversations that finished while you were in another one appear here."),
         .Failed => ("Nothing failed", "Conversations whose last turn ended in an error appear here."),

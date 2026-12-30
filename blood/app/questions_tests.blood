@@ -1,0 +1,89 @@
+namespace bloodyhands
+
+priv fn asks(id: str, wait: bool, titles: Vec<str>) -> agent.Request {
+    agent.Request { id: id.clone(), wait, questions: [
+        agent.Question { title: t.clone(), options: ["red", "blue"] } for t in titles
+    ] }
+}
+
+test "answers go together, once each question of the group has one" {
+    let s = sample()
+    let cmds = ui.Cmds.new<Msg>()
+    s.current = "a"
+    s.form.take([asks("one", true, ["Colour?", "Size?"]), asks("two", false, ["Name?"])])
+    let _ = scene(s)
+    update(mut s, .Question(.Next), mut cmds)
+    assert s.form.n == 0 && s.todo.is_empty()
+    update(mut s, .Question(.Pick(1)), mut cmds)
+    assert s.todo.len() == 1 && s.todo[0] is .Question(t) && t is .Draft { id, on } && id == "one" && on
+    update(mut s, .Question(.Next), mut cmds)
+    assert s.form.n == 1
+    // More questions leave the person where they are.
+    s.form.take([asks("one", true, ["Colour?", "Size?"]), asks("two", false, ["Name?"]), asks("three", false, ["x"])])
+    assert s.form.id == "one" && s.form.n == 1
+    let typed = Said { id: "one", n: 1 }
+    typed.field.set(" big ")
+    s.form.keep(typed)
+    s.todo = []
+    update(mut s, .Question(.Next), mut cmds)
+    assert s.todo[0] is .Question(t) && t is .Answer { id, answers } && id == "one" && answers == .Some(["blue", "big"])
+    // It is on its way: a second press does nothing.
+    update(mut s, .Question(.Skip), mut cmds)
+    assert s.todo.len() == 1
+    s.form.take([asks("two", false, ["Name?"])])
+    assert s.form.id == "two" && s.form.n == 0 && s.form.sending.is_empty()
+}
+
+test "an answer that was taken back is there again" {
+    let f = QuestionForm {}
+    f.take([agent.Request { answers: ["blue", "green"], ..asks("one", false, ["a?", "b?"]) }])
+    assert f.reply("one", 0) == "blue" && f.reply("one", 1) == "green" && f.entry("one", 0).picked == .Some(1)
+}
+
+test "questions and answers in the conversation" {
+    provide { std.sys.Host } {
+        let journal = """
+            {"kind": "user", "text": "go"}
+            {"kind": "tool_call", "tool": "request_user_input", "args": "{\\"questions\\": [{\\"title\\": \\"A?\\"}]}"}
+            {"kind": "tool_result", "tool": "request_user_input", "result": "{\\"status\\": \\"pending\\", \\"request_id\\": \\"0123456789ab\\"}"}
+            {"kind": "user", "queued": true, "text": "Reply to 0123456789ab:\\nA?\\ntwo\\nlines"}
+            {"kind": "tool_call", "tool": "request_user_input", "args": "{\\"questions\\": [{\\"title\\": \\"B?\\"}], \\"wait\\": true}"}
+            {"kind": "tool_result", "tool": "request_user_input", "result": "{\\"status\\": \\"skipped\\"}"}
+            {"kind": "tool_call", "tool": "request_user_input", "args": "{\\"questions\\": [{\\"title\\": \\"C?\\"}], \\"wait\\": true}"}
+        """
+        let e = entries("/nowhere", journal, true)
+        assert e.len() == 5
+        assert e[1] is .Asked { word, titles } && word == "Asked" && titles == ["A?"]
+        assert e[2] is .Answered { pairs } && pairs == [("A?", "two\nlines")]
+        assert e[3] is .Answered { pairs: p } && p == [("B?", "")]
+        assert e[4] is .Asked { word: w, titles: t } && w == "Asking you" && t == ["C?"]
+    }
+}
+
+test "titles and suggestions are cleaned" {
+    assert clean_title("\n**Title: \"Fix the parser.\"**\nmore") == "Fix the parser"
+    assert clean_title("标题：修复解析器。") == "修复解析器" && clean_title("  ") == ""
+    assert clean_title("Titles in the sidebar") == "Titles in the sidebar"
+    assert clean_suggestion("“Run the tests”") == "Run the tests"
+    assert clean_suggestion("- a\n- b") == "" && clean_suggestion("# x") == ""
+}
+
+test "a suggestion fills an empty box, and nothing else" {
+    let s = sample()
+    let cmds = ui.Cmds.new<Msg>()
+    s.suggestion = "Run the tests"
+    let _ = scene(s)
+    update(mut s, .Suggested(true), mut cmds)
+    assert s.draft.text == "Run the tests" && s.suggestion.is_empty() && s.todo.is_empty()
+}
+
+test "suggestions are only turned on after a yes" {
+    let s = sample()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Talk(.Suggests), mut cmds)
+    assert !s.settings.suggests && s.over is .Ask && s.todo.is_empty()
+    update(mut s, .Ask(.Yes), mut cmds)
+    assert s.settings.suggests && s.over is .Settings && s.todo.len() == 1
+    update(mut s, .Talk(.Asks), mut cmds)
+    assert !s.settings.asks
+}

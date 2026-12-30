@@ -24,6 +24,12 @@ pub struct Settings {
     pub drawer: u64 = 260,
     /// Says so when a reply is ready while the person is elsewhere.
     pub notify: bool = true,
+    /// How conversations talk: updates while the model works, its questions, titles by the model, and suggestions for
+    /// the next message.
+    pub updates: bool = true,
+    pub asks: bool = true,
+    pub titles: bool = true,
+    pub suggests: bool = false,
 }
 
 pub const FIRST_MODEL: str = "gpt-6-astra"
@@ -53,6 +59,10 @@ pub fn load_settings(home: str) -> Settings needs { std.sys.Fs } {
     s.light = agent.field(v, "theme") == "light"
     s.compact = agent.field(v, "density") == "compact"
     s.notify = agent.child(v, "notify").as_bool() ?? true
+    s.updates = agent.child(v, "progress_updates").as_bool() ?? true
+    s.asks = agent.child(v, agent.ASKING).as_bool() ?? true
+    s.titles = agent.field(v, "session_titles") != "off"
+    s.suggests = agent.child(v, "next_question").as_bool() ?? false
     let size = agent.whole(v, "font_size")
     for n in SIZES { if n == size { s.size = size } }
     let drawer = agent.whole(v, "terminal_height")
@@ -69,6 +79,10 @@ pub fn save_settings(home: str, s: Settings) needs { std.sys.Fs } fails { std.sy
     agent.put(mut v, "theme", agent.text(if s.light { "light" } else { "dark" }))
     agent.put(mut v, "density", agent.text(if s.compact { "compact" } else { "comfortable" }))
     agent.put(mut v, "notify", agent.flag(s.notify))
+    agent.put(mut v, "progress_updates", agent.flag(s.updates))
+    agent.put(mut v, agent.ASKING, agent.flag(s.asks))
+    agent.put(mut v, "session_titles", agent.text(if s.titles { "auto" } else { "off" }))
+    agent.put(mut v, "next_question", agent.flag(s.suggests))
     agent.put(mut v, "font_size", agent.count(s.size))
     agent.put(mut v, "terminal_height", agent.count(s.drawer))
     let _ = agent.write_json("$home/settings.json", v)?
@@ -250,6 +264,7 @@ pub fn name_session(home: str, id: str, title: str) needs { std.sys.Fs } fails {
     let info = json_at(path)
     if !info.is_object() { return }
     agent.put(mut info, "title", agent.text(title))
+    info = agent.without(info, "title_from")
     let _ = agent.write_json(path, info)?
 }
 
@@ -357,7 +372,23 @@ pub fn kill_turn(dir: str, pid: u32) needs { std.sys.Fs, std.sys.Process } fails
 
 /// Whether a process is working on this session now.
 pub fn busy(dir: str) -> bool needs { std.sys.Fs } {
-    locked("$dir/.state/session.lock")
+    // The agent lets go of its own lock before the turn's changes are recorded and its end is reported.
+    locked("$dir/.state/turn.lock") || locked("$dir/.state/session.lock")
+}
+
+/// How long a turn waits for the last one's process to be gone, and for the window, which tries the lock to look.
+const HAND_OVER_MS: u64 = 5000
+
+priv fn hold_turn(dir: str) -> std.os.Fd
+    needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, agent.SessionBusy } {
+    let fd = std.sys.Fs.open("$dir/.state/turn.lock", .ReadWriteCreate)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let since = std.time.Timer.start()
+    while !(try { std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?; true } catch { std.sys.IoError { .. } => false }) {
+        if since.elapsed_ms() > HAND_OVER_MS { fail agent.SessionBusy { home: dir.clone() } }
+        std.time.sleep(std.time.millis(20))
+    }
+    fd
 }
 
 /// Whether a process holds this lock.
@@ -371,6 +402,17 @@ pub fn locked(lock: str) -> bool needs { std.sys.Fs } {
 /// The turn's process: answers the message that the window left and those that waited for the answer, and says how it
 /// ended.
 pub fn work(dir: str) -> u8 needs { agent.Machine } {
+    try {
+        let held = hold_turn(dir)?
+        defer std.sys.Fs.close_quiet(move held)
+        end_turn(dir)
+    } catch {
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("${kind.message()}: $path"); 1 },
+        agent.SessionBusy { home } => { std.sys.Stdio.eprintln("$home is already running"); 1 },
+    }
+}
+
+priv fn end_turn(dir: str) -> u8 needs { agent.Machine } {
     let (status, summary) = try { turn(dir)? } catch {
         std.sys.IoError { path, kind } => ("error", "${kind.message()}: $path"),
         agent.BadTranscript { reason } => ("error", "The conversation's transcript.json cannot be read: $reason"),
@@ -394,7 +436,10 @@ priv fn turn(dir: str) -> (str, str)
     defer (move a).close()
     a.watched = true
     a.keys_home = app_home()
+    a.answers = true
+    a.interactive = true
     let resumed = a.start()?
+    choose_talk(app_home(), mut a)?
     take_notes(dir, mut a)?
     let saving = before_turn(dir, message, mut a)?
     // A conversation that went back to its first message starts over.
@@ -403,6 +448,7 @@ priv fn turn(dir: str) -> (str, str)
         message = "${context_block(app_home(), agent.field(a.cfg, "workdir"), project)}$message"
     }
     let end = a.submit(message, pictures)?
+    agent.end_questions(dir, end.status)?
     forget(path)?
     after_turn(saving, a)?
     // After a failure or a stop, the messages that wait go back to the person.
@@ -410,8 +456,10 @@ priv fn turn(dir: str) -> (str, str)
         let .Some(next) = agent.next_message(dir) else { break }
         // The person may have changed the model meanwhile.
         a.load_config()?
+        choose_talk(app_home(), mut a)?
         let saving = before_turn(dir, next.text, mut a)?
         end = a.submit(next.text, next.pictures)?
+        agent.end_questions(dir, end.status)?
         after_turn(saving, a)?
     }
     (end.status, end.summary)
