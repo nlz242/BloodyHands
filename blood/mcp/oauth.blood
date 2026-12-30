@@ -284,7 +284,9 @@ fn discover(url: str, challenge: str, get: |str| -> Answer fails E) -> Place fai
 // ---- signing in
 
 /// Shows a page in the person's browser. The address is one that check_url accepted.
-priv fn open_browser(url: str) needs { std.sys.Process } {
+/// The tests set BLOODYHANDS_NO_BROWSER, and follow the printed link themselves.
+priv fn open_browser(url: str) needs { std.sys.Process, std.sys.Env } {
+    if (std.sys.Env.var("BLOODYHANDS_NO_BROWSER") ?? "") == "1" { return }
     let c = std.sys.command(match std.os.target() {
         .Windows => "rundll32.exe", .MacOs => "open", _ => "xdg-open",
     })

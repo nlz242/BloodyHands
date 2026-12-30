@@ -86,7 +86,7 @@ class Home:
         (self.dir / "settings.json").write_text(json.dumps({"mcp_servers": servers}), encoding="utf-8")
 
     def start(self, *args: str, cwd: Path | None = None) -> subprocess.Popen:
-        env = {**os.environ, "BLOODYHANDS_HOME": str(self.dir), **self.env}
+        env = {**os.environ, "BLOODYHANDS_HOME": str(self.dir), "BLOODYHANDS_NO_BROWSER": "1", **self.env}
         return subprocess.Popen([EXE, "mcp", *args], env=env, cwd=cwd or self.tmp, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
 
@@ -260,7 +260,7 @@ def http_servers(tmp: Path):
 
 
 def signing_in(tmp: Path):
-    state = {"issued": 0, "refresh": True}
+    state = {"issued": 0, "refresh": True, "visits": 0}
     valid, forms, registered = set(), [], []
 
     class Handler(Quiet):
@@ -273,6 +273,7 @@ def signing_in(tmp: Path):
                                        "token_endpoint": base + "/token", "registration_endpoint": base + "/reg",
                                        "code_challenge_methods_supported": ["S256"]})
             if at.startswith("/authorize?"):
+                state["visits"] += 1
                 q = dict(urllib.parse.parse_qsl(at.split("?", 1)[1]))
                 assert q["code_challenge_method"] == "S256" and q["resource"] == base + "/mcp"
                 back = urllib.parse.urlencode({"code": "code 1+é", "state": q["state"]})
@@ -351,6 +352,7 @@ def signing_in(tmp: Path):
     h.set(docs={"url": f"{base}/mcp", "headers": {"authorization": "Bearer mine"}})
     valid.add("mine")
     assert h.run("tools", "docs")[0] == 0 and h.run("login", "docs")[0] == 1
+    assert state["visits"] == 3                                                 # this test's own, not a real browser's
     httpd.shutdown()
 
 
