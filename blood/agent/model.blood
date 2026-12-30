@@ -89,15 +89,16 @@ pub fn saved_key(home: str, name: str) -> str needs { std.sys.Fs } {
     field(child(std.json.Value.parse(raw ?? "") ?? .Null, "api_keys"), name)
 }
 
-/// What signs the next call, and which kind it is: "chatgpt", "api_key" or "none".
+/// What signs the next call, and which kind it is: "chatgpt", "google", "api_key" or "none".
 pub struct Credential { pub token: str, pub kind: str }
 
-pub fn Agent.credential(a: Agent, renew: bool) -> Credential
+pub fn Agent.credential(mut a: Agent, renew: bool) -> Credential
     needs { agent.Machine } fails { ModelError, SignInError, std.sys.IoError } {
     if plan_signs(a.cfg, a.keys_home) {
         return Credential { token: access_token(a.keys_home, renew)?, kind: "chatgpt" }
     }
     if api_of(a.cfg) is .Copilot { return Credential { token: "", kind: COPILOT } }
+    if field(a.cfg, "auth") == GOOGLE { return Credential { token: a.google_key(renew)?, kind: GOOGLE } }
     let key = a.key()?
     let kind = if key.is_empty() { "none" } else { "api_key" }
     Credential { token: key, kind }
@@ -204,7 +205,7 @@ pub fn Agent.call_model(mut a: Agent) -> Reply needs { agent.Machine } fails { M
             },
             .Status { status, body, retry_after } => {
                 last = ModelError.new(status, body)
-                if status == 401 && signed.kind == "chatgpt" && !renewed {
+                if status == 401 && (signed.kind == "chatgpt" || signed.kind == GOOGLE) && !renewed {
                     renew = true
                     renewed = true
                     continue
@@ -289,6 +290,12 @@ pub fn Agent.failure_text(a: Agent, e: ModelError) -> str {
     if status == 0 { return "No answer from $host$retried: $detail" }
     if status == 401 && field(a.meta, "auth") == "chatgpt" {
         return "$host did not accept the ChatGPT sign-in (HTTP 401): $detail Sign in again in Settings."
+    }
+    if status == 401 && field(a.meta, "auth") == GOOGLE {
+        return joined([
+            "$host did not accept the Google Cloud sign-in (HTTP 401): $detail Run `gcloud auth application-default ",
+            "login`.",
+        ])
     }
     if status == 401 && api_of(a.cfg) is .Copilot {
         return "GitHub Copilot sign-in was not accepted. Sign in again in Settings."

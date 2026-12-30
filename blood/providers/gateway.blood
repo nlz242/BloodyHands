@@ -1,0 +1,69 @@
+/// A gateway serves the models of several families at one address with one key, and the name of a model says which API it
+/// speaks (docs/gateway.md). A connection's `gateway` setting stands for its address.
+namespace providers
+
+priv const GATEWAY_FIELDS: str = "api_base api_key_env accounts anthropic_api_base"
+
+/// The gateway in a connection's settings or a conversation's, or null.
+pub fn gateway_of(config: std.json.Value) -> std.json.Value {
+    let g = agent.child(config, "gateway")
+    if agent.field(g, "api_base").is_empty() { .Null } else { g }
+}
+
+priv fn bare(address: str) -> str {
+    let out = address.trim()
+    while out.ends_with("/") { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+/// What a conversation needs to reach `model` through a gateway: Claude at the address without /v1, which its API adds,
+/// Gemini through Chat Completions, since some gateways only serve it there, and the others through Responses.
+pub fn gateway_route(gateway: std.json.Value, model: str) -> std.json.Value {
+    let base = bare(agent.field(gateway, "api_base"))
+    let own = bare(agent.field(gateway, "anthropic_api_base"))
+    let (provider, address) = if model.contains("claude-") {
+        (agent.ANTHROPIC, if !own.is_empty() { own } else if base.ends_with("/v1") { base[0..base.len() - 3].clone() } else {
+            base.clone()
+        })
+    } else if model.contains("gemini-") { (agent.CHAT, base.clone()) } else { (RESPONSES, base.clone()) }
+    let o = std.json.object()
+    o.push("provider", agent.text(provider))
+    o.push("api_base", agent.text(address))
+    o.push("auth", agent.text("api_key"))
+    o.push("accounts", agent.child(gateway, "accounts"))
+    o.finish()
+}
+
+/// A connection's settings as its gateway sets them for `model`. Without a gateway, just the settings.
+priv fn routed(config: std.json.Value, model: str) -> std.json.Value {
+    let out = config.clone()
+    let g = gateway_of(config)
+    if g.is_null() { return out }
+    let route = gateway_route(g, model)
+    for k in agent.keys_of(route) { agent.put(mut out, k, agent.child(route, k)) }
+    out
+}
+
+/// The model that a gateway's connection starts with.
+priv fn gateway_model(config: std.json.Value) -> str {
+    let m = agent.field(config, "model")
+    if m.is_empty() { default_model(RESPONSES) } else { m }
+}
+
+priv fn check_gateway(v: std.json.Value) fails { Refused } {
+    let fields = GATEWAY_FIELDS.split(" ")
+    let known = v.is_object()
+    for k in agent.keys_of(v) { if !fields.contains(k) { known = false } }
+    if !known { fail refuse("Gateway uses api_base, api_key_env, accounts and optional anthropic_api_base.") }
+    let _ = checked_address(agent.field(v, "api_base"))?
+    if agent.has(v, "anthropic_api_base") { let _ = checked_address(agent.field(v, "anthropic_api_base"))? }
+    if agent.has(v, "accounts") {
+        let accounts = agent.child(v, "accounts")
+        let fits = accounts.is_object() && accounts.len() <= 100
+        for k in agent.keys_of(accounts) { if !agent.child(accounts, k).is_str() { fits = false } }
+        if !fits { fail refuse("Gateway accounts must map model prefixes to account names.") }
+    }
+    if agent.has(v, "api_key_env") && !agent.matches("^[a-z_][a-z0-9_]*$$", agent.field(v, "api_key_env")) {
+        fail refuse("Choose the environment variable containing the gateway key.")
+    }
+}

@@ -62,14 +62,13 @@ priv fn Agent.refresh_cache(mut a: Agent, mut running: std.sys.IoChild, time: st
     -> Option<std.sys.Exit> needs { agent.Machine } fails { std.sys.IoError } {
     let .Some(warm) = a.warm.clone() else { return .None }
     a.warm = .Some(Warm { body: warm.body.clone(), tokens: warm.tokens, since: std.time.Timer.start() })
-    let key = a.key() catch { ModelError { body, .. } => {
-        a.log("prompt cache keep-alive failed ($body)")?
-        ""
-    } }
+    let signed: Option<Credential> = try a.credential(false)
+    let key = if signed is .Some(c) { c.token.clone() } else { "" }
+    if key.is_empty() { a.log("prompt cache keep-alive failed (no sign-in)")? }
     let body = without(warm.body, "stream")
     put(mut body, "max_tokens", count(0))
     let (url, headers) = a.route(key, body)
-    let raw = body.encode()
+    let raw = (if field(a.cfg, "auth") == GOOGLE { vertex_body(body) } else { body }).encode()
     let wait = std.num.min(idle_limit(a.cfg), REFRESH_TIMEOUT_MS)
     let ended: Option<std.sys.Exit> = .None
     let dropped = false

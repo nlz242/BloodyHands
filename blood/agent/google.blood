@@ -1,0 +1,192 @@
+/// Google Cloud's sign-in, for Vertex AI. Google's own tools keep it on this computer (`gcloud auth application-default
+/// login`, or the file of a service account); a request carries a token that Google gives for it, good for an hour.
+/// The token is only kept in memory, and neither it nor what the file holds is ever logged or shown.
+namespace agent
+
+/// The setting `auth` of a connection that uses this sign-in.
+pub const GOOGLE: str = "google"
+pub const GOOGLE_LOGIN: str = "Not signed in to Google Cloud. Run `gcloud auth application-default login`."
+priv const GOOGLE_TOKENS: str = "https://oauth2.googleapis.com/token"
+priv const GOOGLE_SCOPE: str = "https://www.googleapis.com/auth/cloud-platform"
+pub const VERTEX_EXAMPLE: str = "https://aiplatform.googleapis.com/v1/projects/<project>/locations/global"
+pub const VERTEX_VERSION: str = "vertex-2023-10-16"
+priv const GOOGLE_WAIT_MS: u64 = 30000
+
+pub struct GoogleToken { token: str, seconds: u64, since: std.time.Timer }
+
+priv fn env_or_none(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
+
+/// Where the sign-in is kept, and whether the person named that file.
+priv fn google_file() -> (str, bool) needs { std.sys.Env } {
+    let named = env_or_none("GOOGLE_APPLICATION_CREDENTIALS")
+    if !named.is_empty() {
+        let home = env_or_none(if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" })
+        return (if named.starts_with("~/") { join(home, named[2..named.len()].clone()) } else { named.clone() }, true)
+    }
+    let folder = env_or_none("CLOUDSDK_CONFIG")
+    if folder.is_empty() {
+        folder = if std.os.target() is .Windows {
+            let roaming = env_or_none("APPDATA")
+            join(if roaming.is_empty() { join(env_or_none("USERPROFILE"), "AppData\\Roaming") } else { roaming }, "gcloud")
+        } else { join(env_or_none("HOME"), ".config/gcloud") }
+    }
+    (join(folder, "application_default_credentials.json"), false)
+}
+
+/// Why there is no Google sign-in to use, or "". Whether it still works is only learned by asking for a token.
+pub fn google_problem() -> str needs { std.sys.Env, std.sys.Fs } {
+    let (path, named) = google_file()
+    if std.sys.Fs.exists(path) ?? false { return "" }
+    if named { "GOOGLE_APPLICATION_CREDENTIALS names $path, which does not exist." } else { GOOGLE_LOGIN }
+}
+
+/// A token from Google for the sign-in on this computer.
+pub fn google_token() -> GoogleToken
+    needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll }
+    fails { SignInError, std.sys.IoError } {
+    let problem = google_problem()
+    if !problem.is_empty() { fail .NeedLogin { reason: problem } }
+    let (path, _) = google_file()
+    let who = std.json.Value.parse(read_optional(path)? ?? "") ?? .Null
+    let url = field(who, "token_uri")
+    if url.is_empty() { url = GOOGLE_TOKENS }
+    if !url.starts_with("https://") && !is_this_machine(url) {
+        fail .NeedLogin { reason: "The Google sign-in in $path names an address that is not safe." }
+    }
+    let kind = field(who, "type")
+    let fields: Vec<(str, str)> = if kind == "authorized_user" {
+        [("grant_type", "refresh_token"), ("client_id", field(who, "client_id")),
+            ("client_secret", field(who, "client_secret")), ("refresh_token", field(who, "refresh_token"))]
+    } else if kind == "service_account" {
+        let signed = signed_claim(who, url, seconds_now().to_u64()) catch { BadKey {} => fail .NeedLogin {
+            reason: "The service account's key in $path cannot be read.",
+        } }
+        [("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"), ("assertion", signed)]
+    } else {
+        fail .NeedLogin { reason: "BloodyHands cannot use this kind of Google sign-in ($kind). Run `gcloud auth application-default login`." }
+    }
+    let since = std.time.Timer.start()
+    let headers: Vec<(str, str)> = [("Content-Type", "application/x-www-form-urlencoded")]
+    let got = fetch(url, headers, .Some(form(fields)), GOOGLE_WAIT_MS) catch {
+        _ => fail .Failed { reason: "Google's sign-in service could not be reached." },
+    }
+    let said = std.json.Value.parse(got.body) ?? .Null
+    let token = field(said, "access_token")
+    if got.status == 200 && !token.is_empty() {
+        return GoogleToken { token, seconds: whole(said, "expires_in"), since }
+    }
+    if got.status == 408 || got.status == 429 || got.status >= 500 {
+        fail .Failed { reason: "Google's sign-in service is failing (HTTP ${got.status})." }
+    }
+    let why = if field(said, "error").is_empty() { "HTTP ${got.status}" } else { field(said, "error") }
+    fail .NeedLogin {
+        reason: "The Google sign-in could not be refreshed ($why). Run `gcloud auth application-default login`.",
+    }
+}
+
+/// The token of this turn, a new one when it is about to end or when the service has refused it.
+pub fn Agent.google_key(mut a: Agent, renew: bool) -> str
+    needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll }
+    fails { SignInError, std.sys.IoError } {
+    if a.google is .Some(t) && !renew && t.since.elapsed_ms() / 1000 + 300 < t.seconds { return t.token.clone() }
+    let fresh = google_token()?
+    let token = fresh.token.clone()
+    a.google = .Some(move fresh)
+    token
+}
+
+/// The parts of a Vertex AI address, ".../v1/projects/PROJECT/locations/PLACE": what stands before "/projects", and
+/// the rest.
+pub fn vertex_parts(base: str) -> Option<(str, str)> {
+    if !matches("^https?://[^/]+/v1/projects/[^/]+/locations/[^/]+$$", base) { return .None }
+    let at = base.find("/projects/") ?? 0
+    .Some((base[0..at].clone(), base[at..base.len()].clone()))
+}
+
+/// Claude's request as Vertex AI takes it: the model is in the address, and the API's version in the body.
+pub fn vertex_body(body: std.json.Value) -> std.json.Value {
+    let out = without(body, "model")
+    put(mut out, "anthropic_version", text(VERTEX_VERSION))
+    out
+}
+
+pub struct BadKey {}
+
+priv fn jwt_part(v: std.json.Value) -> str { std.enc.base64_str(std.bytes.of_str(v.encode()), .UrlNoPad) }
+
+/// What a service account asks for a token with: who it is and for how long, signed with its key (RFC 7523).
+fn signed_claim(who: std.json.Value, url: str, now: u64) -> str fails { BadKey } {
+    let head = std.json.object()
+    head.push("alg", text("RS256"))
+    head.push("typ", text("JWT"))
+    if !field(who, "private_key_id").is_empty() { head.push("kid", child(who, "private_key_id")) }
+    let claim = std.json.object()
+    claim.push("iss", child(who, "client_email"))
+    claim.push("scope", text(GOOGLE_SCOPE))
+    claim.push("aud", text(url))
+    claim.push("iat", count(now))
+    claim.push("exp", count(now + 3600))
+    let said = "${jwt_part(head.finish())}.${jwt_part(claim.finish())}"
+    let signature = rsa_sign(field(who, "private_key"), said)?
+    "$said.${std.enc.base64_str(signature.view_of(), .UrlNoPad)}"
+}
+
+/// One element of a DER file: its kind, and where its content starts and ends.
+@derive(Copy)
+struct Der { tag: u8, from: u64, to: u64 }
+
+priv fn der_at(raw: [u8], at: u64) -> Der fails { BadKey } {
+    if at + 2 > raw.len() { fail BadKey {} }
+    let size = raw[at + 1].to_u64()
+    let from = at + 2
+    if size >= 128 {
+        let more = size - 128
+        if more == 0 || more > 4 || from + more > raw.len() { fail BadKey {} }
+        size = 0
+        for i in 0..more { size = size * 256 + raw[from + i].to_u64() }
+        from += more
+    }
+    if size > raw.len() - from { fail BadKey {} }
+    Der { tag: raw[at], from, to: from + size }
+}
+
+/// Signs with RSASSA-PKCS1-v1_5 and SHA-256. The key is a PKCS #8 file, as Google gives it.
+fn rsa_sign(pem: str, said: str) -> Vec<u8> fails { BadKey } {
+    let packed = std.text.join([l.trim() for l in pem.lines() if !l.contains("-----")], "")
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(packed), .Standard) catch { std.Malformed { .. } => fail BadKey {} }
+    let der = raw.view_of()
+    let outer = der_at(der, 0)?
+    let version = der_at(der, outer.from)?
+    let algorithm = der_at(der, version.to)?
+    let inner = der_at(der, algorithm.to)?
+    if outer.tag != 0x30u8 || version.tag != 0x02u8 || algorithm.tag != 0x30u8 || inner.tag != 0x04u8 { fail BadKey {} }
+    let key = der_at(der, inner.from)?
+    let numbers: Vec<Vec<u8>> = []
+    let at = key.from
+    // The version, and then the modulus and the two exponents.
+    for _i in 0..4 {
+        let x = der_at(der, at)?
+        if x.tag != 0x02u8 { fail BadKey {} }
+        let from = x.from
+        while from + 1 < x.to && der[from] == 0u8 { from += 1 }
+        numbers.push(der[from..x.to].to_vec())
+        at = x.to
+    }
+    let (n, e, d) = (numbers[1].view_of(), numbers[2].view_of(), numbers[3].view_of())
+    if n.len() < 256 || !tls.rsa_key_ok(n, e) { fail BadKey {} }
+    let digest = std.crypto.sha256(std.bytes.of_str(said))
+    let block = std.bytes.Bytes.new()
+    block.push_byte(0u8)
+    block.push_byte(1u8)
+    for _i in 0..n.len() - 54 { block.push_byte(0xffu8) }
+    block.push_byte(0u8)
+    // The name of SHA-256 in DER.
+    for b in [0x30u8, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04,
+        0x20] { block.push_byte(b) }
+    for i in 0..32 { block.push_byte(digest[i]) }
+    let out = std.bytes.Bytes.new()
+    tls.rsa_modpow(block.view_of(), d, n, mut out)
+    // A damaged key gives a signature that nobody accepts.
+    tls.rsa_pkcs1_verify(n, e, .Sha256, digest, out.view_of()) catch { tls.BadSignature {} => fail BadKey {} }
+    out.view_of().to_vec()
+}

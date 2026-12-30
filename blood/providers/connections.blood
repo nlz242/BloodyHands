@@ -11,7 +11,7 @@ pub enum Refused { Invalid { reason: str } }
 /// The settings that belong to a connection.
 priv fn setting_names() -> Vec<str> {
     agent.joined([
-        "provider reasoning_effort model api_base auth api_key_env request_extra context_window max_output_tokens ",
+        "provider gateway reasoning_effort model api_base auth api_key_env request_extra context_window max_output_tokens ",
         "image_max_bytes model_options service_tier",
     ]).split(" ")
 }
@@ -51,11 +51,10 @@ priv fn icon_of(c: std.json.Value) -> Option<Icon> {
 }
 
 pub fn Connection.provider(c: Connection) -> str {
-    let p = agent.field(c.config, "provider")
-    if p.is_empty() { RESPONSES } else { p }
+    api(routed(c.config, gateway_model(c.config)))
 }
 pub fn Connection.model(c: Connection) -> str {
-    let m = agent.field(c.config, "model")
+    let m = if gateway_of(c.config).is_null() { agent.field(c.config, "model") } else { gateway_model(c.config) }
     if m.is_empty() { default_model(c.provider()) } else { m }
 }
 pub fn Connection.address(c: Connection) -> str { address_of(c.config) }
@@ -78,6 +77,8 @@ pub struct Draft {
 priv fn refuse(reason: str) -> Refused { .Invalid { reason: reason.clone() } }
 
 priv fn address_of(config: std.json.Value) -> str {
+    let gateway = gateway_of(config)
+    if !gateway.is_null() { return bare(agent.field(gateway, "api_base")) }
     let base = agent.api_base(config)
     if !base.is_empty() { return base }
     let p = agent.field(config, "provider")
@@ -94,6 +95,8 @@ priv fn config_of(settings: std.json.Value) -> std.json.Value {
 /// The name of a connection's key. Before connections, a key was saved under its service's address, and a connection
 /// that names none still finds it there.
 pub fn key_name_of(config: std.json.Value) -> str {
+    let named = agent.field(gateway_of(config), "api_key_env")
+    if !named.is_empty() { return named }
     let c = config.clone()
     agent.put(mut c, "api_base", agent.text(address_of(config)))
     let name = agent.key_name(c)
@@ -115,6 +118,7 @@ priv fn same_service(a: std.json.Value, b: std.json.Value) -> bool {
 
 priv fn label(config: std.json.Value) -> str {
     if api(config) == agent.COPILOT { return "GitHub Copilot" }
+    if !gateway_of(config).is_null() { return "Gateway" }
     match service_of(api(config), address_of(config)) {
         .Some(s) => s.name.clone(),
         .None => address_of(config).replace("https://", "").replace("http://", "").split("/")[0].clone(),
@@ -162,18 +166,25 @@ priv fn store(home: str, data: std.json.Value) needs { std.sys.Fs } fails { std.
 priv fn make_active(mut data: std.json.Value, id: str) {
     for k in setting_names() { data = agent.without(data, k) }
     let config = agent.child(agent.child(agent.child(data, "connections"), id), "config")
+    let gateway = !gateway_of(config).is_null()
     for k in agent.keys_of(config) { agent.put(mut data, k, agent.child(config, k)) }
     if agent.field(data, "model").is_empty() {
-        agent.put(mut data, "model", agent.text(default_model(agent.field(config, "provider"))))
+        agent.put(mut data, "model", agent.text(if gateway { gateway_model(config) } else {
+            default_model(agent.field(config, "provider"))
+        }))
     }
     agent.put(mut data, "api_base", agent.text(address_of(config)))
     agent.put(mut data, "active_connection", agent.text(id))
 }
 
 /// What signs a connection's calls, without asking the service.
-priv fn signed_by(home: str, config: std.json.Value) -> str needs { std.sys.Env, std.sys.Fs } {
+priv fn signed_by(home: str, given: std.json.Value) -> str needs { std.sys.Env, std.sys.Fs } {
+    let config = routed(given, gateway_model(given))
     if agent.field(config, "auth") == "none" { return "none" }
     if api(config) == agent.COPILOT { return if copilot_ready(home) { "sign-in" } else { "" } }
+    if agent.field(config, "auth") == agent.GOOGLE {
+        return if agent.google_problem().is_empty() { "sign-in" } else { "" }
+    }
     let c = config.clone()
     agent.put(mut c, "api_base", agent.text(address_of(config)))
     if agent.plan_signs(c, home) { return if agent.has_login(home) { "sign-in" } else { "" } }
@@ -209,7 +220,7 @@ pub fn Connections.find(all: Connections, id: str) -> Option<Connection> {
 pub fn checked_address(address: str) -> str fails { Refused } {
     let base = address.trim()
     while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
-    if base.contains("{") { fail refuse("Fill in the region or resource in the service's address.") }
+    if base.contains("{") { fail refuse("Fill in the region, resource or project in the service's address.") }
     let secure = base.starts_with("https://")
     let odd = base.contains("@") || base.contains("?") || base.contains("#") || base.contains(" ")
     if (!secure && !base.starts_with("http://")) || agent.host_of(base).is_empty() || odd {
@@ -238,7 +249,15 @@ priv fn checked_config(given: std.json.Value) -> std.json.Value fails { Refused 
     let base = checked_address(address_of(o))?
     agent.put(mut o, "api_base", agent.text(base))
     let mode = agent.field(o, "auth")
-    if !mode.is_empty() && !"auto api_key none chatgpt".split(" ").contains(mode) { fail refuse("Unknown way to sign in.") }
+    if !mode.is_empty() && !"auto api_key none chatgpt google".split(" ").contains(mode) { fail refuse("Unknown way to sign in.") }
+    let gateway = gateway_of(o)
+    if !gateway.is_null() {
+        if p == agent.COPILOT || mode == "chatgpt" || mode == agent.GOOGLE {
+            fail refuse("A gateway takes a key, not a sign-in.")
+        }
+        // The key of the address before is not the gateway's.
+        if !agent.field(gateway, "api_key_env").is_empty() { o = agent.without(o, "api_key_env") }
+    }
     if mode == "none" && p == agent.ANTHROPIC { fail refuse("Claude needs an API key.") }
     let extras = !agent.child(o, "request_extra").is_null() || !agent.child(o, "max_output_tokens").is_null()
     if p == agent.COPILOT && (base != agent.COPILOT_BASE || extras || !(mode.is_empty() || mode == "auto")) {
@@ -246,6 +265,12 @@ priv fn checked_config(given: std.json.Value) -> std.json.Value fails { Refused 
     }
     if mode == "chatgpt" && (p != RESPONSES || base != agent.OPENAI_RESOURCE) {
         fail refuse("The ChatGPT sign-in only works at OpenAI's own address.")
+    }
+    if mode == agent.GOOGLE && p != agent.CHAT && p != agent.ANTHROPIC {
+        fail refuse("The Google Cloud sign-in is for Vertex AI's Chat Completions or Claude.")
+    }
+    if mode == agent.GOOGLE && p == agent.ANTHROPIC && agent.vertex_parts(base).is_none() {
+        fail refuse("Claude on Vertex AI is reached at ${agent.VERTEX_EXAMPLE}.")
     }
     let name = agent.field(o, "api_key_env")
     if !name.is_empty() && name != base && !agent.matches("^[a-z_][a-z0-9_]*$$", name) {
@@ -283,13 +308,14 @@ pub fn save(home: str, d: Draft) -> str
     let mode = agent.field(config, "auth")
     let copilot = api(config) == agent.COPILOT
     if copilot && !key.is_empty() { fail refuse("Sign in with GitHub instead of saving an API key.") }
-    let uses_key = mode != "none" && mode != "chatgpt" && !copilot
+    let own_name = !agent.field(gateway_of(config), "api_key_env").is_empty()
+    let uses_key = !own_name && mode != "none" && mode != "chatgpt" && mode != agent.GOOGLE && !copilot
     // Two connections to one address can hold two keys, so each new connection has a name of its own for it.
     if d.id.is_empty() && uses_key && agent.field(config, "api_key_env").is_empty() {
         agent.put(mut config, "api_key_env", agent.text("BLOODYHANDS_CONNECTION_${std.text.upper(id)}_API_KEY"))
     }
     let active = id == agent.field(data, "active_connection")
-    let model = agent.field(config, "model")
+    let model = if gateway_of(config).is_null() { agent.field(config, "model") } else { gateway_model(config) }
     if (active || d.activate) && model.is_empty() && default_model(agent.field(config, "provider")).is_empty() {
         fail refuse("Choose a model before using this connection for new conversations.")
     }
@@ -312,7 +338,7 @@ pub fn activate(home: str, id: str, model: str) needs { std.sys.Fs } fails { std
     if !c.is_object() { fail refuse("Connection not found.") }
     let config = agent.child(c, "config")
     if !model.trim().is_empty() { agent.put(mut config, "model", agent.text(model.trim())) }
-    if agent.field(config, "model").is_empty() && default_model(agent.field(config, "provider")).is_empty() {
+    if agent.field(config, "model").is_empty() && gateway_of(config).is_null() && default_model(agent.field(config, "provider")).is_empty() {
         fail refuse("Choose a model before using this connection for new conversations.")
     }
     agent.put(mut c, "config", config)
@@ -390,13 +416,15 @@ pub fn session_settings(c: Connection, model: str) -> std.json.Value {
     let o = std.json.object()
     for k in setting_names() { if k != "reasoning_effort" { o.push(k, agent.child(c.config, k)) } }
     let out = o.finish()
+    let used = if model.is_empty() { c.model() } else { model.clone() }
     agent.put(mut out, "provider", agent.text(c.provider()))
     agent.put(mut out, "api_base", agent.text(c.address()))
+    agent.put(mut out, "accounts", .Null)
     agent.put(mut out, "api_key_env", agent.text(c.key_name))
     if agent.field(out, "auth").is_empty() { agent.put(mut out, "auth", agent.text("auto")) }
-    agent.put(mut out, "model", agent.text(if model.is_empty() { c.model() } else { model }))
+    agent.put(mut out, "model", agent.text(used))
     agent.put(mut out, "connection_id", agent.text(c.id))
-    out
+    routed(out, used)
 }
 
 /// The models that a connection's service offers now, whatever the person chose of them. Waits for the service, so call
@@ -410,10 +438,16 @@ pub fn models_of(home: str, c: Connection) -> agent.Offer
     if agent.plan_signs(cfg, home) {
         return agent.list_models(c.address(), agent.access_token(home, false)?)?
     }
+    if agent.field(cfg, "auth") == agent.GOOGLE {
+        let problem = agent.google_problem()
+        fail agent.SignInError.NeedLogin { reason: if problem.is_empty() {
+            "Vertex AI does not list its models here. Enter a model's name, like google/gemini-4-neon or claude-opus-5-5."
+        } else { problem } }
+    }
     let key = ""
     if agent.field(cfg, "auth") != "none" {
         key = (std.sys.Env.var(c.key_name) ?? "").trim()
         if key.is_empty() { key = agent.saved_key(home, c.key_name).trim() }
     }
-    agent.list_models(c.address(), key, agent.api_of(cfg))?
+    agent.list_models(agent.field(cfg, "api_base"), key, agent.api_of(cfg))?
 }

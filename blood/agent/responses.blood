@@ -432,6 +432,13 @@ fn Agent.route(a: Agent, key: str, body: std.json.Value) -> (str, Vec<(str, str)
     let headers: Vec<(str, str)> = []
     let id = dashed(field(a.meta, "session_id"))
     let kind = api_of(a.cfg)
+    if kind is .Claude && field(a.cfg, "auth") == GOOGLE {
+        headers.push(("Authorization", "Bearer $key"))
+        headers.push(("anthropic-version", CLAUDE_VERSION))
+        let (root, place) = vertex_parts(claude_base(a.cfg)) ?? ("", "")
+        let how = if truthy(child(body, "stream")) { "streamRawPredict" } else { "rawPredict" }
+        return ("$root$place/publishers/anthropic/models/${percent(field(body, "model"))}:$how", headers)
+    }
     if kind is .Claude {
         headers.push(("x-api-key", key.clone()))
         headers.push(("anthropic-version", CLAUDE_VERSION))
@@ -461,9 +468,14 @@ priv fn Agent.post(a: Agent, key: str, body: std.json.Value) -> std.json.Value
         fail .Status { status: 400, body: need, retry_after: .None }
     }
     if kind is .Claude && key.is_empty() { fail claude_needs_key(key_name(a.cfg)) }
+    let vertex = kind is .Claude && field(a.cfg, "auth") == GOOGLE
+    if vertex && vertex_parts(claude_base(a.cfg)).is_none() {
+        let need = "Claude on Vertex AI needs an address like $VERTEX_EXAMPLE"
+        fail .Status { status: 400, body: need, retry_after: .None }
+    }
     let (url, headers) = a.route(key, body)
     let idle = idle_limit(a.cfg)
-    let req = http.ClientRequest.post(url).with_json_body(body.encode())
+    let req = http.ClientRequest.post(url).with_json_body((if vertex { vertex_body(body) } else { body }).encode())
         .with_timeout(http.ClientTimeout {
             connect_ms: idle, headers_ms: idle, total_ms: 0, idle_ms: if a.watched { 200 } else { idle },
         })
