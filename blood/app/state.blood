@@ -61,6 +61,7 @@ pub enum Msg {
     Terminal(terminals.Msg)
     /// Moves the keyboard to the terminal, or back from it.
     Settle
+    Server(ServerMsg)
     Show(Shown)
     Up
     Down
@@ -104,6 +105,7 @@ pub enum Task {
     RemoveSkill(str)
     /// Makes the conversation in view, which has no message yet.
     Begin
+    Server(ServerTask)
 }
 
 pub struct State {
@@ -142,6 +144,7 @@ pub struct State {
     pub greeted: bool = false,
     pub hints: Hints = Hints {},
     pub skills: SkillPage = SkillPage {},
+    pub servers: ServerPage = ServerPage {},
     /// Where a new conversation works, or "" for a workspace of its own.
     pub place: str = "",
     /// The box for a folder's path in the list of places.
@@ -280,6 +283,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.doomed = ""
             s.todo.push(.Refresh)
             if section is .Skills { s.todo.push(.Skills) }
+            if section is .Servers { s.todo.push(.Server(.List)) }
             if section is .Models {
                 s.key.set("")
                 s.model.set(s.settings.model)
@@ -325,6 +329,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.on_skill(move m)
             if shut && s.skills.open { cmds.focus(skill_name_id()) }
         },
+        .Server(m) => s.on_server(move m),
         .Folder(change) => { let _ = s.folder.apply_change(change) },
         .Key(change) => { let _ = s.key.apply_change(change) },
         .Model(change) => { let _ = s.model.apply_change(change) },

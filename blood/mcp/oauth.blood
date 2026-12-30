@@ -28,7 +28,7 @@ priv fn load_tokens(home: str) -> std.json.Value needs { std.sys.Fs } {
 priv fn lock_tokens(home: str) -> std.os.Fd needs { std.sys.Fs } fails { Problem } {
     try {
         std.sys.Fs.make_dir_all(home)?
-        let fd = std.sys.Fs.open(std.path.join(home, "mcp-oauth.lock"), .ReadWriteCreate)?
+        let fd = std.sys.Fs.open(agent.join(home, "mcp-oauth.lock"), .ReadWriteCreate)?
         let locked = try std.sys.Fs.lock(fd, .Exclusive)
         if locked is .Err(e) {
             std.sys.Fs.close_quiet(move fd)

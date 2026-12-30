@@ -144,7 +144,7 @@ pub fn result_text(result: std.json.Value, folder: str = "") -> str
             if mime.is_empty() { mime = "application/octet-stream" }
             let saved = try {
                 if place.is_empty() { place = new_folder()? }
-                let path = std.path.join(place, "$kind-${out.len() + 1}.${extension(mime)}")
+                let path = agent.join(place, "$kind-${out.len() + 1}.${extension(mime)}")
                 let raw = agent.field(part, "data").replace("\n", "").replace("\r", "")
                 std.sys.Fs.write(path, std.enc.base64_decode_vec(std.bytes.of_str(raw), .Standard)?)?
                 "saved to $path"
@@ -189,7 +189,7 @@ fn random_hex(bytes: u64) -> str needs { std.sys.Random } fails { std.sys.IoErro
 }
 
 priv fn new_folder() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
-    let path = std.path.join(std.sys.temp_dir(), "bloodyhands-mcp-${random_hex(6)?}")
+    let path = agent.join(std.sys.temp_dir(), "bloodyhands-mcp-${random_hex(6)?}")
     std.sys.Fs.make_dir_all(path)?
     path
 }

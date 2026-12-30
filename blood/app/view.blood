@@ -9,7 +9,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.over is .None { shortcuts(mut v) }
         v.row("app", ui.Box { h: .Fill }) { mut v =>
             if s.sidebar { sidebar(s, k, mut v) }
-            v.col("main", ui.Box { h: .Fill }) { mut v => 
+            v.col("main", ui.Box { h: .Fill }) { mut v =>
                 chat_page(s, k, mut v)
                 dock(s, mut v)
             }

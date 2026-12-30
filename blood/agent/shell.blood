@@ -17,9 +17,9 @@ pub fn find_shell() -> Option<Shell> needs { std.sys.Env, std.sys.Fs } {
     }
     let candidates: Vec<str> = []
     if std.sys.which("git", .BinaryOnly) is .Some(git) {
-        let folder = parent_of(git)
-        candidates.push("${parent_of(folder)}\\bin\\bash.exe")
-        candidates.push("${parent_of(parent_of(folder))}\\bin\\bash.exe")
+        let folder = parent(git)
+        candidates.push("${parent(folder)}\\bin\\bash.exe")
+        candidates.push("${parent(parent(folder))}\\bin\\bash.exe")
     }
     for name in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
         if std.sys.Env.var(name) is .Some(root) { candidates.push("$root\\Git\\bin\\bash.exe") }
@@ -31,8 +31,6 @@ pub fn find_shell() -> Option<Shell> needs { std.sys.Env, std.sys.Fs } {
     }
     .None
 }
-
-priv fn parent_of(path: str) -> str { std.path.parent(path) ?? "" }
 
 priv fn is_wsl(path: str) -> bool {
     let low = std.text.ascii_lower_str(path)

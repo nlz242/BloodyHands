@@ -551,3 +551,71 @@ test "a terminal on the page of a new conversation makes the conversation" {
     on(mut s, .Trust(true), ui.Cmds.new<Msg>())
     assert s.todo.len() == 2 && s.todo[0] is .Trust { yes: true, .. } && s.todo[1] is .Begin
 }
+
+test "MCP servers are added, replaced after a question and removed on the second click" {
+    let s = sample()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Settings(.Servers), mut cmds)
+    let w = scene(s)
+    let rows = page("MCP servers").child("form").child("rows")
+    for x in [("name", "files"), ("target", "npx -y notes ~/notes"), ("pairs", "A=1")] {
+        w.input_with(mut s, .Focus { id: rows.child(x.0) }, draw, on)
+        w.input_with(mut s, .Commit { text: x.1.clone() }, draw, on)
+    }
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("servers")?
+        defer std.test.TempDir.close_quiet(move t)
+        let home = t.path()
+        s.home = home.clone()
+        s.todo = []
+        assert s.servers.name.value == "files" && s.servers.pairs.value == "A=1"
+        // The button is below the fold here; Enter does the same.
+        let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, draw)
+        w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw, on)
+        assert s.todo.len() == 1
+        do_all(mut s)
+        assert s.notice == "files added" && s.servers.name.value.is_empty()
+        assert s.servers.all.len() == 1 && s.servers.all[0].target == "npx -y notes ~/notes"
+
+        // The same name again asks first, and a wrong entry leaves the form as it was.
+        s.servers.name.set("files")
+        s.servers.target.set("other")
+        s.servers.pairs.set("nonsense")
+        s.on_server(.Add)
+        assert s.todo.is_empty() && s.servers.replace == "files"
+        s.on_server(.Replace)
+        do_all(mut s)
+        assert s.notice == "Use NAME=VALUE for each entry." && s.servers.target.value == "other"
+        assert s.servers.all[0].target == "npx -y notes ~/notes"
+        s.servers.pairs.set("")
+        s.on_server(.Replace)
+        do_all(mut s)
+        assert s.servers.all.len() == 1 && s.servers.all[0].target == "other"
+
+        // An answer ends the wait, and so does too long a silence.
+        s.servers.asking = [("files", 0)]
+        hear_servers(mut s, 1000)
+        assert s.servers.told.is_empty()
+        std.sys.Fs.make_dir_all("$home/mcp")?
+        let answer = "{\"tools\": [\"read: Reads a file\"]}"
+        std.sys.write_text("$home/mcp/files.check.json", answer)?
+        hear_servers(mut s, 1000)
+        assert s.servers.asking.is_empty() && s.servers.told[0].lines == ["read: Reads a file"]
+        s.servers.told = []
+        s.servers.asking = [("gone", 0)]
+        hear_servers(mut s, ASK_MS + 1)
+        assert s.servers.told[0].lines == ["It did not answer."]
+
+        s.on_server(.Remove("files"))
+        assert s.todo.is_empty()
+        s.on_server(.Remove("files"))
+        do_all(mut s)
+        assert s.servers.all.is_empty() && s.notice == "files removed"
+    }
+}
+
+priv fn do_all(mut s: State) needs { Files } {
+    let todo = move s.todo
+    s.todo = []
+    for t in todo { if t is .Server(x) { do_servers(mut s, x, 0) } }
+}

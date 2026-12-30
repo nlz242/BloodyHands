@@ -33,7 +33,7 @@ pub const SIZES: [u64; 5] = [12, 13, 14, 15, 16]
 pub fn app_home() -> str needs { std.sys.Env } {
     let set = std.sys.Env.var("BLOODYHANDS_HOME") ?? ""
     if !set.is_empty() { return set }
-    std.path.join(std.sys.home_dir() ?? ".", ".bloodyhands")
+    agent.join(std.sys.home_dir() ?? ".", ".bloodyhands")
 }
 
 fn json_at(path: str) -> std.json.Value needs { std.sys.Fs } {

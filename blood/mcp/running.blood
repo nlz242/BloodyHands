@@ -51,8 +51,8 @@ priv fn folder_of(server: Server) -> str needs { std.sys.Fs } fails { std.sys.Io
     let at = std.path.resolve(".")?
     let start = at.clone()
     loop {
-        if std.sys.Fs.exists(std.path.join(at, ".git")) ?? false { return at }
-        let up = std.path.parent(at) ?? ""
+        if std.sys.Fs.exists(agent.join(at, ".git")) ?? false { return at }
+        let up = agent.parent(at)
         if up.is_empty() || up == at { return start }
         at = up
     }

@@ -92,6 +92,7 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
             s.hints.at = folder.clone()
             s.hint_again()
         },
+        .Server(t) => do_servers(mut s, t, w.clock.elapsed_ms()),
         .Skills => s.skills.all = own_skills(s.home),
         .SaveSkill { name, text } => {
             save_skill(s.home, name, text)?
@@ -188,6 +189,7 @@ priv fn refresh(mut s: State) needs { std.sys.Clock, std.sys.Fs } {
 /// Reads what the working conversations wrote since the last look, and notices the ones that ended.
 priv fn Worker.poll(mut w: Worker, mut s: State) needs { Files } fails { std.sys.IoError } {
     if s.choosing { chosen_folder(mut s)? }
+    if !s.servers.asking.is_empty() { hear_servers(mut s, w.clock.elapsed_ms()) }
     if s.looking || !w.asked.is_empty() { w.look(mut s)? }
     let now = w.clock.elapsed_ms()
     let left: Vec<Running> = []

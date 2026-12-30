@@ -67,8 +67,12 @@ jobs:
           mkdir -p ../out
           blood build bloodyhands.main -o ../out/bloodyhands
           python3 app/turn_test.py ../out/bloodyhands
-          python3 mcp/mcp_test.py ../out/bloodyhands
           ../out/bloodyhands --headless-render ../out/window-linux.png --frames 5
+      # On its own, so that a failure in the conversation does not hide one here.
+      - name: Try MCP servers
+        if: ${{ !cancelled() }}
+        working-directory: blood
+        run: python3 mcp/mcp_test.py ../out/bloodyhands
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bloodyhands-linux
@@ -134,10 +138,15 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python app/turn_test.py ../out/bloodyhands.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python mcp/mcp_test.py ../out/bloodyhands.exe
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ../out/bloodyhands.exe --headless-render ../out/window-windows.png --frames 5
           exit $LASTEXITCODE
+      # On its own, so that a failure in the conversation does not hide one here.
+      - name: Try MCP servers
+        if: ${{ !cancelled() }}
+        working-directory: blood
+        env:
+          PYTHONUTF8: "1"
+        run: python mcp/mcp_test.py ../out/bloodyhands.exe
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

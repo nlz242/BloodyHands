@@ -84,7 +84,8 @@ def what_a_folder_adds(tmp: Path):
         assert start(session, tmp / "home", "Hello").wait(60) == 0, done(session)
         sent = json.dumps(api.requests[0], ensure_ascii=False)
         assert "Mine: be brief." in sent and "- notes: Write notes" in sent
-        assert ("Outer rule." in sent, "Inner rule, é." in sent, "- ship: Ship it" in sent) == (trusted,) * 3
+        found = "Outer rule." in sent, "Inner rule, é." in sent, "- ship: Ship it" in sent
+        assert found == (trusted,) * 3, (trusted, found)
         if trusted:
             assert sent.index("Mine:") < sent.index("Outer") < sent.index("Inner") < sent.index("- notes")
         api.close()

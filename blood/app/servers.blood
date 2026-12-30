@@ -1,0 +1,234 @@
+/// The MCP servers page of the settings: the servers there are, what they offer, and a form to add one.
+namespace bloodyhands
+
+pub struct ServerRow { pub name: str, pub target: str, pub kept: bool, pub signed_in: bool }
+
+/// What a server answered: a line for each tool, or why there is none.
+pub struct Told { pub name: str, pub lines: Vec<str> }
+
+pub struct ServerPage {
+    pub all: Vec<ServerRow> = [],
+    pub name: ui.TextField = ui.TextField {},
+    pub target: ui.TextField = ui.TextField {},
+    pub pairs: ui.TextField = ui.TextField {},
+    /// Whether the server that is being added stays up between two uses.
+    pub keep: bool = false,
+    /// The server whose removal waits for a second click, and the name whose replacement does.
+    pub sure: str = "",
+    pub replace: str = "",
+    /// The servers being asked for their tools, and when that began.
+    pub asking: Vec<(str, u64)> = [],
+    pub told: Vec<Told> = [],
+}
+
+pub enum ServerMsg {
+    Name(ui.FieldChange)
+    Target(ui.FieldChange)
+    Pairs(ui.FieldChange)
+    Keep(bool)
+    Add
+    Replace
+    KeepOld
+    Check(str)
+    SignOut(str)
+    Remove(str)
+}
+
+pub enum ServerTask {
+    List
+    Add { name: str, target: str, pairs: str, keep: bool }
+    Check(str)
+    SignOut(str)
+    Remove(str)
+}
+
+/// A sign-in in the browser may take its whole time before the server is asked.
+const ASK_MS: u64 = mcp.SIGN_IN_MS + 60000
+
+pub fn State.on_server(mut s: State, move m: ServerMsg) {
+    match move m {
+        .Name(change) => {
+            let _ = s.servers.name.apply_change(change)
+            s.servers.replace = ""
+        },
+        .Target(change) => { let _ = s.servers.target.apply_change(change) },
+        .Pairs(change) => { let _ = s.servers.pairs.apply_change(change) },
+        .Keep(yes) => s.servers.keep = yes,
+        .Add => {
+            let name = s.servers.name.value.trim()
+            for x in s.servers.all { if x.name == name { s.servers.replace = name; s.notice = ""; return } }
+            s.add_server()
+        },
+        .Replace => s.add_server(),
+        .KeepOld => s.servers.replace = "",
+        .Check(name) => {
+            s.servers.forget(name)
+            s.todo.push(.Server(.Check(name)))
+        },
+        .SignOut(name) => s.todo.push(.Server(.SignOut(name))),
+        .Remove(name) => if s.servers.sure == name {
+            s.servers.sure = ""
+            s.todo.push(.Server(.Remove(name)))
+        } else { s.servers.sure = name },
+    }
+}
+
+priv fn State.add_server(mut s: State) {
+    let p = s.servers
+    s.notice = ""
+    s.todo.push(.Server(.Add {
+        name: p.name.value.trim(), target: p.target.value.clone(), pairs: p.pairs.value.clone(), keep: p.keep,
+    }))
+    s.servers.replace = ""
+}
+
+/// Drops what a server said, which a change to it makes untrue.
+priv fn ServerPage.forget(mut p: ServerPage, name: str) {
+    p.told = [Told { name: x.name.clone(), lines: x.lines.clone() } for x in p.told if x.name != name]
+    p.asking = [(x.0.clone(), x.1) for x in p.asking if x.0 != name]
+}
+
+priv fn ServerPage.is_asking(p: ServerPage, name: str) -> bool {
+    for x in p.asking { if x.0 == name { return true } }
+    false
+}
+
+priv fn list_servers(mut s: State) needs { std.sys.Fs } {
+    s.servers.all = [ServerRow {
+        name: x.name.clone(), target: x.target(), kept: x.is_persistent(), signed_in: mcp.signed_in(s.home, x),
+    } for x in mcp.servers(s.home)]
+}
+
+pub fn do_servers(mut s: State, t: ServerTask, now: u64) needs { Files } {
+    let done = try { change_servers(mut s, t, now)? } catch {
+        mcp.Problem { message, .. } => { s.notice = message; return },
+        std.sys.IoError { path, kind } => { s.notice = "${kind.message()}: $path"; return },
+    }
+    if !done.is_empty() { s.notice = done }
+    list_servers(mut s)
+}
+
+/// Returns what to tell the person.
+priv fn change_servers(mut s: State, t: ServerTask, now: u64) -> str
+    needs { Files } fails { mcp.Problem, std.sys.IoError } {
+    match t {
+        .List => "",
+        .Add { name, target, pairs, keep } => {
+            mcp.add(s.home, name, mcp.spec_of(target, pairs, keep)?)?
+            s.servers.forget(name)
+            s.servers.name.set("")
+            s.servers.target.set("")
+            s.servers.pairs.set("")
+            s.servers.keep = false
+            "$name added"
+        },
+        .Check(name) => {
+            mcp.start_check(s.home, name)?
+            s.servers.asking.push((name.clone(), now))
+            ""
+        },
+        .SignOut(name) => {
+            let _ = mcp.forget(s.home, name)?
+            s.servers.forget(name)
+            "Signed out of $name"
+        },
+        .Remove(name) => {
+            mcp.remove(s.home, name)?
+            s.servers.forget(name)
+            "$name removed"
+        },
+    }
+}
+
+/// Takes in the answers of the servers that were asked.
+pub fn hear_servers(mut s: State, now: u64) needs { std.sys.Fs } {
+    let left: Vec<(str, u64)> = []
+    let heard = false
+    for x in s.servers.asking {
+        let lines: Vec<str> = []
+        if mcp.checked(s.home, x.0) is .Some(answer) {
+            lines = if !answer.problem.is_empty() { [answer.problem.clone()] } else { answer.tools.clone() }
+            if lines.is_empty() { lines = ["It answers, and offers no tools."] }
+        } else if now > x.1 + ASK_MS { lines = ["It did not answer."] }
+        if lines.is_empty() { left.push((x.0.clone(), x.1)); continue }
+        s.servers.told.push(Told { name: x.0.clone(), lines })
+        heard = true
+    }
+    s.servers.asking = left
+    // The answer may have needed a sign-in.
+    if heard { list_servers(mut s) }
+}
+
+pub fn servers_page(s: State, k: Look, mut v: ui.View<Msg>) {
+    v.text("mine", "Servers", k.t16_strong)
+    if s.servers.all.is_empty() { empty_card(mut v, "No MCP servers yet.", k) } else {
+        card(mut v, "list", k) { mut v =>
+            for i in 0..s.servers.all.len() {
+                if i > 0 { line(mut v, "line-$i", k) }
+                server_row(s, i, k, mut v)
+            }
+        }
+    }
+    heading(mut v, "h1", "Add a server", k)
+    card(mut v, "form", k) { mut v =>
+        v.col("rows", ui.Box { gap: 8.0, pad: ui.Insets.all(20.0) }) { mut v => server_form(s, k, mut v) }
+    }
+    v.text("note", "A server runs on this computer as you. Add only those you trust.", k.t13_muted)
+}
+
+priv fn server_row(s: State, i: u64, k: Look, mut v: ui.View<Msg>) {
+    let x = s.servers.all[i]
+    let note = if x.kept { "${x.target}\nKeeps running between uses" } else { x.target.clone() }
+    setting(mut v, "server-$i", x.name, note, k) { mut v =>
+        if x.signed_in { push_button(mut v, "out", "Sign out", .Quiet, k, .Server(.SignOut(x.name.clone()))) }
+        if !s.servers.is_asking(x.name) {
+            push_button(mut v, "check", "Check", .Quiet, k, .Server(.Check(x.name.clone())))
+        }
+        let label = if s.servers.sure == x.name { "Click again to remove" } else { "Remove" }
+        push_button(mut v, "remove", label, .Danger, k, .Server(.Remove(x.name.clone())))
+    }
+    let lines: Vec<str> = []
+    if s.servers.is_asking(x.name) { lines.push("Asking…") }
+    for t in s.servers.told { if t.name == x.name { lines = t.lines.clone() } }
+    if lines.is_empty() { return }
+    let pad = ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: 14.0, specified: true }
+    v.col("told-$i", ui.Box { gap: 4.0, pad }) { mut v =>
+        for n in 0..lines.len() { v.text("line-$n", lines[n], k.t13_soft) }
+    }
+}
+
+priv fn server_form(s: State, k: Look, mut v: ui.View<Msg>) {
+    let p = s.servers
+    server_field(mut v, "name", "Name", "How the model refers to it", "files", p.name, k) { move c => .Name(move c) }
+    server_field(mut v, "target", "Command or address", "What starts it, or its http(s) address",
+        "npx -y some-mcp-server ~/notes", p.target, k) { move c => .Target(move c) }
+    server_field(mut v, "pairs", "Environment", "NAME=VALUE pairs (headers, for an address)", "TOKEN=$${MY_TOKEN}",
+        p.pairs, k) { move c => .Pairs(move c) }
+    let at = p.target.value.trim()
+    // An address is a server that someone else keeps up.
+    if !at.starts_with("http://") && !at.starts_with("https://") {
+        v.text("keep-name", "Between two uses", k.t14_strong)
+        segments(mut v, "keep", ["Stop it", "Keep it running"], if p.keep { 1 } else { 0 }, false, k) { i =>
+            .Server(.Keep(i == 1))
+        }
+        v.text("keep-note", "Keep it running if it must remember something, such as an open page.", k.t13_muted)
+    }
+    v.spacer("s1", .Fixed(1.0), .Fixed(8.0))
+    v.row("end", ui.Box { gap: 8.0, align: .Center, justify: .End }) { mut v =>
+        if p.replace.is_empty() { push_button(mut v, "add", "Add server", .Primary, k, .Server(.Add)); return }
+        v.text_box("ask", "There is a server named ${p.replace} already. Replace it?", .Fill, .Hug, k.t13_soft)
+        push_button(mut v, "cancel", "Cancel", .Quiet, k, .Server(.KeepOld))
+        push_button(mut v, "replace", "Replace", .Danger, k, .Server(.Replace))
+    }
+}
+
+priv fn server_field(mut v: ui.View<Msg>, key: str, title: str, about: str, hint: str, field: ui.TextField, k: Look,
+    wrap: (move ui.FieldChange) -> ServerMsg) {
+    v.text("$key-name", title, k.t14_strong)
+    let st = field_style(mut v, field.value.is_empty(), k)
+    v.text_field(key, hint, field, ui.FieldSpec { style: st }) { move c => Msg.Server(wrap(move c)) }
+    v.on_key(.Enter, ui.Mods {}, .Server(.Add))
+    v.on_key(.Escape, ui.Mods {}, .Close)
+    v.text("$key-note", about, k.t13_muted)
+    v.spacer("$key-gap", .Fixed(1.0), .Fixed(8.0))
+}
