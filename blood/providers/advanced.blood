@@ -1,0 +1,86 @@
+/// What a connection may say about its models' limits and requests, for all of its models or for one.
+namespace providers
+
+priv const MOST_TOKENS: u64 = 100_000_000
+priv const LEAST_IMAGE: u64 = 1024
+priv const MOST_IMAGE: u64 = 4_000_000
+
+/// The settings that one model may have of its own.
+priv fn model_settings() -> Vec<str> {
+    "context_window max_output_tokens image_max_bytes reasoning_effort request_extra service_tier".split(" ")
+}
+
+/// A whole number from `least` to `most`. A fraction, even 5.0, is not one.
+priv fn is_between(v: std.json.Value, least: u64, most: u64) -> bool {
+    let .Some(n) = v.as_u64() else { return false }
+    v.is_number() && !v.encode().contains(".") && n >= least && n <= most
+}
+
+/// The characters that Unicode calls spaces, and the control characters that Python counts with them.
+priv fn has_space(s: str) -> bool {
+    for c in s.chars() {
+        if (c >= 9 && c <= 13) || (c >= 28 && c <= 32) || c == 0x85 || c == 0xa0 || c == 0x1680
+            || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 {
+            return true
+        }
+    }
+    false
+}
+
+/// Refuses settings that no service could use. Those that are null count as not set.
+pub fn check_advanced(values: std.json.Value) fails { Refused } {
+    for k in agent.keys_of(values) {
+        let v = agent.child(values, k)
+        if v.is_null() { continue }
+        if k == "context_window" || k == "max_output_tokens" {
+            let what = if k == "context_window" { "context window" } else { "reply limit" }
+            if !is_between(v, 1, MOST_TOKENS) {
+                fail refuse("The $what is a whole number of tokens, from 1 to 100000000.")
+            }
+        } else if k == "image_max_bytes" {
+            if !is_between(v, LEAST_IMAGE, MOST_IMAGE) { fail refuse("Pictures can take from 1024 to 4000000 bytes.") }
+        } else if k == "service_tier" {
+            let t = v.as_str() ?? ""
+            if t.is_empty() || agent.char_count(t) > 100 || has_space(t) {
+                fail refuse("The processing tier is one word.")
+            }
+        } else if k == "request_extra" {
+            if !v.is_object() { fail refuse("The extra parameters are a JSON object, such as {\"temperature\": 0.7}.") }
+        } else if k == "model_options" { check_models(v)? } else if k == "reasoning_effort" || k == "model" {
+            if !v.is_str() || agent.char_count(v.as_str() ?? "") > 1000 { fail refuse("This $k cannot be used.") }
+        }
+    }
+}
+
+priv fn check_models(all: std.json.Value) fails { Refused } {
+    if !all.is_object() || all.len() > 200 { fail refuse("At most 200 models can have settings of their own.") }
+    for model in agent.keys_of(all) {
+        let own = agent.child(all, model)
+        if model.is_empty() || agent.char_count(model) > 1000 || !own.is_object() {
+            fail refuse("Each model with settings of its own needs a name.")
+        }
+        for k in agent.keys_of(own) {
+            if !model_settings().contains(k) { fail refuse("A model has no setting named $k.") }
+        }
+        check_advanced(own)?
+    }
+}
+
+/// A connection's settings with one of them for `model`, or for all of its models when that is "". Null removes it.
+pub fn with_setting(config: std.json.Value, model: str, name: str, value: std.json.Value) -> std.json.Value {
+    let out = config.clone()
+    if model.is_empty() {
+        if value.is_null() { return agent.without(out, name) }
+        agent.put(mut out, name, value)
+        return out
+    }
+    let all = agent.child(config, "model_options")
+    if !all.is_object() { all = std.json.object().finish() }
+    let own = agent.child(all, model)
+    if !own.is_object() { own = std.json.object().finish() }
+    if value.is_null() { own = agent.without(own, name) } else { agent.put(mut own, name, value) }
+    if own.len() == 0 { all = agent.without(all, model) } else { agent.put(mut all, model, own) }
+    if all.len() == 0 { return agent.without(out, "model_options") }
+    agent.put(mut out, "model_options", all)
+    out
+}

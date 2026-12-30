@@ -842,6 +842,33 @@ PLANS = {
 }
 
 
+def compare_settings(binary):
+    """Which advanced settings of a connection are accepted, for all models and for one."""
+    from freehand import workbench
+    values = [None, 0, 1, -1, 5.0, 5.5, 1023, 1024, 4_000_000, 4_000_001, 100_000_000, 100_000_001, 2 ** 64, True, "", "9",
+              "priority", "two words", "a\u00a0b", "x" * 100, "x" * 101, "x" * 1001, "\u00e9" * 100, [], [1], {},
+              {"temperature": 0.7}]
+    names = ("context_window", "max_output_tokens", "image_max_bytes", "service_tier", "request_extra", "reasoning_effort")
+    cases = [{name: value} for name in names for value in values]
+    cases += [{"model_options": {"m": case}} for case in cases]
+    cases += [{"model_options": v} for v in (None, {}, [], "m", {"": {}}, {"m": None}, {"m": 3}, {"x" * 1001: {}},
+              {"m": {"model": "n"}}, {"m": {"model_options": {}}}, {str(i): {} for i in range(200)},
+              {str(i): {} for i in range(201)})]
+    file = Path(tempfile.mkdtemp(prefix="compare-")) / "settings.json"
+    file.write_text(json.dumps(cases), "utf-8")
+    out = subprocess.run([str(binary), "settings", str(file)], capture_output=True, encoding="utf-8", check=True).stdout
+    problems = []
+    for case, got in zip(cases, out.splitlines(), strict=True):
+        try:
+            workbench.validate_advanced(case)
+            want = "true"
+        except workbench.WorkbenchError:
+            want = "false"
+        if got != want:
+            problems.append(f"{json.dumps(case)[:100]}: python {want}, blood {got}")
+    return "\n".join(problems) or None
+
+
 def compare_limits(binary):
     """What is left of a ChatGPT plan, as a scripted Codex tells it. "manage" and the like are the page's own text."""
     problems = []
@@ -890,8 +917,8 @@ def compare_limits(binary):
 
 
 TABLES = {"sign-in": compare_sign_in, "copilot sign-in": compare_device_sign_in, "prices": compare_prices,
-          "models": compare_models, "plan limits": compare_limits, "request bodies": compare_bodies,
-          "questions": compare_questions}
+          "models": compare_models, "plan limits": compare_limits, "connection settings": compare_settings,
+          "request bodies": compare_bodies, "questions": compare_questions}
 
 
 def main():

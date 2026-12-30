@@ -1,0 +1,67 @@
+namespace bloodyhands
+
+test "advanced settings are for all models or for one, and wrong ones are refused" {
+    let s = linked()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Settings(.Models), mut cmds)
+    update(mut s, .Link(.Open("b1")), mut cmds)
+    update(mut s, .Link(.Advanced), mut cmds)
+    let _ = scene(s)
+    s.links.window.set("lots")
+    s.todo = []
+    update(mut s, .Link(.Save), mut cmds)
+    assert s.todo.is_empty() && s.notice.contains("context window")
+    // A box that makes no sense is not left behind either.
+    update(mut s, .Link(.About("acme/glm-5")), mut cmds)
+    assert s.links.about.is_empty() && s.links.window.value == "lots"
+    s.links.window.set(" 65536 ")
+    s.links.extra.set("{\"top_k\": 4}")
+    update(mut s, .Link(.About("acme/glm-5")), mut cmds)
+    assert s.links.about == "acme/glm-5" && s.links.window.value.is_empty() && s.notice.is_empty()
+    s.links.most.set("900")
+    update(mut s, .Link(.OwnEffort("low")), mut cmds)
+    let _ = scene(s)
+    update(mut s, .Link(.About("")), mut cmds)
+    assert s.links.window.value == "65536" && s.links.most.value.is_empty()
+    update(mut s, .Link(.Save), mut cmds)
+    let .Link(.Save { draft, .. }) = s.todo[0].clone() else { assert false }
+    assert agent.whole(draft.config, "context_window") == 65536
+    assert agent.child(draft.config, "request_extra").encode() == "{\"top_k\":4}"
+    assert agent.child(draft.config, "model_options").encode()
+        == "{\"acme/glm-5\":{\"max_output_tokens\":900,\"reasoning_effort\":\"low\"}}"
+    // Emptying the boxes takes the settings away again.
+    s.links.window.set("")
+    s.links.extra.set("")
+    update(mut s, .Link(.About("acme/glm-5")), mut cmds)
+    s.links.most.set("")
+    update(mut s, .Link(.OwnEffort("")), mut cmds)
+    s.todo = []
+    update(mut s, .Link(.Save), mut cmds)
+    let .Link(.Save { draft: after, .. }) = s.todo[0].clone() else { assert false }
+    for k in "context_window request_extra model_options".split(" ") { assert !agent.has(after.config, k) }
+}
+
+test "the limits of a connection reach its new conversations, and a model's own come first" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("advanced")?
+        defer std.test.TempDir.close_quiet(move t)
+        let home = agent.native("${t.path()}/home")
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.write_text("$home/settings.json", "{\"model\":\"qwen\",\"api_base\":\"http://127.0.0.1:8080/v1\"}")?
+        let s = State { home: home.clone(), settings: load_settings(home) }
+        do_links(mut s, .Read, 0)
+        let cmds = ui.Cmds.new<Msg>()
+        if s.links.open != "current" { update(mut s, .Link(.Open("current")), mut cmds) }
+        s.links.window.set("8000")
+        s.links.entered = providers.with_setting(s.links.entered, "gemma", "context_window", agent.count(4000))
+        s.todo = []
+        update(mut s, .Link(.Save), mut cmds)
+        for t in s.todo.clone() { if t is .Link(x) { do_links(mut s, x, 1) } }
+        assert s.notice == "Saved."
+        for (model, window) in [("qwen", 8000u64), ("gemma", 4000u64)] {
+            s.settings.model = model.clone()
+            let made = create_session(home, "", "One", s.settings, s.run_on())?
+            assert agent.whole(json_at("${session_dir(home, made.id)}/config.json"), "context_window") == window
+        }
+    }
+}

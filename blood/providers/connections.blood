@@ -206,6 +206,8 @@ priv fn near(host: str) -> bool {
 
 priv fn checked_config(given: std.json.Value) -> std.json.Value fails { Refused } {
     let o = config_of(given)
+    if o.encode().len() > 100000 { fail refuse("The connection's settings are too long.") }
+    check_advanced(o)?
     let p = agent.field(o, "provider")
     if p.is_empty() { agent.put(mut o, "provider", agent.text(RESPONSES)); p = RESPONSES }
     if p != RESPONSES && p != agent.CHAT && p != agent.ANTHROPIC && p != agent.COPILOT { fail refuse("Unknown kind of service.") }
