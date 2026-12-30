@@ -11,6 +11,7 @@ upstream merges cleanly.
 | `agent/` | The model loop, the bash tool and the session files, with no interface |
 | `app/` | The window, and the process that it starts for each turn |
 | `mcp/` | MCP servers: their settings, how to reach them, and signing in to them |
+| `providers/` | Saved connections, the services known by name, and the ChatGPT sign-in |
 | `compare/` | Runs the Python and Blood agents on the same scripted sessions and compares them |
 | `git/` | Git status, commits and branches, and the file checkpoints that undo a turn |
 | `terminal/` | The built-in terminal: the shells, and the drawer that shows them |

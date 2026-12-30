@@ -1,0 +1,326 @@
+/// Signing in with ChatGPT: OpenAI's documented flow for open-source apps that run on the person's computer. The first
+/// sign-in registers this app and returns a client id of its own, which later sign-ins and renewals use.
+namespace providers
+
+priv const APP_NAME: str = "BloodyHands"
+priv const FIRST_CLIENT: str = "dynamic_agent_client"
+priv const CALLBACK: str = "/auth/callback"
+priv const PORT: u16 = 1455
+priv const WAIT_MS: u64 = 600000
+
+pub bundle providers.Online = {
+    http.Tls, http.HostLookup, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process,
+    std.sys.Random
+}
+
+/// Where a sign-in is, for the window: "waiting" (with the address to open), "done", "failed" (with the reason) or "".
+pub struct SignIn { pub state: str = "", pub url: str = "", pub email: str = "", pub reason: str = "" }
+
+pub fn sign_in_state(home: str) -> SignIn needs { std.sys.Fs } {
+    let raw = agent.read_optional("$home/signin.json") catch { std.sys.IoError { .. } => return SignIn {} }
+    let v = std.json.Value.parse(raw ?? "") ?? .Null
+    SignIn {
+        state: agent.field(v, "state"), url: agent.field(v, "url"), email: agent.field(v, "email"),
+        reason: agent.field(v, "reason"),
+    }
+}
+
+priv fn note_state(home: str, state: str, key: str, value: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let o = std.json.object()
+    o.push("state", agent.text(state))
+    o.push(key, agent.text(value))
+    agent.write_private("$home/signin.json", o.finish().encode())?
+}
+
+/// Forgets the last sign-in's state. A sign-in that is still waiting then ends.
+pub fn cancel_sign_in(home: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists("$home/signin.json")? { std.sys.Fs.remove("$home/signin.json")? }
+}
+
+/// The address of the signed-in account's e-mail, or "".
+pub fn signed_in_as(home: str) -> str needs { std.sys.Fs } {
+    if !agent.has_login(home) { return "" }
+    let auth = agent.read_auth(home) catch { std.sys.IoError { .. } => return "" }
+    let email = agent.field(agent.active_account(auth), "email")
+    if email.is_empty() { "ChatGPT" } else { email }
+}
+
+/// The whole sign-in, for a process of its own: it opens the browser and waits for the person. The window reads
+/// `sign_in_state` meanwhile. `new_account` registers again, for another account than the last one.
+pub fn sign_in(home: str, open_browser: bool, new_account: bool = false) -> u8 needs { Online } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(home)?
+    let email = log_in(home, open_browser, new_account) catch {
+        agent.SignInError.NeedLogin { reason } | agent.SignInError.Failed { reason } => {
+            // A person who cancelled has taken the state away.
+            if sign_in_state(home).state == "waiting" { note_state(home, "failed", "reason", reason)? }
+            return 1
+        },
+        std.sys.IoError { path, kind } => {
+            note_state(home, "failed", "reason", "${kind.message()}: $path")?
+            return 1
+        },
+    }
+    note_state(home, "done", "email", email)?
+    0
+}
+
+priv fn failed(reason: str) -> agent.SignInError { .Failed { reason: reason.clone() } }
+
+priv fn first(fields: Vec<(str, str)>, name: str) -> str {
+    for (k, v) in fields { if k == name { return v.clone() } }
+    ""
+}
+
+priv fn secret() -> str needs { std.sys.Random } fails { std.sys.IoError } {
+    let raw = std.sys.Random.bytes(32) catch { std.os.Errno { code } => fail std.sys.io_of(code, "random") }
+    std.enc.base64_str(raw.view_of(), .UrlNoPad)
+}
+
+/// An id of this installation, made once.
+priv fn host_id(home: str) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let old = (agent.read_optional("$home/host_id")? ?? "").trim()
+    if old.starts_with("urn:uuid:") { return old }
+    let id = "urn:uuid:${agent.dashed(agent.new_id()?)}"
+    agent.write_private("$home/host_id", "$id\n")?
+    id
+}
+
+priv fn listen() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let first = try std.sys.Net.listen(std.sys.SocketAddr.localhost(PORT), std.sys.ListenOptions {})
+    match move first {
+        .Ok(fd) => fd,
+        // Only the port may differ from what the service expects.
+        .Err(_) => std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?,
+    }
+}
+
+priv fn log_in(home: str, open_browser: bool, new_account: bool) -> str
+    needs { Online } fails { agent.SignInError, std.sys.IoError } {
+    let host = host_id(home)?
+    let known = if new_account { std.json.Value.Null } else { agent.active_account(agent.read_auth(home)?) }
+    let client = agent.field(known, "client_id")
+    let again = !client.is_empty()
+    if !again { client = FIRST_CLIENT }
+    let verifier = secret()?
+    let state = secret()?
+    let nonce = secret()?
+    let digest = std.crypto.sha256(std.bytes.of_str(verifier))
+    let listener = listen()?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let back = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}$CALLBACK"
+    let fields: Vec<(str, str)> = [
+        ("client_id", client.clone()), ("response_type", "code"), ("redirect_uri", back.clone()),
+        ("scope", "openid profile email offline_access resource.invoke ${agent.PLAN_SCOPE}"),
+        ("resource", agent.OPENAI_RESOURCE), ("state", state.clone()), ("nonce", nonce.clone()),
+        ("code_challenge", std.enc.base64_str(digest[0..32], .UrlNoPad)), ("code_challenge_method", "S256"),
+        ("ext_agent_host_id", host.clone()),
+    ]
+    let email = agent.field(known, "email")
+    if !again { fields.push(("agent_name_hint", APP_NAME)) } else if !email.is_empty() {
+        fields.push(("login_hint", email.clone()))
+    }
+    let url = "${agent.auth_base()}/api/accounts/authorize?${agent.form(fields)}"
+    note_state(home, "waiting", "url", url)?
+    if open_browser { open_page(url) }
+    let given = wait_for_callback(home, listener, state)?
+    if !first(given, "error").is_empty() { fail failed("ChatGPT sign-in was not completed (${first(given, "error")})") }
+    let issued = first(given, "client_id")
+    if again {
+        if !issued.is_empty() && issued != client {
+            fail failed("the callback returned a different client ID than this registration; not saved")
+        }
+        issued = client.clone()
+    } else if issued.is_empty() || issued == FIRST_CLIENT {
+        fail failed("registration incomplete: the callback did not contain an issued client ID")
+    }
+    let answer = agent.post_form("${agent.auth_base()}/api/accounts/oauth/token", [
+        ("grant_type", "authorization_code"), ("client_id", issued.clone()), ("code", first(given, "code")),
+        ("code_verifier", verifier), ("redirect_uri", back), ("resource", agent.OPENAI_RESOURCE),
+    ]) catch { _ => fail failed("the sign-in service did not answer. Sign in again.") }
+    if answer.status != 200 {
+        let code = agent.error_code(answer.body)
+        let said = if code.is_empty() { "no error code" } else { code }
+        fail failed("code exchange failed (HTTP ${answer.status}, $said). Sign in again.")
+    }
+    let token = std.json.Value.parse(answer.body) ?? .Null
+    let claims = checked_claims(agent.field(token, "id_token"), issued, nonce, agent.auth_base(), agent.seconds_now())?
+    let subject = agent.field(claims, "sub")
+    if again && !agent.field(known, "subject").is_empty() && subject != agent.field(known, "subject") {
+        fail failed("signed in as a different account; add it as a new account instead")
+    }
+    let lock = agent.lock_auth(home)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let auth = agent.read_auth(home)?
+    let record = agent.child(agent.child(auth, "accounts"), subject)
+    if !record.is_object() { record = std.json.object().finish() }
+    agent.put(mut record, "subject", agent.text(subject))
+    agent.put(mut record, "email", agent.child(claims, "email"))
+    agent.put(mut record, "issuer", agent.child(claims, "iss"))
+    agent.put(mut record, "client_id", agent.text(issued))
+    agent.put(mut record, "ext_agent_host_id", agent.text(host))
+    agent.apply_tokens(mut record, token, agent.seconds_now())?
+    agent.put_account(mut auth, subject, record)
+    agent.put(mut auth, "active", agent.text(subject))
+    agent.write_auth(home, auth)?
+    agent.field(claims, "email")
+}
+
+/// The claims of an ID token. It comes straight from the token service over TLS, which OpenID Connect accepts in place
+/// of checking its signature.
+pub fn checked_claims(token: str, client: str, nonce: str, issuer: str, now: f64) -> std.json.Value
+    fails { agent.SignInError } {
+    if token.is_empty() { fail failed("token response did not contain an ID token") }
+    let parts = token.split(".")
+    if parts.len() < 2 { fail failed("malformed ID token") }
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(parts[1].replace("=", "")), .UrlNoPad) catch {
+        std.Malformed { .. } => fail failed("malformed ID token"),
+    }
+    let claims = std.json.Value.parse(raw.into_str_lossy()) ?? .Null
+    let aud = agent.child(claims, "aud")
+    let mine = (aud.as_str() ?? "") == client
+    for a in agent.elements(aud) { if (a.as_str() ?? "") == client { mine = true } }
+    if agent.field(claims, "iss") != issuer { fail failed("ID token issuer does not match") }
+    if !mine { fail failed("ID token audience does not match the issued client ID") }
+    if agent.real(claims, "exp") < now - 60.0 { fail failed("ID token has expired") }
+    if agent.field(claims, "nonce") != nonce { fail failed("ID token nonce does not match this sign-in") }
+    if agent.field(claims, "sub").is_empty() { fail failed("ID token has no subject") }
+    claims
+}
+
+/// The fields that the browser brings back.
+priv fn wait_for_callback(home: str, listener: std.os.Fd, state: str) -> Vec<(str, str)>
+    needs { Online } fails { agent.SignInError, std.sys.IoError } {
+    let waited = std.time.Timer.start()
+    loop {
+        if waited.elapsed_ms() > WAIT_MS { fail failed("timed out waiting for the browser sign-in") }
+        if sign_in_state(home).state != "waiting" { fail failed("cancelled") }
+        match move (try std.sys.Net.accept_nonblocking(listener)) {
+            .Ok(fd) => {
+                let request = read_line(fd)
+                let got = callback_fields(request, state)
+                // The browser may already be gone, which does not matter.
+                let _ = try {
+                    std.sys.Net.set_nonblocking(fd, false)?
+                    std.sys.Net.send(fd, std.bytes.of_str(got.page))?
+                }
+                std.sys.Net.close_quiet(move fd)
+                if got.done { return got.fields.clone() }
+            },
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { fail e }
+                std.time.sleep(std.time.millis(100))
+            },
+        }
+    }
+}
+
+/// The first line of a request. A browser that sends nothing for two seconds is let go.
+priv fn read_line(fd: std.os.Fd) -> str needs { std.sys.Clock, std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    let t = std.time.Timer.start()
+    while t.elapsed_ms() < 2000 && got.len() < 16384 {
+        let more = std.sys.Net.recv_upto(fd, mut got, 4096) catch {
+            std.sys.IoError { kind, .. } => {
+                if !(kind is .WouldBlock) { break }
+                std.time.sleep(std.time.millis(20))
+                continue
+            },
+        }
+        // The whole head is read, because closing with unread data can lose the answer.
+        if more == 0 || std.text.from_utf8_lossy(got.view_of()).contains("\r\n\r\n") { break }
+    }
+    got.into_str_lossy().split("\r\n")[0].clone()
+}
+
+pub struct Callback { pub done: bool, pub fields: Vec<(str, str)>, pub page: str }
+
+priv fn page(status: str, said: str) -> str {
+    let body = web_page(said)
+    agent.joined([
+        "HTTP/1.1 $status\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body.len()}\r\n",
+        "Connection: close\r\n\r\n$body",
+    ])
+}
+priv fn web_page(said: str) -> str {
+    agent.joined([
+        "<!doctype html><meta charset=utf-8><title>$APP_NAME</title>",
+        "<body style='font-family:system-ui;padding:3em'><p>$said</p></body>",
+    ])
+}
+
+/// Reads "GET /auth/callback?... HTTP/1.1". Only an answer with this sign-in's `state` ends the wait.
+pub fn callback_fields(request: str, state: str) -> Callback {
+    let words = request.split(" ")
+    let target = if words.len() > 1 && words[0] == "GET" { words[1].clone() } else { "" }
+    let parts = target.split("?")
+    if parts[0] != CALLBACK { return Callback { done: false, fields: [], page: page("404 Not Found", "Not found.") } }
+    let fields = http.parse_query_pairs(if parts.len() > 1 { parts[1].clone() } else { "" }) catch {
+        // Read as an answer without a state, which is refused below.
+        http.QueryError.MalformedQuery { .. } | http.QueryError.MissingField { .. }
+            | http.QueryError.DuplicateField { .. } | http.QueryError.InvalidField { .. } => [],
+    }
+    if first(fields, "state") != state {
+        let said = "This sign-in link does not match the pending $APP_NAME sign-in."
+        return Callback { done: false, fields: [], page: page("400 Bad Request", said) }
+    }
+    if !first(fields, "error").is_empty() {
+        let said = "ChatGPT was not connected. You can close this window."
+        return Callback { done: true, fields: fields.clone(), page: page("400 Bad Request", said) }
+    }
+    if first(fields, "code").is_empty() {
+        let said = "The callback did not contain an authorization code."
+        return Callback { done: true, fields: [("error", "missing_code")], page: page("400 Bad Request", said) }
+    }
+    let said = "You can close this window. Return to $APP_NAME to check your sign-in status."
+    Callback { done: true, fields: fields.clone(), page: page("200 OK", said) }
+}
+
+/// Opens a page in the person's browser. When that fails, the window still shows the address.
+pub fn open_page(url: str) needs { std.sys.Process } {
+    if !url.starts_with("https://") && !url.starts_with("http://") { return }
+    let c = std.sys.command(match std.os.target() { .Windows => "rundll32", .MacOs => "open", _ => "xdg-open" })
+    if std.os.target() is .Windows { std.sys.arg(mut c, "url.dll,FileProtocolHandler") }
+    std.sys.arg(mut c, url)
+    let started = try std.sys.spawn_io(c, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .MergeStdout, own_group: true, reset_sigpipe: true,
+    })
+    if move started is .Ok(child) {
+        match (move child).detach() {
+            .Ok(_) => {},
+            .Err(e) => {
+                let std.sys.IoDetachError { child: kept, .. } = move e
+                (move kept).abort()
+            },
+        }
+    }
+}
+
+/// Signs out: ends the token at the service, then forgets it here. False when the service did not confirm it.
+pub fn sign_out(home: str) -> bool
+    needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll }
+    fails { std.sys.IoError } {
+    let lock = agent.lock_auth(home)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let auth = agent.read_auth(home)?
+    let account = agent.active_account(auth)
+    let token = agent.field(account, "refresh_token")
+    if token.is_empty() { return true }
+    let ended = try {
+        let found = agent.fetch("${agent.auth_base()}/.well-known/openid-configuration", [], .None, 15000)?
+        let at = agent.field(std.json.Value.parse(found.body) ?? .Null, "revocation_endpoint")
+        if at.is_empty() { false } else {
+            let sent = agent.post_form(at, [
+                ("token", token), ("token_type_hint", "refresh_token"), ("client_id", agent.field(account, "client_id")),
+            ])?
+            sent.status >= 200 && sent.status < 300
+        }
+    } catch {
+        // The tokens are forgotten here all the same, and the caller says that OpenAI was not told.
+        agent.Attempt.Status { .. } | agent.Attempt.Stream { .. } | agent.Attempt.Cut { .. }
+            | agent.Attempt.Network { .. } | agent.Attempt.Unreadable { .. } => false,
+    }
+    agent.put_account(mut auth, agent.field(auth, "active"), agent.without_tokens(account))
+    agent.write_auth(home, auth)?
+    ended
+}

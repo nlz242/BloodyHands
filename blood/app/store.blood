@@ -90,27 +90,6 @@ pub fn has_key(home: str, api_base: str) -> bool needs { std.sys.Env, std.sys.Fs
     !(std.sys.Env.var(name) ?? "").trim().is_empty() || !agent.saved_key(home, name).is_empty()
 }
 
-/// Saves a key in auth.json, readable by this account only.
-pub fn save_key(home: str, name: str, key: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all(home)?
-    let path = "$home/auth.json"
-    let v = json_at(path)
-    if !v.is_object() { v = std.json.object().finish() }
-    let keys = agent.child(v, "api_keys")
-    if !keys.is_object() { keys = std.json.object().finish() }
-    agent.put(mut keys, name, agent.text(key))
-    agent.put(mut v, "api_keys", keys)
-    let temporary = "$path.new"
-    if std.sys.Fs.exists(temporary)? { std.sys.Fs.remove(temporary)? }
-    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temporary), .CreateNew, 0o600u32)?
-    let written = try {
-        std.sys.Fs.write_all(fd, std.bytes.of_str("${v.encode()}\n"))?
-    }
-    std.sys.Fs.close(move fd)?
-    if written is .Err(e) { fail e }
-    std.sys.Fs.rename(temporary, path)?
-}
-
 pub struct Session {
     /// The name of its folder, which starts with the time it was created.
     pub id: str,

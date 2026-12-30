@@ -31,6 +31,13 @@ upstream = "src/freehand/runtime/osutil.py"
 blood = ["agent/shell.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
+# Saved connections and the services known by name. Not ported: Vertex AI, Copilot, Cloudflare's gateway, icons, and the
+# questions of the command line.
+[[port]]
+upstream = "src/freehand/connections.py"
+blood = ["providers/connections.blood", "providers/services.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
 [[port]]
 upstream = "src/freehand/prompt.md"
 blood = ["app/prompt.blood"]
@@ -43,10 +50,11 @@ upstream = "src/freehand/session.py"
 blood = ["app/store.blood", "app/context.blood", "app/skills.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
-# Only the list of models of a service with an API key, or with none.
+# Saved keys, the ChatGPT sign-in and its renewal, and the list of models of a service. Not ported: Google's sign-in for
+# Vertex AI, and Copilot.
 [[port]]
 upstream = "src/freehand/runtime/auth.py"
-blood = ["agent/models.blood"]
+blood = ["agent/models.blood", "agent/signin.blood", "providers/login.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 [[port]]

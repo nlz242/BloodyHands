@@ -1,0 +1,220 @@
+/// The ChatGPT sign-in during a turn: reading its token from auth.json and renewing it. Signing in itself is in the
+/// `providers` package. Tokens are never logged or shown.
+namespace agent
+
+pub const PLAN_SCOPE: str = "chatgpt.tokens.use.direct"
+pub const OPENAI_RESOURCE: str = "https://api.openai.com/v1"
+/// Renewed this many seconds before it ends, so that no request starts with a token about to end.
+priv const RENEW_BEFORE_S: f64 = 300.0
+
+/// NeedLogin: only the person can help, by signing in. Failed: trying again may help.
+pub enum SignInError { NeedLogin { reason: str }, Failed { reason: str } }
+
+pub fn SignInError.reason(e: SignInError) -> str {
+    match e { .NeedLogin { reason } | .Failed { reason } => reason.clone() }
+}
+
+pub fn auth_base() -> str needs { std.sys.Env } {
+    let set = std.sys.Env.var("FREEHAND_AUTH_BASE") ?? ""
+    let base = if set.is_empty() { "https://auth.openai.com" } else { set }
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    base
+}
+
+/// A value inside an address or a form.
+pub fn percent(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if is_word(c) || c == '-' || c == '_' || c == '.' || c == '~' { out.push_byte(c) } else {
+            out.push_str("%")
+            out.push_hex(c.to_u64(), 2, .Upper)
+        }
+    }
+    out.into_str_lossy()
+}
+
+pub fn form(fields: Vec<(str, str)>) -> str {
+    std.text.join([("${percent(name)}=${percent(value)}") for (name, value) in fields], "&")
+}
+
+pub struct Answer { pub status: u64, pub body: str }
+
+/// One small request, answered whole. Redirects are not followed: only the named address may get what is sent.
+pub fn fetch(url: str, headers: Vec<(str, str)>, post: Option<str>, limit_ms: u64) -> Answer
+    needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Attempt } {
+    let req = match post {
+        .Some(body) => http.ClientRequest.post(url).with_text_body(body),
+        .None => http.ClientRequest.get(url),
+    }
+    let ready = try {
+        let r = (move req).with_header("User-Agent", "bloodyhands/0.0.1")?
+        for (name, value) in headers { r = (move r).with_header(name, value)? }
+        r
+    } catch { _ => fail .Status { status: 400, body: "invalid request header", retry_after: .None } }
+    let timed = (move ready).with_timeout(http.ClientTimeout {
+        connect_ms: limit_ms, headers_ms: limit_ms, total_ms: limit_ms, idle_ms: limit_ms,
+    })
+    let options = http.StreamConfig { allow_http: true, allow_private_ips: true, max_body_bytes: .Some(4000000) }
+    let s = http.HttpStream.open(timed, options) catch { e => fail attempt_of(e, false) }
+    defer http.HttpStream.close(move s)
+    let all = std.bytes.Bytes.new()
+    loop {
+        let more = s.next_chunk() catch { e => fail attempt_of(e, true) }
+        if more is .Some(chunk) { all.push_bytes(chunk.view_of()) } else { break }
+    }
+    Answer { status: s.status().to_u64(), body: all.into_str_lossy() }
+}
+
+pub fn post_form(url: str, fields: Vec<(str, str)>) -> Answer
+    needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Attempt } {
+    let headers: Vec<(str, str)> = [("Content-Type", "application/x-www-form-urlencoded"), ("Accept", "application/json")]
+    fetch(url, headers, .Some(form(fields)), 60000)?
+}
+
+// ---- auth.json: {"active": subject, "accounts": {subject: record}, "api_keys": {name: key}} ----
+
+pub fn read_auth(home: str) -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError } {
+    let v = std.json.Value.parse(read_optional("$home/auth.json")? ?? "") ?? .Null
+    if v.is_object() { v } else { std.json.object().finish() }
+}
+
+/// Writes a file that only this account can read, whole or not at all.
+pub fn write_private(path: str, s: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let temporary = "$path.new"
+    if std.sys.Fs.exists(temporary)? { std.sys.Fs.remove(temporary)? }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temporary), .CreateNew, 0o600u32)?
+    let written = try { std.sys.Fs.write_all(fd, std.bytes.of_str(s))? }
+    std.sys.Fs.close(move fd)?
+    if written is .Err(e) { fail e }
+    std.sys.Fs.rename(temporary, path)?
+}
+
+/// Holds auth.json while it changes. A turn can renew the token while the window saves a key, and a renewed token that
+/// is lost signs the person out.
+pub fn lock_auth(home: str) -> std.sys.Fs.Lock needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(home)?
+    std.sys.Fs.lock_path("$home/auth.lock")?
+}
+
+/// Only while `lock_auth` is held.
+pub fn write_auth(home: str, v: std.json.Value) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_private("$home/auth.json", "${v.encode()}\n")?
+}
+
+/// Saves an API key under a name, or removes it when it is empty.
+pub fn save_api_key(home: str, name: str, key: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let lock = lock_auth(home)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let v = read_auth(home)?
+    let keys = child(v, "api_keys")
+    if !keys.is_object() { keys = std.json.object().finish() }
+    if key.is_empty() { keys = without(keys, name) } else { put(mut keys, name, text(key)) }
+    put(mut v, "api_keys", keys)
+    write_auth(home, v)?
+}
+
+/// The record of the account that is signed in, or null.
+pub fn active_account(auth: std.json.Value) -> std.json.Value {
+    child(child(auth, "accounts"), field(auth, "active"))
+}
+
+pub fn put_account(mut auth: std.json.Value, subject: str, record: std.json.Value) {
+    let accounts = child(auth, "accounts")
+    if !accounts.is_object() { accounts = std.json.object().finish() }
+    put(mut accounts, subject, record)
+    put(mut auth, "accounts", accounts)
+}
+
+pub fn has_login(home: str) -> bool needs { std.sys.Fs } {
+    if home.is_empty() { return false }
+    let auth = read_auth(home) catch { std.sys.IoError { .. } => return false }
+    let account = active_account(auth)
+    truthy(child(account, "refresh_token")) && (child(account, "plan_usage").as_bool() ?? false)
+}
+
+/// Whether the ChatGPT sign-in signs this session's calls. Unless `auth` asks for it outright, only OpenAI's own
+/// address gets its token, and not when the session has a key of its own.
+pub fn plan_signs(cfg: std.json.Value, home: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if !(api_of(cfg) is .Responses) { return false }
+    let mode = field(cfg, "auth")
+    if mode != "auto" && !mode.is_empty() { return mode == "chatgpt" }
+    if api_base(cfg) != OPENAI_RESOURCE { return false }
+    let name = field(cfg, "api_key_env")
+    if !name.is_empty() && name != "OPENAI_API_KEY" {
+        let key = std.sys.Env.var(name) ?? ""
+        if !key.is_empty() || !saved_key(home, name).is_empty() { return false }
+    }
+    has_login(home)
+}
+
+pub fn without_tokens(record: std.json.Value) -> std.json.Value {
+    let out = record.clone()
+    for k in ["access_token", "refresh_token", "id_token", "expires_at"] { out = without(out, k) }
+    out
+}
+
+/// Puts the tokens of an answer into an account's record, all together.
+pub fn apply_tokens(mut record: std.json.Value, answer: std.json.Value, now: f64) fails { SignInError } {
+    for k in ["access_token", "refresh_token", "expires_in"] {
+        if !truthy(child(answer, k)) { fail .Failed { reason: "token response is missing $k" } }
+    }
+    let lasts = child(answer, "expires_in").as_f64() ?? (std.num.parse_f64(field(answer, "expires_in")) ?? 0.0)
+    let scopes = [text(s) for s in field(answer, "scope").split(" ") if !s.is_empty()]
+    if scopes.is_empty() { scopes = elements(child(record, "scopes")) }
+    let plan = scopes.find_index({ s => (s.as_str() ?? "") == PLAN_SCOPE }).is_some()
+    put(mut record, "access_token", child(answer, "access_token"))
+    put(mut record, "refresh_token", child(answer, "refresh_token"))
+    put(mut record, "expires_at", number(now + lasts))
+    put(mut record, "scopes", list(scopes))
+    put(mut record, "plan_usage", flag(plan))
+    if truthy(child(answer, "id_token")) { put(mut record, "id_token", child(answer, "id_token")) }
+}
+
+priv fn fresh_token(record: std.json.Value, now: f64) -> bool {
+    real(record, "expires_at") - RENEW_BEFORE_S > now
+}
+
+priv fn needs_login() -> SignInError {
+    .NeedLogin { reason: "Not signed in with ChatGPT. Sign in in Settings." }
+}
+
+/// A valid token for the signed-in account, renewed when it is about to end or when `renew`.
+pub fn access_token(home: str, renew: bool) -> str
+    needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll }
+    fails { SignInError, std.sys.IoError } {
+    let before = active_account(read_auth(home)?)
+    if field(before, "refresh_token").is_empty() { fail needs_login() }
+    let seen = field(before, "access_token")
+    if !renew && fresh_token(before, seconds_now()) { return seen }
+    let lock = lock_auth(home)?
+    defer std.sys.Fs.Lock.release(move lock)
+    // Another turn may have renewed it meanwhile. Each renewal ends the token used for it.
+    let auth = read_auth(home)?
+    let account = active_account(auth)
+    if field(account, "refresh_token").is_empty() { fail needs_login() }
+    let token = field(account, "access_token")
+    if fresh_token(account, seconds_now()) && (!renew || token != seen) { return token }
+    let answer = post_form("${auth_base()}/api/accounts/oauth/token", [
+        ("grant_type", "refresh_token"), ("client_id", field(account, "client_id")),
+        ("refresh_token", field(account, "refresh_token")), ("resource", OPENAI_RESOURCE),
+    ]) catch { _ => fail SignInError.Failed { reason: "token refresh failed: the sign-in service did not answer" } }
+    if answer.status != 200 {
+        let code = error_code(answer.body)
+        let over = joined([
+            "invalid_grant invalid_refresh_token token_expired refresh_token_expired refresh_token_invalidated ",
+            "refresh_token_reused",
+        ])
+        if !code.is_empty() && over.split(" ").contains(code) {
+            put_account(mut auth, field(auth, "active"), without_tokens(account))
+            write_auth(home, auth)?
+            fail .NeedLogin { reason: "The ChatGPT sign-in is no longer valid ($code). Sign in again in Settings." }
+        }
+        let said = if code.is_empty() { "no error code" } else { code }
+        fail .Failed { reason: "token refresh failed (HTTP ${answer.status}, $said)" }
+    }
+    apply_tokens(mut account, std.json.Value.parse(answer.body) ?? .Null, seconds_now())?
+    put_account(mut auth, field(auth, "active"), account)
+    write_auth(home, auth)?
+    field(account, "access_token")
+}

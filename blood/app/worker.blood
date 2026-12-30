@@ -349,7 +349,7 @@ priv fn save(mut s: State) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoE
     s.settings = Settings { model, effort: EFFORTS[s.effort].clone(), api_base: address.clone(), found, ..s.settings }
     save_settings(s.home, s.settings)?
     if !s.key.value.trim().is_empty() {
-        save_key(s.home, key_name(address), s.key.value.trim())?
+        agent.save_api_key(s.home, key_name(address), s.key.value.trim())?
         s.key.set("")
     }
     s.has_key = has_key(s.home, address)

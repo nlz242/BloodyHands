@@ -1,0 +1,341 @@
+/// Named connections, saved in settings.json. The flat settings beside them always describe the active one, so a
+/// settings file from before connections reads the same.
+namespace providers
+
+pub const RESPONSES: str = "openai-responses"
+priv const MOST: u64 = 100
+
+/// What the person has to change.
+pub enum Refused { Invalid { reason: str } }
+
+/// The settings that belong to a connection.
+priv fn setting_names() -> Vec<str> {
+    agent.joined([
+        "provider reasoning_effort model api_base auth api_key_env request_extra context_window max_output_tokens ",
+        "image_max_bytes model_options service_tier",
+    ]).split(" ")
+}
+
+pub struct Connection {
+    pub id: str, pub name: str,
+    /// Its settings, by their names in config.json.
+    pub config: std.json.Value,
+    /// What signs its calls: "environment", "saved", "sign-in", "none", or "" when it is not ready.
+    pub signed_by: str = "",
+    /// The name that its key is saved under.
+    pub key_name: str = "",
+    /// The models that the person listed. Empty: ask the service.
+    pub models: Vec<str> = [],
+}
+
+pub fn Connection.provider(c: Connection) -> str {
+    let p = agent.field(c.config, "provider")
+    if p.is_empty() { RESPONSES } else { p }
+}
+pub fn Connection.model(c: Connection) -> str {
+    let m = agent.field(c.config, "model")
+    if m.is_empty() { default_model(c.provider()) } else { m }
+}
+pub fn Connection.address(c: Connection) -> str { address_of(c.config) }
+
+pub fn default_model(provider: str) -> str {
+    if provider == RESPONSES { "gpt-6-astra" } else if provider == agent.ANTHROPIC { "claude-opus-5-5" } else { "" }
+}
+
+pub struct Connections { pub active: str, pub items: Vec<Connection> }
+
+/// What the form of a connection holds.
+pub struct Draft {
+    /// "" adds a connection.
+    pub id: str = "", pub name: str,
+    pub config: std.json.Value,
+    /// A new key, or "" to keep the one there is.
+    pub key: str = "", pub remove_key: bool = false, pub activate: bool = false,
+}
+
+priv fn refuse(reason: str) -> Refused { .Invalid { reason: reason.clone() } }
+
+priv fn address_of(config: std.json.Value) -> str {
+    let base = agent.api_base(config)
+    if !base.is_empty() { return base }
+    let p = agent.field(config, "provider")
+    if p == agent.ANTHROPIC { agent.CLAUDE_BASE } else if p == agent.CHAT { "" } else { agent.OPENAI_RESOURCE }
+}
+
+priv fn config_of(settings: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    for k in setting_names() { if !agent.child(settings, k).is_null() { o.push(k, agent.child(settings, k)) } }
+    o.finish()
+}
+
+/// The name of a connection's key. Before connections, a key was saved under its service's address, and a connection
+/// that names none still finds it there.
+pub fn key_name_of(config: std.json.Value) -> str {
+    let c = config.clone()
+    agent.put(mut c, "api_base", agent.text(address_of(config)))
+    let name = agent.key_name(c)
+    if name.is_empty() { address_of(config) } else { name }
+}
+
+priv fn api(c: std.json.Value) -> str {
+    if agent.field(c, "provider").is_empty() { RESPONSES } else { agent.field(c, "provider") }
+}
+
+priv fn mode(c: std.json.Value) -> str {
+    if agent.field(c, "auth").is_empty() { "auto" } else { agent.field(c, "auth") }
+}
+
+/// What makes two connections the same service.
+priv fn same_service(a: std.json.Value, b: std.json.Value) -> bool {
+    api(a) == api(b) && address_of(a) == address_of(b) && key_name_of(a) == key_name_of(b) && mode(a) == mode(b)
+}
+
+priv fn label(config: std.json.Value) -> str {
+    match service_of(api(config), address_of(config)) {
+        .Some(s) => s.name.clone(),
+        .None => agent.host_of(address_of(config)),
+    }
+}
+
+/// The settings with every connection in them, and the active one in step with the flat settings. Writes nothing.
+priv fn with_connections(home: str) -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let raw = agent.read_optional("$home/settings.json")? ?? "{}"
+    let data = std.json.Value.parse(raw) ?? .Null
+    // Replacing a file that does not read would lose every connection in it.
+    if !data.is_object() { fail refuse("settings.json cannot be read. Repair or remove it first.") }
+    let all = agent.child(data, "connections")
+    if !all.is_object() { all = std.json.object().finish() }
+    let flat = config_of(data)
+    let active = agent.field(data, "active_connection")
+    let known = agent.child(all, active)
+    if known.is_object() {
+        let before = agent.child(known, "config")
+        // The key belongs to the address it was saved for: another address must not get it.
+        if address_of(before) != address_of(flat) && key_name_of(before) == key_name_of(flat) {
+            flat = agent.without(flat, "api_key_env")
+        }
+        agent.put(mut known, "config", flat)
+    } else {
+        active = "current"
+        let n: u64 = 2
+        while agent.has(all, active) { active = "current$n"; n += 1 }
+        let o = std.json.object()
+        o.push("name", agent.text(label(flat)))
+        o.push("config", flat)
+        known = o.finish()
+    }
+    agent.put(mut all, active, known)
+    agent.put(mut data, "connections", all)
+    agent.put(mut data, "active_connection", agent.text(active))
+    data
+}
+
+priv fn store(home: str, data: std.json.Value) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let encoded = data.encode()
+    agent.write_private("$home/settings.json", "${std.json.format_pretty_with(encoded, .{ indent: 1 }) ?? encoded}\n")?
+}
+
+priv fn make_active(mut data: std.json.Value, id: str) {
+    for k in setting_names() { data = agent.without(data, k) }
+    let config = agent.child(agent.child(agent.child(data, "connections"), id), "config")
+    for k in agent.keys_of(config) { agent.put(mut data, k, agent.child(config, k)) }
+    if agent.field(data, "model").is_empty() {
+        agent.put(mut data, "model", agent.text(default_model(agent.field(config, "provider"))))
+    }
+    agent.put(mut data, "api_base", agent.text(address_of(config)))
+    agent.put(mut data, "active_connection", agent.text(id))
+}
+
+/// What signs a connection's calls, without asking the service.
+priv fn signed_by(home: str, config: std.json.Value) -> str needs { std.sys.Env, std.sys.Fs } {
+    if agent.field(config, "auth") == "none" { return "none" }
+    let c = config.clone()
+    agent.put(mut c, "api_base", agent.text(address_of(config)))
+    if agent.plan_signs(c, home) { return if agent.has_login(home) { "sign-in" } else { "" } }
+    let name = key_name_of(config)
+    if !(std.sys.Env.var(name) ?? "").trim().is_empty() { return "environment" }
+    if agent.saved_key(home, name).is_empty() { "" } else { "saved" }
+}
+
+/// Every saved connection.
+pub fn connections(home: str) -> Connections needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let data = with_connections(home)?
+    let all = agent.child(data, "connections")
+    let items: Vec<Connection> = []
+    for id in agent.keys_of(all) {
+        let c = agent.child(all, id)
+        let config = agent.child(c, "config")
+        items.push(Connection {
+            id: id.clone(), name: agent.field(c, "name"), signed_by: signed_by(home, config),
+            key_name: key_name_of(config), config,
+            models: [m.as_str() ?? "" for m in agent.elements(agent.child(c, "models")) if m.is_str()],
+        })
+    }
+    Connections { active: agent.field(data, "active_connection"), items }
+}
+
+pub fn Connections.find(all: Connections, id: str) -> Option<Connection> {
+    for c in all.items { if c.id == id { return .Some(c.clone()) } }
+    .None
+}
+
+/// An address that may be saved: a key must not travel in the clear to another computer.
+pub fn checked_address(address: str) -> str fails { Refused } {
+    let base = address.trim()
+    while base.ends_with("/") { base = base[0..base.len() - 1].clone() }
+    if base.contains("{") { fail refuse("Fill in the region or resource in the service's address.") }
+    let secure = base.starts_with("https://")
+    let odd = base.contains("@") || base.contains("?") || base.contains("#") || base.contains(" ")
+    if (!secure && !base.starts_with("http://")) || agent.host_of(base).is_empty() || odd {
+        fail refuse("Use an http(s) address without credentials, query parameters or fragments.")
+    }
+    if !secure && !near(agent.host_of(base)) {
+        fail refuse("Services on the internet must use https. http is only for this computer and its local network.")
+    }
+    base
+}
+
+/// This computer, or a private network's address or name.
+priv fn near(host: str) -> bool {
+    host == "localhost" || host == "::1" || !host.contains(".") && !host.contains(":") || host.ends_with(".local")
+        || agent.matches("^(?:127|10)\\.[0-9.]+$$|^192\\.168\\.[0-9.]+$$|^172\\.(?:1[6-9]|2[0-9]|3[01])\\.[0-9.]+$$", host)
+}
+
+priv fn checked_config(given: std.json.Value) -> std.json.Value fails { Refused } {
+    let o = config_of(given)
+    let p = agent.field(o, "provider")
+    if p.is_empty() { agent.put(mut o, "provider", agent.text(RESPONSES)); p = RESPONSES }
+    if p != RESPONSES && p != agent.CHAT && p != agent.ANTHROPIC { fail refuse("Unknown kind of service.") }
+    if address_of(o).is_empty() { fail refuse("Enter the service's address.") }
+    let base = checked_address(address_of(o))?
+    agent.put(mut o, "api_base", agent.text(base))
+    let mode = agent.field(o, "auth")
+    if !mode.is_empty() && !"auto api_key none chatgpt".split(" ").contains(mode) { fail refuse("Unknown way to sign in.") }
+    if mode == "none" && p == agent.ANTHROPIC { fail refuse("Claude needs an API key.") }
+    if mode == "chatgpt" && (p != RESPONSES || base != agent.OPENAI_RESOURCE) {
+        fail refuse("The ChatGPT sign-in only works at OpenAI's own address.")
+    }
+    let name = agent.field(o, "api_key_env")
+    if !name.is_empty() && name != base && !agent.matches("^[a-z_][a-z0-9_]*$$", name) {
+        fail refuse("The name of a key has only letters, digits and _.")
+    }
+    o
+}
+
+/// Saves a connection and returns its id. A key is saved before the connection that uses it.
+pub fn save(home: str, d: Draft) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { std.sys.IoError, Refused } {
+    let name = d.name.trim()
+    if name.is_empty() || agent.char_count(name) > 80 { fail refuse("Name the connection (1–80 characters).") }
+    let config = checked_config(d.config)?
+    let key = d.key.trim()
+    for c in key.chars() { if c <= 32 || c > 126 { fail refuse("The API key has unexpected characters.") } }
+    let data = with_connections(home)?
+    let all = agent.child(data, "connections")
+    let id = d.id.clone()
+    let before = agent.child(all, id)
+    if id.is_empty() {
+        if agent.keys_of(all).len() >= MOST { fail refuse("At most $MOST connections can be saved.") }
+        let raw = std.sys.Random.bytes(6) catch { std.os.Errno { code } => fail std.sys.io_of(code, "random") }
+        let hex = std.bytes.Bytes.new()
+        for b in raw { hex.push_hex(b.to_u64(), 2, .Lower) }
+        id = hex.into_str_lossy()
+        before = std.json.object().finish()
+    } else if !before.is_object() { fail refuse("Connection not found.") }
+    let mode = agent.field(config, "auth")
+    let uses_key = mode != "none" && mode != "chatgpt"
+    // Two connections to one address can hold two keys, so each new connection has a name of its own for it.
+    if d.id.is_empty() && uses_key && agent.field(config, "api_key_env").is_empty() {
+        agent.put(mut config, "api_key_env", agent.text("BLOODYHANDS_CONNECTION_${std.text.upper(id)}_API_KEY"))
+    }
+    let active = id == agent.field(data, "active_connection")
+    let model = agent.field(config, "model")
+    if (active || d.activate) && model.is_empty() && default_model(agent.field(config, "provider")).is_empty() {
+        fail refuse("Choose a model before using this connection for new conversations.")
+    }
+    std.sys.Fs.make_dir_all(home)?
+    if !key.is_empty() || d.remove_key { agent.save_api_key(home, key_name_of(config), key)? }
+    agent.put(mut before, "name", agent.text(name))
+    agent.put(mut before, "config", config)
+    agent.put(mut all, id, before)
+    agent.put(mut data, "connections", all)
+    if active || d.activate { make_active(mut data, id) }
+    store(home, data)?
+    id
+}
+
+/// Uses a connection for new conversations, with `model` unless that is empty.
+pub fn activate(home: str, id: str, model: str) needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let data = with_connections(home)?
+    let all = agent.child(data, "connections")
+    let c = agent.child(all, id)
+    if !c.is_object() { fail refuse("Connection not found.") }
+    let config = agent.child(c, "config")
+    if !model.trim().is_empty() { agent.put(mut config, "model", agent.text(model.trim())) }
+    if agent.field(config, "model").is_empty() && default_model(agent.field(config, "provider")).is_empty() {
+        fail refuse("Choose a model before using this connection for new conversations.")
+    }
+    agent.put(mut c, "config", config)
+    agent.put(mut all, id, c)
+    agent.put(mut data, "connections", all)
+    make_active(mut data, id)
+    store(home, data)?
+}
+
+/// Removes a connection. Its key stays, because another connection can share it; conversations keep their settings.
+pub fn remove(home: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let data = with_connections(home)?
+    if id == agent.field(data, "active_connection") {
+        fail refuse("Use another connection for new conversations before removing this one.")
+    }
+    agent.put(mut data, "connections", agent.without(agent.child(data, "connections"), id))
+    store(home, data)?
+}
+
+/// Saves the models to offer for a connection, or with none goes back to asking the service.
+pub fn set_models(home: str, id: str, models: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let data = with_connections(home)?
+    let all = agent.child(data, "connections")
+    let c = agent.child(all, id)
+    if !c.is_object() { fail refuse("Connection not found.") }
+    let kept: Vec<str> = []
+    for m in models { if !m.trim().is_empty() && !kept.contains(m.trim()) { kept.push(m.trim()) } }
+    if kept.len() > 1000 { fail refuse("At most 1000 models can be listed (got ${kept.len()}).") }
+    if kept.is_empty() { c = agent.without(c, "models") } else {
+        agent.put(mut c, "models", agent.list([agent.text(m) for m in kept]))
+    }
+    agent.put(mut all, id, c)
+    agent.put(mut data, "connections", all)
+    store(home, data)?
+}
+
+/// What a conversation's config.json gets to run on a connection. A null takes a setting of the last one away.
+pub fn session_settings(c: Connection, model: str) -> std.json.Value {
+    let o = std.json.object()
+    for k in setting_names() { if k != "reasoning_effort" { o.push(k, agent.child(c.config, k)) } }
+    let out = o.finish()
+    agent.put(mut out, "provider", agent.text(c.provider()))
+    agent.put(mut out, "api_base", agent.text(c.address()))
+    agent.put(mut out, "api_key_env", agent.text(c.key_name))
+    if agent.field(out, "auth").is_empty() { agent.put(mut out, "auth", agent.text("auto")) }
+    agent.put(mut out, "model", agent.text(if model.is_empty() { c.model() } else { model }))
+    agent.put(mut out, "connection_id", agent.text(c.id))
+    out
+}
+
+/// The models that a connection's service offers now. Waits for the service, so call it outside the window's process.
+pub fn models_of(home: str, c: Connection) -> Vec<str>
+    needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll }
+    fails { agent.Attempt, agent.SignInError, std.sys.IoError } {
+    if !c.models.is_empty() { return c.models.clone() }
+    let cfg = session_settings(c, "")
+    if agent.plan_signs(cfg, home) {
+        return agent.list_models(c.address(), agent.access_token(home, false)?)?
+    }
+    let key = ""
+    if agent.field(cfg, "auth") != "none" {
+        key = (std.sys.Env.var(c.key_name) ?? "").trim()
+        if key.is_empty() { key = agent.saved_key(home, c.key_name).trim() }
+    }
+    agent.list_models(c.address(), key, agent.api_of(cfg))?
+}

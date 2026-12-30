@@ -2,7 +2,6 @@
 namespace agent
 
 const LIST_MS: u64 = 5000
-const LIST_MOST: u64 = 4000000
 
 /// The names in a service's answer to GET /models, in its order.
 pub fn model_names(answer: str) -> Vec<str> {
@@ -20,26 +19,19 @@ pub fn model_names(answer: str) -> Vec<str> {
 }
 
 /// Asks a service for its models. Without a key none is sent.
-pub fn list_models(base: str, key: str) -> Vec<str>
+pub fn list_models(base: str, key: str, api: Api = .Responses) -> Vec<str>
     needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Attempt } {
-    let req = http.ClientRequest.get("$base/models").with_timeout(http.ClientTimeout {
-        connect_ms: LIST_MS, headers_ms: LIST_MS, total_ms: LIST_MS, idle_ms: LIST_MS,
-    })
-    let ready = try {
-        let r = (move req).with_header("User-Agent", "bloodyhands/0.0.1")?
-        if !key.is_empty() { r = (move r).with_header("Authorization", "Bearer $key")? }
-        r
-    } catch { _ => fail .Status { status: 400, body: "invalid request header", retry_after: .None } }
-    let options = http.StreamConfig { allow_http: true, allow_private_ips: true, max_body_bytes: .Some(LIST_MOST) }
-    let s = http.HttpStream.open(ready, options) catch { e => fail attempt_of(e, false) }
-    defer http.HttpStream.close(move s)
-    if !s.is_ok() { fail .Status { status: s.status().to_u64(), body: "", retry_after: .None } }
-    let all = std.bytes.Bytes.new()
-    loop {
-        let more = s.next_chunk() catch { e => fail attempt_of(e, true) }
-        if more is .Some(chunk) { all.push_bytes(chunk.view_of()) } else { break }
+    let headers: Vec<(str, str)> = []
+    if api is .Claude { headers.push(("anthropic-version", CLAUDE_VERSION)) }
+    if !key.is_empty() {
+        headers.push(if api is .Claude { ("x-api-key", key.clone()) } else { ("Authorization", "Bearer $key") })
     }
-    let names = model_names(all.into_str_lossy())
+    let path = if api is .Claude { "/v1/models?limit=1000" } else { "/models" }
+    let answer = fetch("$base$path", headers, .None, LIST_MS)?
+    if answer.status < 200 || answer.status > 299 {
+        fail .Status { status: answer.status, body: "", retry_after: .None }
+    }
+    let names = model_names(answer.body)
     if names.is_empty() { fail .Unreadable { detail: "no models" } }
     names
 }

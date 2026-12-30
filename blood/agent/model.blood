@@ -8,6 +8,14 @@ pub bundle agent.Machine = {
 
 priv const RETRY_DELAY_S: f64 = 0.2
 priv const CONNECTION_RETRY_DELAY_S: f64 = 5.0
+priv const NEED_LOGIN: str = "need_login"
+/// The code for a used-up ChatGPT plan.
+pub const USAGE_LIMIT: str = "subscription_sharing_usage_limit_exceeded"
+
+priv fn need_login(reason: str) -> ModelError {
+    ModelError { status: 0, body: reason.clone(), code: NEED_LOGIN, retried_s: 0.0 }
+}
+
 /// Attempts at an address on this machine that refuses, before the turn says so.
 priv const LOCAL_REFUSED_TRIES: u64 = 3
 
@@ -81,6 +89,19 @@ pub fn saved_key(home: str, name: str) -> str needs { std.sys.Fs } {
     field(child(std.json.Value.parse(raw ?? "") ?? .Null, "api_keys"), name)
 }
 
+/// What signs the next call, and which kind it is: "chatgpt", "api_key" or "none".
+pub struct Credential { pub token: str, pub kind: str }
+
+pub fn Agent.credential(a: Agent, renew: bool) -> Credential
+    needs { agent.Machine } fails { ModelError, SignInError, std.sys.IoError } {
+    if plan_signs(a.cfg, a.keys_home) {
+        return Credential { token: access_token(a.keys_home, renew)?, kind: "chatgpt" }
+    }
+    let key = a.key()?
+    let kind = if key.is_empty() { "none" } else { "api_key" }
+    Credential { token: key, kind }
+}
+
 /// A key that HTTP cannot carry is refused here, because an error from the transport could repeat it.
 pub fn Agent.key(a: Agent) -> str needs { std.sys.Env, std.sys.Fs } fails { ModelError } {
     let mode = field(a.cfg, "auth")
@@ -141,9 +162,24 @@ pub fn Agent.call_model(mut a: Agent) -> Reply needs { agent.Machine } fails { M
     let retries: u64 = 0
     let lost_count: u64 = 0
     a.retry_waited = 0.0
-    let key = a.key()?
-    put(mut a.meta, "auth", text(if key.is_empty() { "none" } else { "api_key" }))
+    let renew = false
+    let renewed = false
     loop {
+        let signed = a.credential(renew) catch {
+            SignInError.NeedLogin { reason } => fail need_login(reason),
+            SignInError.Failed { reason } => {
+                let again = retries < limit
+                    && a.backoff(retry_delay(retries), "sign-in refresh: $reason", retries, 0)?
+                if !again { fail a.gave_up(ModelError.new(0, reason))? }
+                retries += 1
+                continue
+            },
+            ModelError { status, body, code, retried_s } => fail ModelError { status, body, code, retried_s },
+            std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
+        }
+        renew = false
+        let key = signed.token.clone()
+        put(mut a.meta, "auth", text(signed.kind))
         let t = std.time.Timer.start()
         let failed: Attempt = Attempt.Cut { detail: "" }
         let sent: Option<std.json.Value> = try { .Some(a.send_request(key)?) } catch {
@@ -167,6 +203,11 @@ pub fn Agent.call_model(mut a: Agent) -> Reply needs { agent.Machine } fails { M
             },
             .Status { status, body, retry_after } => {
                 last = ModelError.new(status, body)
+                if status == 401 && signed.kind == "chatgpt" && !renewed {
+                    renew = true
+                    renewed = true
+                    continue
+                }
                 if is_final(last.code) || last.overflows() { fail last }
                 let limited = last.code == "rate_limit_exceeded" || last.code == "rate_limit_error"
                 let passing = status == 408 || status == 409 || (status == 429 && limited)
@@ -176,7 +217,7 @@ pub fn Agent.call_model(mut a: Agent) -> Reply needs { agent.Machine } fails { M
                 reason = "HTTP $status"
             },
             .Stream { code, body, retry_after } => {
-                last = ModelError.new(200, body)
+                last = ModelError.new(if code == USAGE_LIMIT { 429 } else { 200 }, body)
                 if !code.is_empty() { last.code = code.clone() }
                 let busy = code == "server_overloaded" || code == "policy_capacity_unavailable"
                 if is_final(code) || image_error(body) || last.overflows() || (busy && retry_after.is_none())
@@ -226,6 +267,7 @@ priv fn Agent.remember(mut a: Agent, resp: std.json.Value)
 
 /// A failed call in words the person can act on: who answered, what it means and what to do.
 pub fn Agent.failure_text(a: Agent, e: ModelError) -> str {
+    if e.code == NEED_LOGIN { return e.body.clone() }
     let host = host_of(field(a.cfg, "api_base"))
     if host.is_empty() { host = "the service" }
     let detail = if e.status > 0 { error_detail(e.body) } else { e.body.clone() }
@@ -236,6 +278,9 @@ pub fn Agent.failure_text(a: Agent, e: ModelError) -> str {
     let status = e.status
     let env = key_name(a.cfg)
     if status == 0 { return "No answer from $host$retried: $detail" }
+    if status == 401 && field(a.meta, "auth") == "chatgpt" {
+        return "$host did not accept the ChatGPT sign-in (HTTP 401): $detail Sign in again in Settings."
+    }
     if status == 401 && env.is_empty() {
         return joined([
             "$host asked for an API key and none was sent (HTTP 401): $detail Name the variable that holds the key ",

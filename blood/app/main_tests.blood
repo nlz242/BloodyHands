@@ -496,9 +496,9 @@ test "each service keeps its own key" {
     let t = std.test.TempDir.with_prefix("keys")?
     defer std.test.TempDir.close_quiet(move t)
     let home = "${t.path()}/home"
-    save_key(home, key_name("$OPENAI/"), "one")?
-    save_key(home, key_name("http://localhost:4000/v1"), "two")?
-    save_key(home, key_name(OPENAI), "three")?
+    agent.save_api_key(home, key_name("$OPENAI/"), "one")?
+    agent.save_api_key(home, key_name("http://localhost:4000/v1"), "two")?
+    agent.save_api_key(home, key_name(OPENAI), "three")?
     assert agent.saved_key(home, "OPENAI_API_KEY") == "three"
     assert agent.saved_key(home, "http://localhost:4000/v1") == "two"
     assert agent.saved_key(home, key_name("https://elsewhere.example/v1")).is_empty()

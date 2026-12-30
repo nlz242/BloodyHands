@@ -19,6 +19,10 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -27,7 +31,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO / "tests"), str(REPO / "src")]
 
 from fake_providers import FakeAnthropic, FakeChat, text, thinking, tool_use  # noqa: E402
-from fakes import FakeResponses, call, make_session, say, send_json, send_sse  # noqa: E402
+from fakes import FakeAuth, FakeResponses, call, make_session, say, send_json, send_sse, signed_in_store  # noqa: E402
 
 COUNTERS = ("turn", "status", "finish_summary", "model_calls", "input_tokens", "cached_tokens", "cache_write_tokens",
             "output_tokens", "reasoning_tokens", "cost_usd", "last_context_tokens", "tool_calls", "bash_calls",
@@ -117,6 +121,7 @@ def reject_image(handler, request):
 
 CHAT = {"provider": "openai-chat"}
 CLAUDE = {"provider": "anthropic", "model": "claude-opus-5-5", "api_key_env": "COMPARE_KEY"}
+PLAN = {"auth": "chatgpt", "max_output_tokens": 500, "stream": False}
 KEY = {"COMPARE_KEY": "sk-test"}
 
 
@@ -266,6 +271,20 @@ SCENARIOS = {
     "chat: a person's own key at a router": dict(config={**CHAT, "model": "x", "pricing_per_token": None}, steps=[
         chunks({"content": "ok"}, {**finish(), "usage": {"prompt_tokens": 9, "completion_tokens": 1, "cost": 0.01,
                "is_byok": True, "cost_details": {"upstream_inference_cost": 0.2}}})]),
+    "chatgpt: a turn": dict(config=PLAN, signin={}, fake=[[call("bash", 1, command="true")], [say("ok")]]),
+    "chatgpt: a token near its end": dict(config=PLAN, signin={"expires_in": 60}, fake=[
+        [call("bash", 1, command="true")], [say("ok")]]),
+    "chatgpt: a refused token": dict(config=PLAN, signin={}, steps=[
+        error(401, "token_expired", "expired"), ok(say("ok"))]),
+    "chatgpt: a token refused twice": dict(rc=1, config=PLAN, signin={}, steps=[error(401, "token_expired", "no")]),
+    "chatgpt: a sign-in that ended": dict(rc=1, config=PLAN, signin={"expires_in": 60, "error": "invalid_grant"},
+                                          fake=[[say("ok")]]),
+    "chatgpt: a sign-in service that fails": dict(rc=1, config={**PLAN, "stream_max_retries": 1}, fake=[[say("ok")]],
+                                                  signin={"expires_in": 60, "error": "server_error"}),
+    "chatgpt: nobody signed in": dict(rc=1, config=PLAN, fake=[[say("ok")]]),
+    "chatgpt: used up": dict(rc=1, config=PLAN, signin={}, steps=[stream({"type": "response.failed", "response": {
+        "error": {"code": "subscription_sharing_usage_limit_exceeded", "message": "used up"}}})]),
+    "chatgpt: another address gets no token": dict(signin={}, fake=[[say("ok")]]),
     "claude: tool calls and messages": dict(env=KEY, config=CLAUDE, messages=["Hi 🙂", "again"], claude=[
         [thinking("hm", "sig1"), text("Let me look."), tool_use("bash", 1, command="echo é"),
          tool_use("bash", 2, command="echo two")],
@@ -304,6 +323,12 @@ def scrub(text, folder):
     text = re.sub(r"after retrying for [0-9]+s", "after retrying for Ns", text)
     # The transcript is in one form for every service, so the prompt always names that form's images.
     text = text.replace("an image_url part", "an input_image part").replace("an image block", "an input_image part")
+    text = text.replace("not signed in with ChatGPT; run `freehand login`",
+                        "Not signed in with ChatGPT. Sign in in Settings.")
+    text = re.sub(r"the ChatGPT sign-in is no longer valid (\(\w+\)); run `freehand login`",
+                  r"The ChatGPT sign-in is no longer valid \1. Sign in again in Settings.", text)
+    text = text.replace("Run `freehand login` to sign in again.", "Sign in again in Settings.")
+    text = text.replace("Freehand's share", "BloodyHands' share")
     # The app has no command line, so it names no commands.
     text = text.replace(", or save a new one with `freehand login`.", ".")
     text = text.replace('with --api-key-env (or \\"api_key_env\\" in config.json)', 'in \\"api_key_env\\" in config.json')
@@ -317,15 +342,20 @@ def observe(which, binary, scenario):
     kind = next((k for k in fakes if k in scenario), "")
     api = fakes[kind](scenario[kind]) if kind else Script(scenario.get("steps") or [ok()])
     provider = scenario.get("config", {}).get("provider")
+    auth = FakeAuth()
     if scenario.get("dead"):
         api.close()
     try:
         home = make_session(folder, api.url + ("" if provider == "anthropic" else "/v1"), **{**FAST, **scenario.get("config", {})})
+        if "signin" in scenario:
+            sign = scenario["signin"]
+            auth.refresh_error = sign.get("error")
+            signed_in_store(folder / "home", expires_in=sign.get("expires_in", 3600))
         messages = scenario.get("messages")
         command = [sys.executable, "-c", PYTHON] if which == "python" else [str(binary)]
         command += ["submit", str(home), *messages] if messages else ["run", str(home)]
         env = {k: v for k, v in os.environ.items() if k not in ("OPENAI_API_KEY", "FREEHAND_SESSION")}
-        env.update(scenario.get("env", {}), FREEHAND_HOME=str(folder / "home"), PYTHONPATH=str(REPO / "src"),
+        env.update(scenario.get("env", {}), FREEHAND_HOME=str(folder / "home"), FREEHAND_AUTH_BASE=auth.url, PYTHONPATH=str(REPO / "src"),
                    PYTHONUTF8="1")
         for left in reversed(range(scenario.get("runs", 1))):
             run = subprocess.run(command, env=env, capture_output=True, text=True, encoding="utf-8", timeout=90)
@@ -334,6 +364,7 @@ def observe(which, binary, scenario):
                 items = json.loads(path.read_text("utf-8"))["items"]
                 path.write_text(json.dumps({"items": scenario["between"](items)}))
     finally:
+        auth.close()
         if not scenario.get("dead"):
             api.close()
     session = json.loads((home / ".state" / "meta.json").read_text("utf-8"))
@@ -355,6 +386,11 @@ def observe(which, binary, scenario):
         "result": (home / "log" / "result.md").read_text("utf-8") if not messages else "",
         "files": {p.name: p.read_text("utf-8", "replace") for p in sorted((folder / "work").iterdir()) if p.is_file()},
     }
+    store = folder / "home" / "auth.json"
+    if store.exists():
+        accounts = json.loads(store.read_text("utf-8"))["accounts"]
+        seen["sign-in"] = [auth.forms, {who: {k: v for k, v in sorted(a.items()) if k in (
+            "access_token", "refresh_token", "client_id", "scopes", "plan_usage")} for who, a in accounts.items()}]
     seen["headers"] = [dict(sorted(h.items())) for h in seen["headers"]]
     text = json.dumps(seen, indent=1, ensure_ascii=False)
     for form in (session["session_id"], str(uuid.UUID(session["session_id"]))):
@@ -434,7 +470,66 @@ def compare_bodies(binary):
     return None
 
 
-TABLES = {"prices": compare_prices, "request bodies": compare_bodies}
+def compare_sign_in(binary):
+    """Signs in twice and out again with both, playing the browser, and compares what the service got and what is kept."""
+    from freehand.runtime import auth
+
+    def visit(url, fake, **answer):
+        query = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).items()}
+        fake.nonce = query["nonce"]
+        for state, given in (("wrong", {"code": "x"}), (query["state"], answer)):
+            target = query["redirect_uri"] + "?" + urllib.parse.urlencode({"state": state, **given})
+            try:
+                urllib.request.build_opener(urllib.request.ProxyHandler({})).open(target, timeout=10).read()
+            except urllib.error.HTTPError:
+                pass
+        # Each app gives its own name.
+        assert query.pop("agent_name_hint", None) in (None, "Freehand", "BloodyHands")
+        return {k: "<any>" if k in ("state", "nonce", "code_challenge", "ext_agent_host_id", "redirect_uri") else v
+                for k, v in sorted(query.items())}
+
+    def kept(home, fake, seen):
+        account = json.loads((home / "auth.json").read_text("utf-8"))["accounts"]["user-1"]
+        forms = [{k: "<any>" if k in ("code_verifier", "redirect_uri") else v for k, v in sorted(f.items())}
+                 for f in fake.forms]
+        ignored = ("expires_at", "saved_at", "ext_agent_host_id", "id_token", "token_type")
+        return {"visits": seen, "forms": forms, "revoked": fake.revoked, "issuer": account.pop("issuer") == fake.url,
+                "account": {k: v for k, v in sorted(account.items()) if k not in ignored}}
+
+    visits = [{"code": "c1", "client_id": "oaiapp_test"}, {"code": "c2"}]
+    results = []
+    for which in ("python", "blood"):
+        home, fake, seen = Path(tempfile.mkdtemp(prefix="compare-")), FakeAuth(), []
+        os.environ["FREEHAND_AUTH_BASE"] = fake.url
+        try:
+            for answer in visits:
+                if which == "python":
+                    auth.login(auth.Store(home), notify=lambda _: None, open_browser=lambda url: threading.Thread(
+                        target=lambda: seen.append(visit(url, fake, **answer))).start())
+                    continue
+                run = subprocess.Popen([str(binary), "sign-in", str(home)])
+                state = {}
+                deadline = time.monotonic() + 20
+                while state.get("state") != "waiting" and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                    if (home / "signin.json").exists():
+                        state = json.loads((home / "signin.json").read_text("utf-8"))
+                seen.append(visit(state["url"], fake, **answer))
+                if run.wait(20):
+                    return "the Blood sign-in failed: " + (home / "signin.json").read_text("utf-8")
+            results.append(kept(home, fake, seen))
+            if which == "python":
+                auth.logout(auth.Store(home))
+            else:
+                subprocess.run([str(binary), "sign-out", str(home)], check=True)
+            results[-1]["after"] = kept(home, fake, [])
+        finally:
+            fake.close()
+            os.environ.pop("FREEHAND_AUTH_BASE")
+    return None if results[0] == results[1] else f"python {results[0]}\nblood  {results[1]}"
+
+
+TABLES = {"sign-in": compare_sign_in, "prices": compare_prices, "request bodies": compare_bodies}
 
 
 def main():

@@ -1,6 +1,7 @@
 /// `compare.main run SESSION` works on the session's task.md. `compare.main submit SESSION MESSAGE...` sends messages.
 /// `compare.main prices MODEL...` prints the rates of each model. `compare.main bodies SESSION FILE` prints the request
-/// that each of the file's lines, {"cfg", "items"}, would send.
+/// that each of the file's lines, {"cfg", "items"}, would send. `compare.main sign-in HOME` and `sign-out HOME` do that
+/// without opening a browser.
 namespace compare
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
@@ -28,6 +29,8 @@ priv fn command(args: Vec<str>) -> u8
         }
         return 0
     }
+    if args[0] == "sign-in" { return providers.sign_in(args[1], false)? }
+    if args[0] == "sign-out" { return if providers.sign_out(args[1])? { 0 } else { 1 } }
     if args[0] == "bodies" && args.len() > 2 {
         for line in (agent.read_optional(args[2])? ?? "").lines() {
             let given = std.json.Value.parse(line) ?? .Null
@@ -43,6 +46,7 @@ priv fn command(args: Vec<str>) -> u8
     }
     let a = agent.Agent.open(args[1])?
     a.log_to_stderr = true
+    a.keys_home = std.sys.Env.var("FREEHAND_HOME") ?? ""
     if args[0] == "run" { return a.run()? }
     let _ = a.start()?
     for i in 2..args.len() {

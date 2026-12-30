@@ -1,0 +1,111 @@
+/// The services that the app knows by name.
+namespace providers
+
+/// A service to start a connection from. An address with a place left open, such as {region}, needs `fill`.
+pub struct Service {
+    pub id: str, pub name: str, pub provider: str, pub api_base: str, pub key_name: str, pub model: str,
+    pub auth: str = "api_key",
+    /// What the address leaves open ("region" or "resource"), or "".
+    pub place: str = "", pub place_value: str = "",
+    /// The model is named by a deployment that the person made, so it has to be asked for.
+    pub deployment: bool = false,
+}
+
+/// id | name | API | address | name of the key | model. "-" stands for nothing.
+priv fn service_table() -> str {
+    """
+    openai | OpenAI | openai-responses | https://api.openai.com/v1 | OPENAI_API_KEY | gpt-6-astra
+    anthropic | Anthropic | anthropic | https://api.anthropic.com | ANTHROPIC_API_KEY | claude-opus-5-5
+    openrouter | OpenRouter | openai-chat | https://openrouter.ai/api/v1 | OPENROUTER_API_KEY | anthropic/claude-opus-5.5
+    aimlapi | AI/ML API | openai-chat | https://api.aimlapi.com/v1 | AIMLAPI_API_KEY | anthropic/claude-opus-5.5
+    gemini | Google Gemini | openai-chat | https://generativelanguage.googleapis.com/v1beta/openai | GEMINI_API_KEY | gemini-4-neon
+    deepseek | DeepSeek | openai-chat | https://api.deepseek.com/v1 | DEEPSEEK_API_KEY | deepseek-v4-pro
+    kimi | Moonshot Kimi | openai-chat | https://api.moonshot.ai/v1 | MOONSHOT_API_KEY | kimi-k3.1-pro
+    kimi-cn | Moonshot Kimi (CN) | openai-chat | https://api.moonshot.cn/v1 | MOONSHOT_API_KEY | kimi-k3.1-pro
+    qwen | Alibaba Qwen | openai-chat | https://dashscope-intl.aliyuncs.com/compatible-mode/v1 | DASHSCOPE_API_KEY | qwen3.8-max
+    qwen-cn | Alibaba Qwen (CN) | openai-chat | https://dashscope.aliyuncs.com/compatible-mode/v1 | DASHSCOPE_API_KEY | qwen3.8-max
+    zai | Z.ai GLM | openai-chat | https://api.z.ai/api/paas/v4 | ZAI_API_KEY | glm-5.3
+    zhipu | Zhipu GLM (CN) | openai-chat | https://open.bigmodel.cn/api/paas/v4 | ZHIPU_API_KEY | glm-5.3
+    minimax | MiniMax | openai-chat | https://api.minimax.io/v1 | MINIMAX_API_KEY | MiniMax-M3
+    minimax-cn | MiniMax (CN) | openai-chat | https://api.minimax.cn/v1 | MINIMAX_API_KEY | MiniMax-M3
+    xai | xAI | openai-chat | https://api.x.ai/v1 | XAI_API_KEY | grok-4.7
+    groq | Groq | openai-chat | https://api.groq.com/openai/v1 | GROQ_API_KEY | openai/gpt-oss-120b
+    mistral | Mistral | openai-chat | https://api.mistral.ai/v1 | MISTRAL_API_KEY | mistral-large-4
+    bedrock | Amazon Bedrock | anthropic | https://bedrock-runtime.{region}.amazonaws.com/anthropic | AWS_BEARER_TOKEN_BEDROCK | global.anthropic.claude-opus-5-5
+    bedrock-openai | Bedrock (OpenAI API) | openai-chat | https://bedrock-runtime.{region}.amazonaws.com/openai/v1 | AWS_BEARER_TOKEN_BEDROCK | openai.gpt-oss-120b-1:0
+    azure | Azure OpenAI | openai-responses | https://{resource}.openai.azure.com/openai/v1 | AZURE_OPENAI_API_KEY | gpt-6-astra
+    azure-claude | Azure Foundry Claude | anthropic | https://{resource}.services.ai.azure.com/anthropic | ANTHROPIC_FOUNDRY_API_KEY | claude-opus-5-5
+    """
+}
+
+/// Services with a key each, in upstream's order.
+pub fn keyed_services() -> Vec<Service> {
+    let out: Vec<Service> = []
+    for line in service_table().lines() {
+        let parts = [p.trim() for p in line.split("|")]
+        if parts.len() < 6 { continue }
+        let place = ""
+        for p in ["region", "resource"] { if parts[3].contains("{$p}") { place = p.clone() } }
+        out.push(Service {
+            id: parts[0].clone(), name: parts[1].clone(), provider: parts[2].clone(), api_base: parts[3].clone(),
+            key_name: parts[4].clone(), model: parts[5].clone(), deployment: parts[0].starts_with("azure"),
+            place_value: if place == "region" { "us-east-1" } else { "" }, place,
+        })
+    }
+    out
+}
+
+priv fn local_service(id: str, name: str, port: str) -> Service {
+    Service {
+        id: id.clone(), name: name.clone(), provider: agent.CHAT, api_base: "http://localhost:$port/v1", key_name: "",
+        model: "", auth: "none",
+    }
+}
+
+/// Everything that "Add connection" offers.
+pub fn services() -> Vec<Service> {
+    let out: Vec<Service> = [
+        Service {
+            id: "custom", name: "Custom compatible service", provider: agent.CHAT, api_base: "", key_name: "", model: "",
+        },
+        Service {
+            id: "chatgpt", name: "ChatGPT sign-in", provider: RESPONSES, api_base: agent.OPENAI_RESOURCE, key_name: "",
+            model: "", auth: "chatgpt",
+        },
+        local_service("ollama", "Ollama (local)", "11434"),
+        local_service("lmstudio", "LM Studio (local)", "1234"),
+    ]
+    for s in keyed_services() { out.push(s.clone()) }
+    out
+}
+
+/// Puts the person's region or resource into a service's address. Only a plain name fits, so that no value can move
+/// the address to another host.
+pub fn Service.fill(s: Service, value: str) -> str fails { Refused } {
+    if s.place.is_empty() { return s.api_base.clone() }
+    let v = value.trim()
+    let fits = if s.place == "region" {
+        agent.matches("^[a-z]{2}(?:-[a-z]+)+-[0-9]{1,2}$$", v)
+    } else { agent.matches("^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$$", v) }
+    let what = if s.place == "region" { "a region name like us-east-1" } else { "a resource name like my-resource" }
+    if v.is_empty() { fail .Invalid { reason: "Enter $what." } }
+    if !fits { fail .Invalid { reason: "'$v' is not $what." } }
+    s.api_base.replace("{${s.place}}", std.text.lower(v))
+}
+
+/// The service that an address belongs to, or None for an address of the person's own.
+pub fn service_of(provider: str, api_base: str) -> Option<Service> {
+    for s in keyed_services() {
+        if s.provider != provider { continue }
+        if s.api_base == api_base { return .Some(s.clone()) }
+        if s.place.is_empty() { continue }
+        let ends = s.api_base.split("{${s.place}}")
+        let long = api_base.len() > ends[0].len() + ends[1].len()
+        if long && api_base.starts_with(ends[0]) && api_base.ends_with(ends[1]) {
+            let value = api_base[ends[0].len()..api_base.len() - ends[1].len()].clone()
+            let same = try { s.fill(value)? == api_base } catch { Refused.Invalid { .. } => false }
+            if same { return .Some(s.clone()) }
+        }
+    }
+    .None
+}
