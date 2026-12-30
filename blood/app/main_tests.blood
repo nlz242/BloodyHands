@@ -273,7 +273,7 @@ test "nothing is sent without a message, and one stop is enough" {
     s.working.push("a")
     update(mut s, .Stop, mut cmds)
     update(mut s, .Stop, mut cmds)
-    assert s.todo.len() == 1 && s.todo[0] is .Stop
+    assert s.todo.len() == 1 && s.todo[0] is .Stop(_)
 }
 
 test "without a project, a message asks for a workspace" {

@@ -249,7 +249,7 @@ def undo_and_going_back(tmp: Path):
     api = FakeResponses([[call("bash", 1, command="echo one > a.txt")], [say("Made it.")],
                          [say("Nothing to do.")],
                          [call("bash", 1, command="echo two > a.txt; echo b > b.txt")], [say("Changed it.")],
-                         [say("Noted.")]])
+                         [say("Noted.")], [say("Another way.")]])
     home, project = tmp / "home", tmp / "project"
     session = home / "sessions/s1"
     project.mkdir()
@@ -292,6 +292,21 @@ def undo_and_going_back(tmp: Path):
     ask("Thanks")
     assert "the user undid the file changes" in json.dumps(api.requests[-1])
 
+    # A branch holds the conversation up to a reply, and leaves this one as it is.
+    before = {name: read(session / name) for name in ("transcript.json", "log/journal.jsonl")}
+    new = job(home, chore="Branch", n=1, **here)
+    assert not new["problem"], new
+    twig = home / "sessions" / new["text"]
+    assert [a["text"] for a in json.loads(read(twig / "messages.json"))] == ["Make a file", "Is there more?"]
+    assert "(branch)" in json.loads(read(twig / "session.json"))["title"]
+    assert start(twig, home, "Do it differently").wait(60) == 0
+    assert done(twig)["status"] == "replied", done(twig)
+    sent = json.dumps(api.requests[-1])
+    assert "Nothing to do." in sent and "Do it differently" in sent and "Change it" not in sent, sent
+    assert before == {name: read(session / name) for name in before}
+    whole = job(home, chore="Branch", n=3, **here)
+    assert json.loads(read(home / "sessions" / whole["text"] / "transcript.json")) == json.loads(before["transcript.json"])
+
     seen = job(home, chore="Preview", n=0, **here)
     assert [(f["path"], f["status"]) for f in seen["preview"]] == [("a.txt", "A")], seen
     back = job(home, chore="Rewind", n=0, files=True, **here)
@@ -306,6 +321,9 @@ def undo_and_going_back(tmp: Path):
 
 for test in (the_models_of_a_service, a_turn_and_the_next, undo_and_going_back, what_a_folder_adds,
              messages_while_it_works, messages_after_a_stop, stop_during_a_command, stop_during_a_reply):
+    # The names of tests can follow the program's, to run only those.
+    if sys.argv[2:] and test.__name__ not in sys.argv[2:]:
+        continue
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         test(Path(folder))
     print("ok", test.__name__)

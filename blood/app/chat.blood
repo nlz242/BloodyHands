@@ -32,7 +32,7 @@ priv fn header(s: State, k: Look, mut v: ui.View<Msg>) {
         if !s.sidebar { icon_button(mut v, "side", "side", 32.0, "Show the sidebar", false, k, .Sidebar) }
         v.col("titles", ui.Box { gap: 4.0 }) { mut v =>
             if s.open() is .Some(x) {
-                let place = if x.own { "No project" } else { folder_name(x.folder) }
+                let place = s.place_of(x)
                 one_line(mut v, "crumb", if s.cost.is_empty() { place } else { "$place · ${s.cost}" }, k.t12_muted)
             }
             one_line(mut v, "title", s.title(), k.t14_strong)
@@ -53,7 +53,7 @@ priv fn start(s: State, k: Look, mut v: ui.View<Msg>) {
         v.row("place", ui.Box { w: .Hug, h: .Fixed(34.0), gap: 8.0, align: .Center, style: st }) { mut v =>
             v.on_click(.Places)
             icon(mut v, "icon", "folder", 16.0, k.p.muted)
-            let name = if s.place.is_empty() { "Conversation" } else { folder_name(s.place) }
+            let name = if s.place.is_empty() { "Conversation" } else { s.project_name(s.place) }
             v.text_box("name", name, .Hug, .Hug, k.t14_strong)
             icon(mut v, "open", "down", 14.0, k.p.muted)
         }
@@ -192,6 +192,9 @@ priv fn entry(s: State, e: Entry, i: u64, k: Look, mut v: ui.View<Msg>) {
                     let done = s.copied == text
                     let sign = if done { "check" } else { "copy" }
                     icon_button(mut v, "copy", sign, 26.0, "Copy", false, k, .Copy(text.clone()))
+                    if s.message_at(i) is .Some(n) && !s.is_working() {
+                        icon_button(mut v, "branch", "branch", 26.0, "Branch from here", false, k, .Manage(.Branch(n)))
+                    }
                     v.text_box("at", at, .Hug, .Hug, k.t12_faint)
                 }
             }

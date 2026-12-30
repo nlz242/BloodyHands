@@ -118,10 +118,15 @@ pub struct Session {
     pub cost: Option<f64> = .None,
     pub sent: u64 = 0,
     pub received: u64 = 0,
+    pub pinned: bool = false,
+    pub archived: bool = false,
 }
 
 pub fn session_dir(home: str, id: str) -> str { agent.native("$home/sessions/$id") }
 pub fn workspace_dir(home: str, id: str) -> str { agent.native("$home/workspaces/$id") }
+
+/// Whether the app made this folder for a conversation. A branch works in the folder of the one it came from.
+priv fn is_own(home: str, folder: str) -> bool { agent.parent(folder) == agent.native("$home/workspaces") }
 
 priv fn changed_at(path: str) -> i64 needs { std.sys.Fs } {
     try { std.sys.Fs.stat(path)?.modified.ns / 1000000000 } catch { std.sys.IoError { .. } => 0 }
@@ -143,12 +148,13 @@ pub fn sessions(home: str, part: str = "sessions") -> Vec<Session> needs { std.s
         let priced = (agent.child(meta, "cost_known").as_bool() ?? false)
             && has_prices(agent.field(config, "api_base"))
         out.push(Session {
-            id: id.clone(), title: agent.field(info, "title"), own: folder == workspace_dir(home, id), folder,
+            id: id.clone(), title: agent.field(info, "title"), own: is_own(home, folder), folder,
             changed: if changed > 0 { changed } else { changed_at("$dir/session.json") },
             failed: agent.field(json_at("$dir/.state/done.json"), "status") == "error",
             model: agent.field(config, "model"),
             cost: if priced { .Some(agent.real(meta, "cost_usd")) } else { .None },
             sent: agent.whole(meta, "input_tokens"), received: agent.whole(meta, "output_tokens"),
+            pinned: agent.truthy(agent.child(info, "pinned")), archived: agent.truthy(agent.child(info, "archived")),
         })
     }
     out.sort_by({ (a: Session, b: Session) -> Ordering =>
@@ -167,8 +173,11 @@ pub fn move_session(home: str, id: str, from: str, to: str) needs { std.sys.Fs }
 pub fn delete_session(home: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     // Ids come from the names of folders. Anything else must not become a path to delete.
     if id.is_empty() || id.contains("/") || id.contains("\\") || id.contains("..") { return }
+    let made = agent.field(json_at("$home/trash/$id/session.json"), "cwd")
     std.sys.Fs.remove_tree(agent.native("$home/trash/$id"))?
-    let made = workspace_dir(home, id)
+    if !is_own(home, made) { return }
+    // A branch of it still works there, or it was itself a branch.
+    for part in ["sessions", "trash"] { for x in sessions(home, part) { if x.folder == made { return } } }
     if std.sys.Fs.exists(made)? { std.sys.Fs.remove_tree(made)? }
 }
 
@@ -179,15 +188,19 @@ pub fn title_of(message: str) -> str {
     if agent.char_count(line) > 80 { "${agent.head(line, 79)}…" } else { line }
 }
 
-/// Makes a conversation that works in `folder`, or in a workspace of its own when that is empty. `run` holds the
-/// settings of its connection.
-pub fn create_session(home: str, folder: str, title: str, s: Settings, run: std.json.Value) -> Session
-    needs { Files } fails { std.sys.IoError } {
+pub fn new_id() -> str needs { Files } fails { std.sys.IoError } {
     let at = std.time.format_civil(std.time.local(std.sys.Clock.wall())?, "%Y%m%d-%H%M%S")
     let raw = std.sys.Random.bytes(3) catch { std.os.Errno { code } => fail std.sys.io_of(code, "random") }
     let tail = std.bytes.Bytes.new()
     for b in raw { tail.push_hex(b.to_u64(), 2, .Lower) }
-    let id = "$at-${tail.into_str_lossy()}"
+    "$at-${tail.into_str_lossy()}"
+}
+
+/// Makes a conversation that works in `folder`, or in a workspace of its own when that is empty. `run` holds the
+/// settings of its connection.
+pub fn create_session(home: str, folder: str, title: str, s: Settings, run: std.json.Value) -> Session
+    needs { Files } fails { std.sys.IoError } {
+    let id = new_id()?
     let dir = session_dir(home, id)
     let own = folder.is_empty()
     let folder = if own { workspace_dir(home, id) } else { folder.clone() }

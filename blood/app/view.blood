@@ -26,7 +26,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             .Ask => ask_dialog(s, k, mut v),
             .Back => back_dialog(s, k, mut v),
             .GitMenu => git_menu(s, k, mut v),
+            .Row => row_menu(s, k, mut v),
         }
+        toast_line(s, k, mut v)
     }
 }
 
@@ -60,20 +62,35 @@ priv fn sidebar(s: State, k: Look, mut v: ui.View<Msg>) {
         let fresh = s.current.is_empty()
         nav(mut v, "new", "plus", "New conversation", "Ctrl+N", fresh, k, .NewIn(""))
         nav(mut v, "search", "search", "Search", "Ctrl+K", false, k, .Search)
-        nav(mut v, "activity", "activity", "Activity", "", s.panel is .Activity, k, .Activity)
+        let news = [x.id.clone() for x in s.sessions if s.working.contains(x.id) || s.is_unread(x.id)].len()
+        nav(mut v, "activity", "activity", "Activity", if news > 0 { "$news" } else { "" }, s.panel is .Activity, k,
+            .Activity)
         v.spacer("gap", .Fixed(1.0), .Fixed(12.0))
         v.scroll("sessions", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
-            head_row(mut v, "own", "Conversations", k, .NewIn(""))
-            let own = [x.clone() for x in s.sessions if x.own]
-            if own.is_empty() { empty_row(mut v, "no-own", "No conversations yet", k) }
-            for x in own { session_row(s, x, 24.0, k, mut v) }
+            let listed = [x.clone() for x in s.sessions if !x.archived]
+            let pinned = [x.clone() for x in listed if x.pinned]
+            if !pinned.is_empty() {
+                section_head(s, mut v, "*pinned", "Pinned", k, .None)
+                if !s.side.folded.contains("*pinned") {
+                    for x in pinned { session_row(s, x, "pinned", 24.0, k, mut v) }
+                }
+                v.spacer("after-pinned", .Fixed(1.0), .Fixed(14.0))
+            }
+            section_head(s, mut v, "*own", "Conversations", k, .Some(.NewIn("")))
+            if !s.side.folded.contains("*own") {
+                let own = [x.clone() for x in listed if x.own]
+                if own.is_empty() { empty_row(mut v, "no-own", "No conversations yet", k) }
+                rows(s, own, "*own", 24.0, k, mut v)
+            }
             v.spacer("between", .Fixed(1.0), .Fixed(14.0))
-            head_row(mut v, "projects", "Projects", k, .Places)
+            section_head(s, mut v, "*projects", "Projects", k, .Some(.Places))
+            if s.side.folded.contains("*projects") { return }
             let all = s.projects()
             if all.is_empty() { empty_row(mut v, "no-projects", "No projects yet", k) }
-            for i in 0..all.len() {
-                project_row(all[i], i, s.current.is_empty() && s.place == all[i], k, mut v)
-                for x in s.sessions { if !x.own && x.folder == all[i] { session_row(s, x, 34.0, k, mut v) } }
+            for p in all {
+                let its = [x.clone() for x in listed if !x.own && x.folder == p]
+                project_row(s, p, its, k, mut v)
+                if !s.side.folded.contains(p) { rows(s, its, p, 34.0, k, mut v) }
             }
         }
         let foot = v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(10.0, 0.0), hover_bg: .Some(k.p.hover) })
@@ -101,11 +118,37 @@ priv fn nav(mut v: ui.View<Msg>, key: str, picture: str, label: str, keys: str, 
     }
 }
 
-priv fn head_row(mut v: ui.View<Msg>, key: str, label: str, k: Look, move msg: Msg) {
-    let st = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } })
-    v.row(key, ui.Box { h: .Fixed(30.0), align: .Center, style: st }) { mut v =>
-        one_line(mut v, "label", label, k.t12_muted)
-        icon_button(mut v, "add", "plus", 26.0, "New in $label", false, k, msg.clone())
+/// The name of a section, which folds it, and a button to add to it.
+priv fn section_head(s: State, mut v: ui.View<Msg>, key: str, label: str, k: Look, add: Option<Msg>) {
+    let st = v.style(ui.Style { radius: 8.0,
+        pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } })
+    let over = v.hover_within(v.scope_id().child(key))
+    v.row(key, ui.Box { h: .Fixed(30.0), gap: 4.0, align: .Center, style: st }) { mut v =>
+        v.on_click(.Manage(.Fold(key.clone())))
+        v.text_box("label", label, .Hug, .Hug, k.t12_muted)
+        let shut = s.side.folded.contains(key)
+        if shut || over { icon(mut v, "fold", if shut { "chev" } else { "down" }, 12.0, k.p.faint) }
+        v.spacer("push", .Fill, .Fixed(1.0))
+        if add is .Some(msg) { icon_button(mut v, "add", "plus", 26.0, "New in $label", false, k, msg.clone()) }
+    }
+}
+
+/// A section's conversations: the pinned ones first, then the latest, and a way to the others.
+priv fn rows(s: State, all: Vec<Session>, key: str, left: f32, k: Look, mut v: ui.View<Msg>) {
+    let sorted = [x.clone() for x in all if x.pinned]
+    for x in all { if !x.pinned { sorted.push(x.clone()) } }
+    let whole = s.wide.contains(key)
+    for i in 0..sorted.len() {
+        // The open one is in the list even when it is an old one.
+        if !whole && i >= RECENT && sorted[i].id != s.current { continue }
+        session_row(s, sorted[i], "session", left, k, mut v)
+    }
+    if sorted.len() <= RECENT { return }
+    let st = v.style(ui.Style { radius: 8.0, hover_bg: .Some(k.p.hover),
+        pad: ui.Insets { left, top: 0.0, right: 8.0, bottom: 0.0, specified: true } })
+    v.row("all-$key", ui.Box { h: .Fixed(28.0), align: .Center, style: st }) { mut v =>
+        v.on_click(.Manage(.All(key.clone())))
+        one_line(mut v, "label", if whole { "Show fewer" } else { "Show all ${sorted.len()}" }, k.t12_faint)
     }
 }
 
@@ -116,38 +159,67 @@ priv fn empty_row(mut v: ui.View<Msg>, key: str, label: str, k: Look) {
     }
 }
 
-priv fn project_row(path: str, i: u64, on: bool, k: Look, mut v: ui.View<Msg>) {
-    let st = v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(10.0, 0.0), hover_bg: .Some(k.p.hover),
-        bg: if on { .Some(k.p.press) } else { .None } })
-    v.row_at("project", i, ui.Box { h: .Fixed(30.0), gap: 8.0, align: .Center, style: st }) { mut v =>
-        v.on_click(.NewIn(path.clone()))
+priv fn project_row(s: State, path: str, its: Vec<Session>, k: Look, mut v: ui.View<Msg>) {
+    let on = s.current.is_empty() && s.place == path
+    let st = v.style(ui.Style { radius: 8.0, hover_bg: .Some(k.p.hover), bg: if on { .Some(k.p.press) } else { .None },
+        pad: ui.Insets { left: 10.0, top: 0.0, right: 3.0, bottom: 0.0, specified: true } })
+    let key = "project:$path"
+    let over = v.hover_within(v.scope_id().child(key)) || (s.over is .Row && s.menu_of == key)
+    v.row(key, ui.Box { h: .Fixed(30.0), gap: 8.0, align: .Center, style: st }) { mut v =>
+        v.on_click(.Manage(.Fold(path.clone())))
+        v.on_right_click(.Manage(.ProjectRow(path.clone())))
         icon(mut v, "icon", "folder", 14.0, k.p.muted)
-        one_line(mut v, "name", folder_name(path), k.t13_soft)
+        one_line(mut v, "name", s.project_name(path), k.t13_soft)
+        if over {
+            icon_button(mut v, "more", "more", 24.0, "Project menu", false, k, .Manage(.ProjectRow(path.clone())))
+            icon_button(mut v, "add", "plus", 24.0, "New conversation here", false, k, .NewIn(path.clone()))
+        } else if s.side.folded.contains(path) {
+            // What a folded project hides still shows on its row.
+            if its.any({ x => s.working.contains(x.id) }) { dot(mut v, k.p.muted) }
+            else if its.any({ x => s.is_unread(x.id) }) { dot(mut v, k.p.accent) }
+        }
     }
 }
 
-priv fn session_row(s: State, x: Session, left: f32, k: Look, mut v: ui.View<Msg>) {
+priv fn dot(mut v: ui.View<Msg>, ink: ui.Color) {
+    let st = v.style(ui.Style { radius: 3.5, bg: .Some(ink) })
+    v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: st })
+}
+
+priv fn session_row(s: State, x: Session, part: str, left: f32, k: Look, mut v: ui.View<Msg>) {
     let on = x.id == s.current
     let st = v.style(ui.Style { radius: 8.0, hover_bg: .Some(k.p.hover),
         pad: ui.Insets { left, top: k.row_pad, right: 8.0, bottom: k.row_pad, specified: true },
         bg: if on { .Some(k.p.press) } else { .None } })
     // Named by its id, so that a row keeps its place in the tree when the order changes.
-    v.row("session-${x.id}", ui.Box { gap: 8.0, align: .Center, style: st }) { mut v =>
+    let key = "$part-${x.id}"
+    let over = v.hover_within(v.scope_id().child(key)) || (s.over is .Row && s.menu_of == x.id)
+    v.row(key, ui.Box { gap: 8.0, align: .Center, style: st }) { mut v =>
         v.on_click(.Open(x.id.clone()))
+        v.on_right_click(.Manage(.Row(x.id.clone())))
+        let unread = s.is_unread(x.id)
         if s.working.contains(x.id) { ui.kit.spinner(mut v, "busy", 11.0, k.p.muted) }
-        one_line(mut v, "title", x.label(), if on { k.t13_strong } else { k.t13_soft })
-        v.text_box("age", age(s.now, x.changed), .Hug, .Hug, k.t12_faint)
+        else if unread { dot(mut v, k.p.accent) }
+        else if s.has_draft(x.id) { icon(mut v, "draft", "pencil", 12.0, k.p.muted) }
+        else if x.pinned && part != "pinned" { icon(mut v, "pin", "pin", 12.0, k.p.faint) }
+        one_line(mut v, "title", x.label(), if on || unread { k.t13_strong } else { k.t13_soft })
+        if over {
+            icon_button(mut v, "more", "more", 18.0, "Menu of ${x.label()}", false, k, .Manage(.Row(x.id.clone())))
+        } else { v.text_box("age", age(s.now, x.changed), .Hug, .Hug, k.t12_faint) }
     }
 }
 
 /// The panel's list of conversations that work, failed or just exist.
 pub fn activity_page(s: State, k: Look, mut v: ui.View<Msg>) {
     v.scroll("list", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
-        segments(mut v, "which", ["Running", "Failed", "All"], match s.showing {
-            .Running => 0, .Failed => 1, .All => 2,
-        }, false, k) { i => .Show(if i == 0 { .Running } else if i == 1 { .Failed } else { .All }) }
+        segments(mut v, "which", ["Running", "Unread", "Failed", "All"], match s.showing {
+            .Running => 0, .Unread => 1, .Failed => 2, .All => 3,
+        }, false, k) { i =>
+            .Show(match i { 0 => .Running, 1 => .Unread, 2 => .Failed, _ => .All })
+        }
         let shown = [x.clone() for x in s.sessions if match s.showing {
-            .Running => s.working.contains(x.id), .Failed => x.failed && !s.working.contains(x.id), .All => true,
+            .Running => s.working.contains(x.id), .Unread => s.is_unread(x.id),
+            .Failed => x.failed && !s.working.contains(x.id), .All => true,
         }]
         if shown.is_empty() { nothing(s, k, mut v) }
         for x in shown { activity_row(s, x, k, mut v) }
@@ -159,9 +231,18 @@ priv fn activity_row(s: State, x: Session, k: Look, mut v: ui.View<Msg>) {
         pad: ui.Insets.xy(14.0, 11.0) })
     v.col("work-${x.id}", ui.Box { gap: 4.0, style: st }) { mut v =>
         v.on_click(.Open(x.id.clone()))
-        one_line(mut v, "title", x.label(), k.t13_strong)
+        v.row("top", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            if s.is_unread(x.id) { dot(mut v, k.p.accent) }
+            one_line(mut v, "title", x.label(), k.t13_strong)
+            if s.working.contains(x.id) && !s.stopping.contains(x.id) {
+                icon_button(mut v, "stop", "stop", 22.0, "Stop", false, k, .Manage(.Stop(x.id.clone())))
+            }
+            if s.is_unread(x.id) {
+                icon_button(mut v, "read", "check", 22.0, "Mark as read", false, k, .Manage(.Read(x.id.clone())))
+            }
+        }
         let state = if s.working.contains(x.id) { "Working" } else if x.failed { "Failed" } else { "Done" }
-        let place = if x.own { "No project" } else { folder_name(x.folder) }
+        let place = s.place_of(x)
         one_line(mut v, "note", "$state · $place · ${age(s.now, x.changed)}", k.t12_muted)
     }
 }
@@ -169,6 +250,7 @@ priv fn activity_row(s: State, x: Session, k: Look, mut v: ui.View<Msg>) {
 priv fn nothing(s: State, k: Look, mut v: ui.View<Msg>) {
     let (title, note) = match s.showing {
         .Running => ("Nothing running", "Conversations that are working appear here."),
+        .Unread => ("Nothing new", "Conversations that finished while you were in another one appear here."),
         .Failed => ("Nothing failed", "Conversations whose last turn ended in an error appear here."),
         .All => ("No conversations yet", "Every conversation appears here."),
     }

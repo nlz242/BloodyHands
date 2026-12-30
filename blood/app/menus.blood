@@ -112,12 +112,7 @@ priv fn chat_menu(s: State, k: Look, mut v: ui.View<Msg>) {
                 one_line(mut v, "text", std.text.join(use, " · "), k.t12_muted)
             }
         }
-        choice_row(mut v, 4, "search", "Look inside the model's context", "", false, k, .Panel(.Context))
-        choice_row(mut v, 0, "folder", "Open folder", "", false, k, .OpenFolder(x.folder.clone()))
-        choice_row(mut v, 1, "copy", "Copy folder path", "", false, k, .Copy(x.folder.clone()))
-        choice_row(mut v, 3, "terminal", if s.terms.open { "Hide terminal" } else { "Terminal" }, "Ctrl+J", false, k,
-            .Terminal(.Toggle))
-        choice_row(mut v, 2, "trash", "Move to trash", "", false, k, .ToTrash(x.id.clone()))
+        session_menu(s, x, true, k, mut v)
     }
 }
 

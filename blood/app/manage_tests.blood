@@ -1,0 +1,140 @@
+namespace bloodyhands
+
+priv fn listed(name: str) -> ui.Id { side().child("sessions").child(name) }
+
+test "a row's menu opens beside it, and pins, archives and marks the conversation" {
+    let s = sample()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Manage(.Row("b")), mut cmds)
+    let w = scene(s)
+    // main looks up the row in the frame that was drawn.
+    assert s.menu_y.is_none() && s.menu_row().any({ id => w.rect_of(id).is_some() })
+    s.menu_y = .Some(1390.0)
+    let w = scene(s)
+    let panel = ui.key("root").child("row-menu").child("at").child("across").child("panel")
+    let .Some(at) = w.rect_of(panel) else { assert false; return }
+    assert at.y + at.h <= 1400.0
+    w.input_with(mut s, .Activate { id: panel.child("choice").index(1) }, draw, on)
+    assert s.over is .None && s.todo[0] is .Manage(t) && t is .Flag { id, name, on }
+        && id == "b" && name == "pinned" && on
+    s.todo = []
+    update(mut s, .Manage(.Unread("b")), mut cmds)
+    assert s.is_unread("b") && s.todo.len() == 1
+    s.showing = .Unread
+    s.panel = .Activity
+    let _ = scene(s)
+    update(mut s, .Open("b"), mut cmds)
+    assert !s.is_unread("b") && s.current == "b"
+}
+
+test "the sidebar keeps archived ones out, pinned ones on top and long lists short" {
+    let s = sample()
+    s.sessions[1].pinned = true
+    s.sessions[0].archived = true
+    for i in 0..12 { s.sessions.push(Session { id: "n$i", title: "N$i", folder: "/w", own: true }) }
+    let w = scene(s)
+    assert w.rect_of(listed("pinned-b")).is_some() && w.rect_of(listed("session-b")).is_some()
+    assert w.rect_of(listed("session-a")).is_none() && w.rect_of(listed("session-n7")).is_some()
+    assert w.rect_of(listed("session-n8")).is_none()
+    w.input_with(mut s, .Activate { id: listed("all-*own") }, draw, on)
+    let w = scene(s)
+    assert w.rect_of(listed("session-n11")).is_some()
+    w.input_with(mut s, .Activate { id: listed("*own") }, draw, on)
+    let w = scene(s)
+    assert w.rect_of(listed("session-n0")).is_none() && w.rect_of(listed("session-b")).is_some()
+    // Search still finds it.
+    s.query.set("first")
+    assert s.found().len() == 1 && s.found()[0].note == "No project · archived"
+}
+
+test "a project can be named and taken off the list, and comes back when the person works in it" {
+    let s = sample()
+    s.place = ""
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Manage(.RenameProject("/two")), mut cmds)
+    let .Some(a) = s.ask.clone() else { assert false; return }
+    assert a.field.value == "two"
+    s.put(a, "Deux")
+    update(mut s, .Ask(.Yes), mut cmds)
+    assert s.project_name("/two") == "Deux" && s.place_of(s.sessions[1]) == "Deux"
+    update(mut s, .Manage(.RemoveProject("/two")), mut cmds)
+    assert s.projects().is_empty() && s.toast.is_some()
+    let _ = scene(s)
+    update(mut s, .NewIn("/two"), mut cmds)
+    assert s.projects() == ["/two"] && s.side.hidden.is_empty()
+}
+
+test "deleting asks first, and what was deleted comes back with one click" {
+    let s = sample()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Manage(.AskTrash("a")), mut cmds)
+    assert s.over is .Ask && s.todo.is_empty()
+    update(mut s, .Ask(.Yes), mut cmds)
+    assert s.todo.len() == 1 && s.todo[0] is .ToTrash(id) && id == "a"
+    s.say("Moved to the trash", "Undo", .Some(.Restore("a")))
+    let w = scene(s)
+    w.input_with(mut s, .Activate { id: ui.key("root").child("toast").child("box").child("act") }, draw, on)
+    assert s.toast.is_none() && s.todo[1] is .Restore(id) && id == "a"
+}
+
+test "pins, archives and names are kept, and a branch keeps the workspace that it shares" {
+    provide { std.sys.Host, http.tls.Live, http.DnsLookup } {
+        let t = std.test.TempDir.with_prefix("manage")?
+        defer std.test.TempDir.close_quiet(move t)
+        let home = agent.native("${t.path()}/home")
+        let s = State { home: home.clone() }
+        let one = create_session(home, "", "One", Settings {}, .Null)?
+        let id = one.id.clone()
+        do_manage(mut s, .Flag { id: id.clone(), name: "pinned", on: true })?
+        assert s.sessions[0].pinned && s.toast is .Some(a) && a.msg.is_none()
+        do_manage(mut s, .Flag { id: id.clone(), name: "archived", on: true })?
+        assert s.sessions[0].archived && !s.sessions[0].pinned && s.toast is .Some(b) && b.act == "Undo"
+        do_manage(mut s, .Name { id: id.clone(), title: "Uno" })?
+        assert s.sessions[0].title == "Uno"
+        s.side.unread = [id.clone()]
+        do_manage(mut s, .SaveSide)?
+        assert load_side(home).unread == [id.clone()] && load_side("$home/none").unread.is_empty()
+
+        let made = branch(home, Job { chore: .Branch, folder: one.folder.clone(), session: id.clone() })?
+        assert !made.problem.is_empty()
+        std.sys.Fs.make_dir_all("${session_dir(home, id)}/log")?
+        std.sys.write_text("${session_dir(home, id)}/log/journal.jsonl",
+            "{\"kind\": \"user\", \"text\": \"Hi\"}\n{\"kind\": \"assistant\", \"text\": \"Hello\"}\n")?
+        let made = branch(home, Job { chore: .Branch, folder: one.folder.clone(), session: id.clone() })?
+        assert made.problem.is_empty()
+        let all = sessions(home)
+        assert all.len() == 2 && all.all({ x => x.own && x.folder == one.folder })
+        for x in all { if x.id != id { assert x.title == "Uno (branch)" && !x.archived } }
+        move_session(home, id, "sessions", "trash")?
+        delete_session(home, id)?
+        assert std.sys.Fs.exists(one.folder)?
+        move_session(home, made.text, "sessions", "trash")?
+        delete_session(home, made.text)?
+        assert !(std.sys.Fs.exists(one.folder)?)
+    }
+}
+
+test "a conversation is written as Markdown, without what going back took away" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("export")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir = agent.native(t.path())
+        std.sys.Fs.make_dir_all("$dir/log/outputs")?
+        let lines = std.text.join(["line $i" for i in 0..70], "\n")
+        std.sys.write_text("$dir/log/outputs/t001_c1.txt", "$$ seq 70\n$lines\n")?
+        std.sys.write_text("$dir/log/journal.jsonl", std.text.join([
+            "{\"kind\": \"user\", \"turn\": 1, \"text\": \"Old\"}",
+            "{\"kind\": \"rewind\", \"users\": 0}",
+            "{\"kind\": \"user\", \"turn\": 1, \"text\": \"Count\"}",
+            "{\"kind\": \"tool_call\", \"turn\": 1, \"tool\": \"bash\", \"args\": \"{\\\"command\\\": \\\"seq 70\\\"}\"}",
+            "{\"kind\": \"tool_result\", \"turn\": 1, \"tool\": \"bash\", \"exit_code\": 0, \"duration_s\": 0.2}",
+            "{\"kind\": \"assistant\", \"turn\": 1, \"text\": \"Done.\"}",
+        ], "\n"))?
+        let text = as_markdown(dir, Session { id: "s", title: "Counting", folder: "/w", model: "m" })
+        assert text.starts_with("# Counting\n") && !text.contains("Old")
+        assert text.contains("## You\n\nCount\n\n````console\n$$ seq 70\nline 0\n")
+        assert text.contains("line 29\n… 10 lines …\nline 40\n")
+        assert text.contains("line 69\n[exit 0, 0.2s]\n````\n\n## Model\n\nDone.\n")
+        assert file_name("a/b: c?") == "a-b- c-" && file_name("..") == "Conversation" && file_name("Été") == "Été"
+    }
+}

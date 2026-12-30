@@ -1,0 +1,142 @@
+/// Writes a conversation to a file for other people to read: everything that was said and run, without what going back
+/// took away.
+namespace bloodyhands
+
+/// At most this many lines of a command's output are written, from its start and its end.
+const EXPORT_LINES: u64 = 60
+
+/// The journal's records, without those that going back took away.
+pub fn kept_records(dir: str) -> Vec<std.json.Value> needs { std.sys.Fs } {
+    let raw = agent.read_optional("$dir/log/journal.jsonl") catch { std.sys.IoError { .. } => return [] }
+    let out: Vec<std.json.Value> = []
+    let starts: Vec<u64> = []
+    for line in (raw ?? "").lines() {
+        let r = std.json.Value.parse(line) ?? .Null
+        match agent.field(r, "kind") {
+            "user" => {
+                if begins_turn(r) { starts.push(out.len()) }
+                out.push(r)
+            },
+            "rewind" => {
+                let n = agent.whole(r, "users")
+                if n < starts.len() {
+                    out = out.slice(0, starts[n])
+                    starts = starts.slice(0, n)
+                }
+            },
+            _ => out.push(r),
+        }
+    }
+    out
+}
+
+/// The whole conversation as Markdown, as FreeHand writes it.
+pub fn as_markdown(dir: str, x: Session) -> str needs { std.sys.Clock, std.sys.Fs } {
+    let meta = json_at("$dir/.state/meta.json")
+    let provider = agent.field(json_at("$dir/config.json"), "provider")
+    let service = if provider.is_empty() { "openai-responses" } else { provider }
+    let out: Vec<str> = ["# ${x.label()}", "", "BloodyHands session `${x.id}` · ${x.folder} · $service ${x.model}", ""]
+    let fence = "````"
+    let open = false
+    let (turn, k) = (0u64, 0u64)
+    let command = ""
+    for r in kept_records(dir) {
+        let kind = agent.field(r, "kind")
+        let here = agent.whole(r, "turn")
+        if here != turn { turn = here; k = 0 }
+        if open && "user assistant tool_call transcript_edit interrupt".split(" ").contains(kind) {
+            out.push("$fence\n")
+            open = false
+        }
+        match kind.clone() {
+            "user" => {
+                let waited = agent.truthy(agent.child(r, "queued"))
+                let queued = if waited { " (queued while the model worked)" } else { "" }
+                out.push("## You$queued\n\n${without_context(agent.field(r, "text"))}\n")
+            },
+            "assistant" => {
+                let said = agent.field(r, "text")
+                if !said.is_empty() { out.push("## Model\n\n$said\n") }
+            },
+            "tool_call" => {
+                k += 1
+                let args = std.json.Value.parse(agent.field(r, "args")) ?? .Null
+                command = agent.field(args, "command")
+                if command.is_empty() { out.push("`${agent.field(r, "tool")}` ${agent.field(r, "args")}\n") } else {
+                    out.push("${fence}console\n$$ $command")
+                    open = true
+                }
+            },
+            "tool_result" => {
+                if !open { out.push("${fence}console") }
+                let path = "$dir/log/outputs/${output_name(turn, k)}.txt"
+                let raw = agent.unix_lines((agent.read_optional(path) catch { std.sys.IoError { .. } => .None }) ?? "")
+                let prefix = "$$ $command\n"
+                if raw.starts_with(prefix) { raw = raw[prefix.len()..].clone() }
+                let lines = raw.trim_end().lines()
+                if lines.len() > EXPORT_LINES {
+                    let half = EXPORT_LINES / 2
+                    out.push(std.text.join(lines.slice(0, half), "\n"))
+                    out.push("… ${lines.len() - EXPORT_LINES} lines …")
+                    out.push(std.text.join(lines.slice(lines.len() - half, lines.len()), "\n"))
+                } else if !lines.is_empty() { out.push(std.text.join(lines, "\n")) }
+                let ended = if agent.truthy(agent.child(r, "killed")) { "killed (timeout)" } else {
+                    "exit ${agent.child(r, "exit_code").encode()}"
+                }
+                out.push("[$ended, ${agent.fixed(agent.real(r, "duration_s"), 1)}s]\n$fence\n")
+                open = false
+            },
+            "transcript_edit" => {
+                let seen = agent.whole(r, "viewed")
+                if seen > 0 { out.push("> ◉ The model viewed ${image_count(seen)}\n") } else {
+                    let who = if agent.field(r, "when") == "between turns" { "You" } else { "The model" }
+                    out.push("> ↺ $who edited the context: ${edit_note(r)}\n")
+                }
+            },
+            "interrupt" => out.push("> ⏹ interrupted\n"),
+            _ => (),
+        }
+    }
+    if open { out.push("$fence\n") }
+    out.push("---\n\n${totals(meta, x)}\n")
+    std.text.join(out, "\n")
+}
+
+/// What the conversation used, in one line.
+pub fn totals(meta: std.json.Value, x: Session) -> str {
+    let sent = agent.whole(meta, "input_tokens")
+    let cached = if sent > 0 { agent.whole(meta, "cached_tokens") * 100 / sent } else { 0 }
+    let price = if x.cost is .Some(usd) { "$$${agent.fixed(usd, 2)} at API prices" } else { "cost unknown" }
+    let calls = "${agent.whole(meta, "model_calls")} model calls · ${agent.whole(meta, "tool_calls")} tool calls"
+    let out = agent.whole(meta, "output_tokens")
+    "$calls · input ${agent.grouped(sent)} tokens ($cached% cached) · output ${agent.grouped(out)} · $price"
+}
+
+/// A title as the name of a file, on any system.
+pub fn file_name(title: str) -> str {
+    let out = agent.head(title, 60).replace("\n", " ").replace("\t", " ")
+    for bad in ["/", "\\", ":", "*", "?", "\"", "<", ">", "|"] { out = out.replace(bad, "-") }
+    let name = out.trim()
+    while name.starts_with(".") || name.starts_with("-") { name = name[1..].trim() }
+    while name.ends_with(".") { name = name[0..name.len() - 1].trim() }
+    if name.is_empty() { "Conversation" } else { name }
+}
+
+/// Writes the conversation to the person's downloads, or to their own folder without one, and returns the file's path.
+pub fn export_session(home: str, x: Session, page: bool) -> str needs { Files } fails { std.sys.IoError } {
+    let dir = session_dir(home, x.id)
+    let text = as_markdown(dir, x)
+    let base = std.sys.home_dir() ?? home
+    let downloads = agent.join(base, "Downloads")
+    let to = if std.sys.Fs.exists(downloads)? { downloads } else { base }
+    let end = if page { "html" } else { "md" }
+    let name = file_name(x.label())
+    let path = agent.join(to, "$name.$end")
+    let n: u64 = 2
+    while std.sys.Fs.exists(path)? {
+        path = agent.join(to, "$name ($n).$end")
+        n += 1
+    }
+    std.sys.write_text(path, text)?
+    path
+}

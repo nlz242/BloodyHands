@@ -1,7 +1,12 @@
 /// Questions before what cannot simply be done again: a confirmation, a name to type, and going back to a message.
 namespace bloodyhands
 
-pub enum Then { Git(gitflow.Request), Undo, Revert(str) }
+pub enum Then {
+    Git(gitflow.Request), Undo, Revert(str)
+    /// The title of a conversation, and the name of a project.
+    Title(str), Project(str)
+    Trash(str)
+}
 
 /// One question. With a `hint` it has a box to type in, whose text goes to the part of the request that `into` names.
 pub struct Ask {
@@ -64,6 +69,9 @@ pub fn State.on_ask(mut s: State, move m: AskMsg) {
             match a.then {
                 .Undo => s.review_job(.Undo, ""),
                 .Revert(path) => s.review_job(.Revert, path),
+                .Title(id) => s.todo.push(.Manage(.Name { id: id.clone(), title: typed })),
+                .Project(path) => s.renamed_project(path, typed),
+                .Trash(id) => s.discard(id),
                 .Git(asked) => {
                     let r = asked.clone()
                     if !a.hint.is_empty() {

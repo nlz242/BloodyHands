@@ -4,7 +4,7 @@ namespace bloodyhands
 
 /// What is open on top of the conversation.
 @derive(Copy, Eq)
-pub enum Over { None, Search, Models, Places, Menu, Settings, Trust, Ask, Back, GitMenu }
+pub enum Over { None, Search, Models, Places, Menu, Settings, Trust, Ask, Back, GitMenu, Row }
 
 @derive(Copy, Eq)
 pub enum Section {
@@ -12,7 +12,7 @@ pub enum Section {
 }
 
 @derive(Copy, Eq)
-pub enum Shown { Running, Failed, All }
+pub enum Shown { Running, Unread, Failed, All }
 
 pub enum Msg {
     Tick
@@ -86,6 +86,9 @@ pub enum Msg {
     ToTrash(str)
     Restore(str)
     Delete(str)
+    Manage(ManageMsg)
+    /// The button of the word at the bottom of the window.
+    ToastAct
 }
 
 pub enum Task {
@@ -100,7 +103,7 @@ pub enum Task {
     ChooseFiles
     /// Takes files or a picture from the clipboard.
     PasteFiles
-    Stop
+    Stop(str)
     SaveLook
     Use { model: str, effort: str }
     OpenFolder(str)
@@ -128,6 +131,7 @@ pub enum Task {
     SaveSummaries(std.json.Value)
     Server(ServerTask)
     Link(LinkTask)
+    Manage(ManageTask)
 }
 
 pub struct State {
@@ -156,6 +160,15 @@ pub struct State {
     /// How many jobs with Git and checkpoints are under way.
     pub jobs: u64 = 0,
     pub showing: Shown = .Running,
+    pub side: Side = Side {},
+    /// The sections of the sidebar that list everything.
+    pub wide: Vec<str> = [],
+    /// The conversation whose menu is open, or "project:" and a folder; and where its row is, once that is known.
+    pub menu_of: str = "",
+    pub menu_y: Option<f32> = .None,
+    pub menu_more: bool = false,
+    pub toast: Option<Toast> = .None,
+    pub toasts: u64 = 0,
     /// The time, in seconds since 1970, for the ages in the lists.
     pub now: i64 = 0,
     pub sessions: Vec<Session> = [],
@@ -236,7 +249,11 @@ pub fn State.active(s: State) -> Settings { if s.current.is_empty() { s.settings
 /// The folders that conversations worked in, the latest first, without the workspaces that the app made.
 pub fn State.projects(s: State) -> Vec<str> {
     let out: Vec<str> = []
-    for x in s.sessions { if !x.own && !out.contains(x.folder) { out.push(x.folder.clone()) } }
+    for x in s.sessions {
+        if !x.own && !x.archived && !out.contains(x.folder) && !s.side.hidden.contains(x.folder) {
+            out.push(x.folder.clone())
+        }
+    }
     if !s.place.is_empty() && !out.contains(s.place) { out.push(s.place.clone()) }
     out
 }
@@ -253,11 +270,12 @@ pub struct Found { pub group: str, pub title: str, pub note: str, pub msg: Msg }
 pub fn State.found(s: State) -> Vec<Found> {
     let all: Vec<Found> = []
     for x in s.sessions {
-        let note = if x.own { "No project" } else { folder_name(x.folder) }
+        let place = s.place_of(x)
+        let note = if x.archived { "$place · archived" } else { place }
         all.push(Found { group: "Sessions", title: x.label(), note, msg: .Open(x.id.clone()) })
     }
     for p in s.projects() {
-        all.push(Found { group: "Projects", title: folder_name(p), note: p.clone(), msg: .NewIn(p.clone()) })
+        all.push(Found { group: "Projects", title: s.project_name(p), note: p.clone(), msg: .NewIn(p.clone()) })
     }
     let act = "Actions"
     all.push(Found { group: act.clone(), title: "New conversation", note: "Start without a project", msg: .NewIn("") })
@@ -305,6 +323,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .NewIn(folder) => s.start_new(folder, mut cmds),
         .Open(id) => {
             s.over = .None
+            s.set_unread(id, false)
             s.turn_to(id)
             s.reset_view()
             s.todo.push(.Load)
@@ -374,6 +393,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ChooseFolder => s.todo.push(.ChooseFolder),
         .UseFolder => if !s.folder.value.trim().is_empty() {
             s.place = s.folder.value.trim()
+            s.bring_back(s.place.clone())
             s.over = .None
             cmds.focus(draft_id())
         },
@@ -396,7 +416,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Stop => {
             if !s.is_working() || s.stopping.contains(s.current) { return }
             s.stopping.push(s.current.clone())
-            s.todo.push(.Stop)
+            s.todo.push(.Stop(s.current.clone()))
         },
         .Link(m) => s.on_link(move m, mut cmds),
         .Toggle(id) => {
@@ -418,7 +438,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.over = if s.over is .Places { .None } else { .Places }
             s.folder.set("")
         },
-        .Menu => s.over = if s.over is .Menu { .None } else { .Menu },
+        .Menu => {
+            s.over = if s.over is .Menu { .None } else { .Menu }
+            s.menu_more = false
+        },
         .Close => {
             // What a page of the settings said is not about the conversation.
             if s.over is .Settings { s.notice = "" }
@@ -496,16 +519,15 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.todo.push(.OpenFolder(path))
         },
         .ToTrash(id) => {
-            s.over = .None
-            if s.working.contains(id) { s.notice = "Stop this conversation before you delete it."; return }
-            if s.terms.running(id) > 0 {
-                s.notice = "Close this conversation's terminals before you delete it."
-                return
-            }
-            s.terms.forget(id)
-            s.todo.push(.ToTrash(id))
+            s.discard(id)
         },
         .Restore(id) => s.todo.push(.Restore(id)),
+        .Manage(m) => s.on_manage(move m, mut cmds),
+        .ToastAct => {
+            let .Some(t) = s.toast.clone() else { return }
+            s.toast = .None
+            if t.msg.clone() is .Some(m) { update(mut s, m.clone(), mut cmds) }
+        },
         // Deleting for good cannot be undone, so it takes a second click.
         .Delete(id) => if s.doomed == id { s.todo.push(.Delete(id)) } else { s.doomed = id },
     }
@@ -542,15 +564,23 @@ priv fn State.own_command(mut s: State, message: str, mut cmds: ui.Cmds<Msg>) ->
         "diff" => .Review(.Turn { commit: "", to: "" }),
         "undo" => .Review(.Undo),
         "rewind" => {
-            let last: Option<u64> = .None
-            for e in s.entries { if e is .User { n, .. } && n.is_some() { last = n } }
-            let .Some(n) = last else { return false }
+            let .Some(n) = s.last_message() else { return false }
             .Ask(.Back(n))
         },
-        "copy" => {
-            let last = ""
-            for e in s.entries { if e is .Reply { text, .. } { last = text.clone() } }
-            .Copy(last)
+        "copy" => .Copy(s.last_reply()),
+        "login" => .Settings(.Models),
+        "rename" | "pin" | "archive" | "export" => {
+            let .Some(x) = s.open() else {
+                s.notice = "There is no conversation yet."
+                return true
+            }
+            let id = x.id.clone()
+            match name {
+                "rename" => .Manage(.Rename(id)),
+                "pin" => .Manage(.Flag { id, name: "pinned", on: !x.pinned }),
+                "archive" => .Manage(.Flag { id, name: "archived", on: !x.archived }),
+                _ => .Manage(.Export { id, page: false }),
+            }
         },
         _ => return false,
     }
@@ -563,6 +593,7 @@ priv fn State.start_new(mut s: State, folder: str, mut cmds: ui.Cmds<Msg>) {
     s.over = .None
     s.turn_to("")
     s.place = folder.clone()
+    s.bring_back(folder)
     s.reset_view()
     cmds.focus(draft_id())
 }

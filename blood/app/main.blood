@@ -36,6 +36,7 @@ priv fn window() -> u8 needs { Files, pty.PtySys, std.os.Libc, std.sys.Stdio, ui
                 sh.every("tick", std.time.millis(150), .Tick)
             }
             if !s.greeted { sh.every("greet", std.time.millis(1), .Greet) }
+            if s.toast is .Some(t) { sh.every("toast-${t.n}", std.time.seconds(6), .Manage(.Untoast)) }
             sh.every("minute", std.time.seconds(60), .Minute)
         },
         { _w, s, mut v => draw(s, mut v) },
@@ -60,6 +61,7 @@ priv fn window() -> u8 needs { Files, pty.PtySys, std.os.Libc, std.sys.Stdio, ui
         }
         serve_terminals(mut r, mut s, mut shells)
         last = follow(mut r, mut s, last)
+        if s.over is .Row && s.menu_y.is_none() { place_row_menu(mut r, mut s) }
         if s.links.reveal { show_picked(mut r, mut s) }
     }
     // Without a window nobody can see or stop what the agent does.
@@ -95,6 +97,17 @@ priv fn use_clipboard(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) need
         }
         r.restore_slot(ix, slot)
     }
+}
+
+/// Finds the row of the sidebar that a menu was opened from.
+priv fn place_row_menu(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) {
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return }
+    let .Some(slot) = r.take_slot(ix) else { return }
+    s.menu_y = .Some(160.0)
+    for id in s.menu_row() { if slot.session.scene.rect_of(id) is .Some(at) { s.menu_y = .Some(at.y + 4.0); break } }
+    slot.session.invalidate()
+    r.wake_now()
+    r.restore_slot(ix, move slot)
 }
 
 /// Scrolls the model menu to the line that the arrow keys reached.

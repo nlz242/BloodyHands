@@ -1,0 +1,416 @@
+/// What can be done with a conversation or a project from the sidebar: naming, pinning, archiving, marking as unread,
+/// branching and exporting. What only concerns the list, and not the conversation, is kept in sidebar.json.
+namespace bloodyhands
+
+pub enum ManageMsg {
+    /// Opens the menu of a row of the sidebar.
+    Row(str)
+    ProjectRow(str)
+    /// The second page of a conversation's menu.
+    More
+    Rename(str)
+    Flag { id: str, name: str, on: bool }
+    Unread(str)
+    Read(str)
+    /// Asks before a conversation goes to the trash.
+    AskTrash(str)
+    Export { id: str, page: bool }
+    /// A new conversation that holds this one up to the reply to message `n`.
+    Branch(u64)
+    /// Folds a project or a section, or shows what is in it.
+    Fold(str)
+    /// Lists every conversation of a section, and not only the latest.
+    All(str)
+    RenameProject(str)
+    RemoveProject(str)
+    Stop(str)
+    Untoast
+}
+
+pub enum ManageTask {
+    SaveSide
+    Flag { id: str, name: str, on: bool }
+    Name { id: str, title: str }
+    Export { id: str, page: bool }
+    /// Opens a conversation that was just made.
+    Show(str)
+}
+
+/// What the sidebar remembers.
+@derive(std.Json)
+pub struct Side {
+    /// Conversations that finished while another one was in view, or that the person marked.
+    pub unread: Vec<str> = [],
+    pub folded: Vec<str> = [],
+    /// Projects that were taken off the list. Working in one brings it back.
+    pub hidden: Vec<str> = [],
+    pub names: Vec<Named> = [],
+}
+
+/// A project's name, where the person gave it one.
+@derive(std.Json)
+pub struct Named { pub path: str, pub name: str }
+
+/// A word at the bottom of the window about what was just done, with a way back where there is one.
+pub struct Toast { pub n: u64, pub text: str, pub act: str = "", pub msg: Option<Msg> = .None }
+
+/// How many conversations a section lists until all are asked for.
+pub const RECENT: u64 = 8
+
+pub fn load_side(home: str) -> Side needs { std.sys.Fs } {
+    let raw = agent.read_optional("$home/sidebar.json") catch { std.sys.IoError { .. } => .None }
+    std.json.decode<Side>(raw ?? "{}") catch { std.json.Bad { .. } => Side {} }
+}
+
+pub fn State.say(mut s: State, text: str, act: str = "", msg: Option<Msg> = .None) {
+    s.toasts += 1
+    s.toast = .Some(Toast { n: s.toasts, text: text.clone(), act: act.clone(), msg: msg.clone() })
+}
+
+pub fn State.project_name(s: State, path: str) -> str {
+    for x in s.side.names { if x.path == path { return x.name.clone() } }
+    folder_name(path)
+}
+
+/// Where a conversation is, as the lists say it.
+pub fn State.place_of(s: State, x: Session) -> str { if x.own { "No project" } else { s.project_name(x.folder) } }
+
+pub fn State.session(s: State, id: str) -> Option<Session> {
+    for x in s.sessions { if x.id == id { return .Some(x.clone()) } }
+    .None
+}
+
+pub fn State.is_unread(s: State, id: str) -> bool { s.side.unread.contains(id) && !s.working.contains(id) }
+
+/// Whether something was left in a conversation's message box.
+pub fn State.has_draft(s: State, id: str) -> bool { id != s.current && s.drafts.any({ d => d.id == id }) }
+
+pub fn State.set_unread(mut s: State, id: str, unread: bool) {
+    if s.side.unread.contains(id) == unread { return }
+    if unread { s.side.unread.push(id.clone()) } else { s.side.unread = without(s.side.unread, id) }
+    s.todo.push(.Manage(.SaveSide))
+}
+
+priv fn without(all: Vec<str>, one: str) -> Vec<str> { [x.clone() for x in all if x != one] }
+
+/// Whether a folder's conversations are listed again, because the person works in it.
+pub fn State.bring_back(mut s: State, path: str) {
+    if !s.side.hidden.contains(path) { return }
+    s.side.hidden = without(s.side.hidden, path)
+    s.todo.push(.Manage(.SaveSide))
+}
+
+pub fn State.on_manage(mut s: State, move m: ManageMsg, mut cmds: ui.Cmds<Msg>) {
+    match move m {
+        .Row(id) => s.open_row_menu(id),
+        .ProjectRow(path) => s.open_row_menu("project:$path"),
+        .More => s.menu_more = true,
+        .Rename(id) => {
+            let .Some(x) = s.session(id) else { return }
+            s.put(Ask { title: "Rename", text: "A title for this conversation.", hint: "Title", button: "Rename",
+                then: .Title(id.clone()) }, x.title)
+            s.focus_question(mut cmds)
+        },
+        .RenameProject(path) => {
+            s.put(Ask { title: "Rename", text: "A name for this project. Its folder keeps its own.", hint: "Name",
+                button: "Rename", then: .Project(path.clone()) }, s.project_name(path))
+            s.focus_question(mut cmds)
+        },
+        .RemoveProject(path) => {
+            s.over = .None
+            s.side.hidden = without(s.side.hidden, path)
+            s.side.hidden.push(path.clone())
+            if s.place == path { s.place = "" }
+            s.todo.push(.Manage(.SaveSide))
+            s.say("Removed from the sidebar. Its conversations and files stay.")
+        },
+        .Flag { id, name, on } => {
+            s.over = .None
+            s.todo.push(.Manage(.Flag { id, name, on }))
+        },
+        .Unread(id) => {
+            s.over = .None
+            s.set_unread(id, true)
+        },
+        .Read(id) => s.set_unread(id, false),
+        .AskTrash(id) => {
+            let .Some(x) = s.session(id) else { return }
+            if s.cannot_leave(id) { return }
+            s.put(Ask { title: "Delete this conversation?", button: "Delete", danger: true, then: .Trash(id),
+                text: agent.joined(["“${x.label()}” moves to the trash, where it can be restored. The files that it ",
+                    "changed stay as they are."]) })
+        },
+        .Export { id, page } => {
+            s.over = .None
+            s.todo.push(.Manage(.Export { id, page }))
+        },
+        .Branch(n) => {
+            if s.is_working() { s.notice = "This waits until the model is done."; return }
+            s.todo.push(.Job(Job { chore: .Branch, folder: s.work_folder(), session: s.current.clone(), n }))
+        },
+        .Fold(key) => {
+            if s.side.folded.contains(key) { s.side.folded = without(s.side.folded, key) } else {
+                s.side.folded.push(key)
+            }
+            s.todo.push(.Manage(.SaveSide))
+        },
+        .All(key) => if s.wide.contains(key) { s.wide = without(s.wide, key) } else { s.wide.push(key) },
+        .Stop(id) => if s.working.contains(id) && !s.stopping.contains(id) {
+            s.stopping.push(id.clone())
+            s.todo.push(.Stop(id))
+        },
+        .Untoast => s.toast = .None,
+    }
+}
+
+priv fn State.open_row_menu(mut s: State, of: str) {
+    s.over = .Row
+    s.menu_of = of.clone()
+    s.menu_more = false
+    s.menu_y = .None
+}
+
+/// Says why a conversation cannot go away now, if it cannot.
+pub fn State.cannot_leave(mut s: State, id: str) -> bool {
+    if s.working.contains(id) {
+        s.over = .None
+        s.notice = "Stop this conversation before you delete it."
+        return true
+    }
+    if s.terms.running(id) > 0 {
+        s.over = .None
+        s.notice = "Close this conversation's terminals before you delete it."
+        return true
+    }
+    false
+}
+
+/// Moves a conversation to the trash.
+pub fn State.discard(mut s: State, id: str) {
+    s.over = .None
+    if s.cannot_leave(id) { return }
+    s.terms.forget(id)
+    s.todo.push(.ToTrash(id.clone()))
+}
+
+/// The names that the person typed: of a conversation, or of a project.
+pub fn State.renamed_project(mut s: State, path: str, name: str) {
+    let names: Vec<Named> = [Named { path: x.path.clone(), name: x.name.clone() } for x in s.side.names
+        if x.path != path]
+    if name != folder_name(path) { names.push(Named { path: path.clone(), name: name.clone() }) }
+    s.side.names = names
+    s.todo.push(.Manage(.SaveSide))
+}
+
+pub fn do_manage(mut s: State, t: ManageTask) needs { Files } fails { std.sys.IoError } {
+    match t {
+        .SaveSide => std.sys.Fs.write_atomic("${s.home}/sidebar.json",
+            std.bytes.of_str("${std.json.encode(s.side)}\n"))?,
+        .Flag { id, name, on } => {
+            flag_session(s.home, id, name, on)?
+            refresh(mut s)
+            let pin = name == "pinned"
+            let said = if pin { if on { "Pinned to the top of the list" } else { "Unpinned" } } else {
+                if on { "Archived: out of the list, and found by search" } else { "Back in the list" }
+            }
+            let undo: Option<Msg> = if !pin && on {
+                .Some(.Manage(.Flag { id: id.clone(), name: name.clone(), on: false }))
+            } else { .None }
+            s.say(said, if undo.is_some() { "Undo" } else { "" }, undo)
+        },
+        .Name { id, title } => {
+            name_session(s.home, id, title)?
+            refresh(mut s)
+        },
+        .Show(id) => {
+            s.turn_to(id)
+            s.reset_view()
+            s.todo.push(.Load)
+            s.say("A new conversation, up to this reply")
+        },
+        .Export { id, page } => {
+            let .Some(x) = s.session(id) else { return }
+            let path = export_session(s.home, x, page)?
+            let folder = agent.parent(path)
+            s.say("Saved as ${folder_name(path)} in ${folder_name(folder)}", "Show", .Some(.OpenFolder(folder)))
+        },
+    }
+}
+
+/// Pins or archives a conversation, or takes that back.
+pub fn flag_session(home: str, id: str, name: str, on: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "${session_dir(home, id)}/session.json"
+    let info = json_at(path)
+    if !info.is_object() { return }
+    agent.put(mut info, name, agent.flag(on))
+    // An archived conversation is out of the list, so its pin goes too.
+    if name == "archived" && on { agent.put(mut info, "pinned", agent.flag(false)) }
+    let _ = agent.write_json(path, info)?
+}
+
+// ---- the menus
+
+pub fn session_menu(s: State, x: Session, header: bool, k: Look, mut v: ui.View<Msg>) {
+    let id = x.id.clone()
+    if s.menu_more {
+        if header {
+            choice_row(mut v, 10, "", "Look inside the model's context", "", false, k, .Panel(.Context))
+            choice_row(mut v, 11, "", "Copy last reply", "", false, k, .Copy(s.last_reply()))
+            if s.last_message() is .Some(n) && !s.is_working() {
+                choice_row(mut v, 12, "", "Go back to a message", "", false, k, .Ask(.Back(n)))
+            }
+        }
+        choice_row(mut v, 13, "", "Open folder", "", false, k, .OpenFolder(x.folder.clone()))
+        choice_row(mut v, 14, "", "Copy folder path", "", false, k, .Copy(x.folder.clone()))
+        choice_row(mut v, 16, "", "Export as Markdown", "", false, k, .Manage(.Export { id: id.clone(), page: false }))
+        return
+    }
+    choice_row(mut v, 0, "", "Rename", "", false, k, .Manage(.Rename(id.clone())))
+    if !x.archived {
+        choice_row(mut v, 1, "", if x.pinned { "Unpin" } else { "Pin to the top" }, "", false, k,
+            .Manage(.Flag { id: id.clone(), name: "pinned", on: !x.pinned }))
+        if !s.working.contains(id) && !s.is_unread(id) {
+            choice_row(mut v, 2, "", "Mark as unread", "", false, k, .Manage(.Unread(id.clone())))
+        }
+    }
+    choice_row(mut v, 3, "", if x.archived { "Unarchive" } else { "Archive" }, "", false, k,
+        .Manage(.Flag { id: id.clone(), name: "archived", on: !x.archived }))
+    choice_row(mut v, 4, "", "More actions…", "", false, k, .Manage(.More))
+    line(mut v, "line", k)
+    choice_row(mut v, 5, "", "Delete", "", false, k, .Manage(.AskTrash(id.clone())))
+}
+
+priv fn project_menu(s: State, path: str, k: Look, mut v: ui.View<Msg>) {
+    choice_row(mut v, 0, "", "New conversation here", "", false, k, .NewIn(path.clone()))
+    choice_row(mut v, 1, "", "Rename", "", false, k, .Manage(.RenameProject(path.clone())))
+    choice_row(mut v, 2, "", "Open folder", "", false, k, .OpenFolder(path.clone()))
+    choice_row(mut v, 3, "", "Copy folder path", "", false, k, .Copy(path.clone()))
+    line(mut v, "line", k)
+    choice_row(mut v, 4, "", "Remove from the sidebar", "", false, k, .Manage(.RemoveProject(path.clone())))
+}
+
+/// The menu of a row of the sidebar, beside it. main finds the row's place, so it draws a frame later.
+pub fn row_menu(s: State, k: Look, mut v: ui.View<Msg>) {
+    let .Some(y) = s.menu_y else { return }
+    // Seven rows at most: near the bottom the menu stands higher than its row.
+    let high: f32 = 7.0 * 34.0 + 13.0
+    let top = if y + high + 12.0 > v.height() { v.height() - high - 12.0 } else { y }
+    let b = ui.Box { w: .Fixed(232.0), pad: ui.Insets.all(6.0) }
+    over(mut v, "row-menu", SIDE_W - 44.0, top, false, b, k, .None) { mut v =>
+        if s.menu_of.starts_with("project:") { project_menu(s, s.menu_of["project:".len()..], k, mut v); return }
+        if s.session(s.menu_of) is .Some(x) { session_menu(s, x, false, k, mut v) }
+    }
+}
+
+/// The row that the open menu belongs to. A pinned conversation has two; its first is used.
+pub fn State.menu_row(s: State) -> Vec<ui.Id> {
+    let list = ui.key("root").child("app").child("side").child("sessions")
+    [list.child("pinned-${s.menu_of}"), list.child("session-${s.menu_of}"), list.child(s.menu_of)]
+}
+
+pub fn toast_line(s: State, k: Look, mut v: ui.View<Msg>) {
+    let .Some(t) = s.toast else { return }
+    v.col("toast", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        v.spacer("above", .Fixed(1.0), .Fill)
+        let st = v.style(ui.Style { overlay: true, blocks_input: true, radius: 12.0, bg: .Some(k.p.raised),
+            border_w: 1.0, border: .Some(k.p.edge), shadow_blur: 24.0, shadow_dy: 10.0, shadow_alpha: 0.35,
+            pad: ui.Insets.xy(16.0, 0.0) })
+        v.row("box", ui.Box { w: .Hug, h: .Fixed(42.0), gap: 14.0, align: .Center, style: st }) { mut v =>
+            let text = if agent.char_count(t.text) > 90 { "${agent.head(t.text, 89)}…" } else { t.text.clone() }
+            v.text_box("text", text, .Hug, .Hug, k.t13)
+            v.describe_live_polite()
+            if t.msg is .Some(m) {
+                let act = v.style(ui.Style { radius: 6.0, hover_bg: .Some(k.p.hover), pad: ui.Insets.xy(8.0, 0.0) })
+                v.row("act", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, style: act }) { mut v =>
+                    v.on_click(.ToastAct)
+                    let _ = m
+                    v.text_box("label", t.act, .Hug, .Hug, k.t13_strong)
+                }
+            }
+        }
+        v.spacer("below", .Fixed(1.0), .Fixed(26.0))
+    }
+}
+
+pub fn State.last_reply(s: State) -> str {
+    let last = ""
+    for e in s.entries { if e is .Reply { text, .. } { last = text.clone() } }
+    last
+}
+
+/// The number of the last message that began a turn.
+pub fn State.last_message(s: State) -> Option<u64> {
+    let last: Option<u64> = .None
+    for e in s.entries { if e is .User { n, .. } && n.is_some() { last = n } }
+    last
+}
+
+/// The number of the message that the entry at `i` answers.
+pub fn State.message_at(s: State, i: u64) -> Option<u64> {
+    let last: Option<u64> = .None
+    for j in 0..i { if s.entries[j] is .User { n, .. } && n.is_some() { last = n } }
+    last
+}
+
+// ---- branching
+
+/// Copies a folder with what is in it, except the names in `skip`.
+priv fn copy_tree(from: str, to: str, skip: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(to)?
+    for e in std.sys.Fs.list(from)? {
+        if skip.contains(e.name) { continue }
+        let (a, b) = (agent.native("$from/${e.name}"), agent.native("$to/${e.name}"))
+        match std.sys.Fs.lstat(a)?.kind {
+            .Dir => copy_tree(a, b, [])?,
+            .File => { let _ = std.sys.Fs.copy_file(a, b)? },
+            _ => (),
+        }
+    }
+}
+
+/// Makes a conversation that holds another one up to the end of the turn that message `n` began. Both work in the same
+/// folder. Returns its id.
+pub fn branch(home: str, j: Job) -> Answer
+    needs { agent.Machine } fails { std.sys.IoError, agent.BadTranscript, agent.SessionBusy } {
+    let from = session_dir(home, j.session)
+    if busy(from) { fail agent.SessionBusy { home: from } }
+    let texts = began(from)
+    if j.n >= texts.len() { return refused("There is no such reply to branch from.") }
+    let id = new_id()?
+    let dir = session_dir(home, id)
+    // Only its meta says anything about the conversation. The rest is about processes.
+    copy_tree(from, dir, [".state"])?
+    std.sys.Fs.make_dir_all("$dir/.state")?
+    for name in ["meta.json", "transcript.last_good.json"] {
+        if std.sys.Fs.exists("$from/.state/$name")? {
+            let _ = std.sys.Fs.copy_file(agent.native("$from/.state/$name"), agent.native("$dir/.state/$name"))?
+        }
+    }
+    if j.n + 1 < texts.len() {
+        // What came after is taken back as going back to the next message would.
+        let next = j.n + 1
+        let all = asked(dir)
+        let at = record_of(all, texts.len(), next)
+        let record: Option<Asked> = if at is .Some(i) { .Some(all[i].clone()) } else { .None }
+        let nth: u64 = 0
+        for t in texts.slice(0, next) { if t.trim() == texts[next].trim() { nth += 1 } }
+        let a = agent.Agent.open(dir)?
+        let _ = a.start()?
+        let .Some(cut) = cut_point(a.items, record, texts[next], nth) else {
+            std.sys.Fs.remove_tree(dir)?
+            return refused(agent.joined(["A context edit took the next message out of the transcript, so the ",
+                "conversation cannot be cut after this reply."]))
+        }
+        a.rewind(cut, next)?
+        save_asked(dir, if at is .Some(i) { all.slice(0, i) } else { [] })?
+    }
+    let path = "$dir/session.json"
+    let info = json_at(path)
+    let title = agent.field(info, "title")
+    if title.is_empty() { title = "Untitled" }
+    agent.put(mut info, "id", agent.text(id))
+    agent.put(mut info, "title", agent.text(if title.ends_with("(branch)") { title } else { "$title (branch)" }))
+    for name in ["pinned", "archived"] { agent.put(mut info, name, agent.flag(false)) }
+    let _ = agent.write_json(path, info)?
+    Answer { text: id }
+}

@@ -18,6 +18,8 @@ pub enum Chore {
     Undo, Revert, PutBack,
     /// What going back to a message would do to the files, and doing it.
     Preview, Rewind,
+    /// Makes a conversation from another one, up to a reply.
+    Branch,
     /// Records the end of a turn whose process was ended before it could.
     Close,
 }
@@ -58,7 +60,7 @@ pub struct Answer {
     pub off: str = "",
     pub preview: Vec<gitflow.FileChange> = [],
     pub undone: Option<gitflow.Undone> = .None,
-    /// The message that the conversation went back to, for the box.
+    /// The message that the conversation went back to, for the box; or the id of a branch.
     pub text: str = "",
 }
 
@@ -138,6 +140,7 @@ pub fn carry_out(home: str, j: Job) -> Answer needs { agent.Machine } {
             .Undo | .Revert | .PutBack => files_back(home, j)?,
             .Preview => preview(home, j),
             .Rewind => rewind(home, j)?,
+            .Branch => branch(home, j)?,
             .Close => {
                 close_turn(session_dir(home, j.session), j.folder)
                 Answer {}

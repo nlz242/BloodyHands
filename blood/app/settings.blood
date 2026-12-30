@@ -263,7 +263,7 @@ priv fn trash(s: State, k: Look, mut v: ui.View<Msg>) {
             for i in 0..s.trash.len() {
                 let x = s.trash[i]
                 if i > 0 { line(mut v, "line-$i", k) }
-                let place = if x.own { "No project" } else { folder_name(x.folder) }
+                let place = s.place_of(x)
                 setting(mut v, "row-$i", x.label(), "$place · ${age(s.now, x.changed)}", k) { mut v =>
                     push_button(mut v, "restore", "Restore", .Quiet, k, .Restore(x.id.clone()))
                     let label = if s.doomed == x.id { "Click again to delete" } else { "Delete for good" }

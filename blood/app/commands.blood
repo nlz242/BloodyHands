@@ -8,11 +8,14 @@ pub enum Origin { App, Builtin, Skill, File }
 pub struct Slash { pub name: str, pub about: str, pub origin: Origin, pub path: str = "" }
 
 /// What the app does itself. A command file or a skill of the same name does not take its place.
-pub const APP_COMMANDS: [(str, str); 10] = [
+pub const APP_COMMANDS: [(str, str); 15] = [
     ("new", "start a new conversation"), ("model", "choose the model"), ("effort", "choose the reasoning effort"),
     ("copy", "copy the last reply"), ("skills", "your skills"), ("mcp", "your MCP servers"),
     ("settings", "open the settings"), ("context", "look inside the model's context"), ("help", "every shortcut"),
-    ("files", "the files of this conversation"),
+    ("files", "the files of this conversation"), ("rename", "give this conversation a title"),
+    ("pin", "pin this conversation to the top, or unpin it"),
+    ("archive", "archive this conversation; search still finds it"),
+    ("export", "save this conversation as a file"), ("login", "sign in, or add an API key"),
 ]
 
 priv fn init_text() -> str {
