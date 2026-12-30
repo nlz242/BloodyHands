@@ -51,7 +51,7 @@ priv fn over(mut v: ui.View<Msg>, key: str, x: f32, y: f32, up: bool, b: ui.Box,
 }
 
 /// A line of a menu. `sign` is an icon, or "" for none.
-priv fn choice_row(mut v: ui.View<Msg>, i: u64, sign: str, title: str, note: str, on: bool, k: Look, move msg: Msg) {
+pub fn choice_row(mut v: ui.View<Msg>, i: u64, sign: str, title: str, note: str, on: bool, k: Look, move msg: Msg) {
     own_row(mut v, i, sign, k.say(title), note, on, k, move msg)
 }
 

@@ -4,7 +4,7 @@ test "texts are found whole and with places in them" {
     let fr = place_of("fr")
     assert translated(fr, "New conversation") == "Nouvelle conversation"
     assert translated(fr, " New conversation ") == " Nouvelle conversation "
-    assert translated(fr, "3 files changed") == "Fichiers modifiés : 3"
+    assert translated(fr, "3 files changed") == "Fichiers modifiés\u{a0}: 3"
     // What is not in the lists, such as a title, stays; so does everything in English.
     assert translated(fr, "Teach the parser") == "Teach the parser"
     assert translated(place_of("en"), "New conversation") == "New conversation"

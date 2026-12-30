@@ -38,6 +38,8 @@ pub struct Links {
     pub extra: ui.TextField = ui.TextField {},
     /// The effort of the model in `about`, or "" for the connection's.
     pub own_effort: str = "",
+    /// The models and the icon of the connection whose settings are open, which are saved as soon as they change.
+    pub picks: Picks = Picks {},
     /// A service of the person's own speaks Anthropic's API.
     pub claude: bool = false,
     pub use_it: bool = true,
@@ -87,6 +89,7 @@ pub enum LinkMsg {
     Tier(ui.FieldChange)
     Extra(ui.FieldChange)
     OwnEffort(str)
+    Pick(PickMsg)
     Claude(bool)
     UseIt(bool)
     /// Opens a connection's settings, or closes them.
@@ -124,6 +127,10 @@ pub enum LinkTask {
     Move { link: str, model: str }
     Remove(str)
     Ask(str)
+    /// Saves which models a connection offers, or with none that it offers them all.
+    Models { id: str, names: Vec<str> }
+    /// Saves a connection's icon, or with none goes back to its first letter.
+    Icon { id: str, icon: Option<providers.Icon> }
     SignIn { fresh: bool }
     /// Signs in with GitHub, or out.
     GitHub { leave: bool }
@@ -211,7 +218,7 @@ pub fn State.choices(s: State) -> Vec<Choice> {
     if !q.is_empty() { for c in l.all { if c.id != l.browsing && is_ready(c) { ids.push(c.id.clone()) } } }
     let out: Vec<Choice> = []
     for id in ids {
-        let names = if l.answer(id) is .Some(x) { x.models.clone() } else { [] }
+        let names = l.offers(id)
         let (own, source) = match l.find_link(id) {
             .Some(c) => (c.model(), c.name.clone()),
             .None => ("", ""),
@@ -253,6 +260,17 @@ pub fn find_id() -> ui.Id {
     ui.key("root").child("models").child("at").child("across").child("panel").child("find-row").child("find")
 }
 
+/// The models to choose from: those that the person chose, or else what the service answered.
+pub fn Links.offers(l: Links, id: str) -> Vec<str> {
+    if l.find_link(id) is .Some(c) && !c.models.is_empty() { return c.models.clone() }
+    if l.answer(id) is .Some(x) { x.models.clone() } else { [] }
+}
+
+/// Asks for the models that the menu needs. With a list of the person's own, the service is not asked.
+priv fn State.ask_menu(mut s: State, id: str) {
+    if s.links.find_link(id) is .Some(c) && c.models.is_empty() { s.ask(id) }
+}
+
 /// Asks a connection's service for its models, unless it answered already or cannot.
 priv fn State.ask(mut s: State, id: str) {
     if s.links.find_link(id) is .Some(c) && is_ready(c) && s.links.answer(id).is_none() && !s.links.is_asking(id) {
@@ -267,7 +285,7 @@ pub fn State.open_models(mut s: State, mut cmds: ui.Cmds<Msg>) {
     s.links.find.set("")
     s.links.highlight("", "")
     let id = s.links.browsing.clone()
-    s.ask(id)
+    s.ask_menu(id)
     cmds.focus(find_id())
 }
 
@@ -281,6 +299,7 @@ pub fn State.fill_form(mut s: State, id: str) {
     s.links.effort = agent.field(c.config, "reasoning_effort")
     s.links.entered = c.config.clone()
     s.links.fill_boxes("")
+    if s.links.picks.id != id { s.links.picks = picks_for(c) }
     s.ask(id)
 }
 
@@ -412,7 +431,7 @@ pub fn State.on_link(mut s: State, move m: LinkMsg, mut cmds: ui.Cmds<Msg>) {
             let _ = s.links.find.apply_change(change)
             if s.links.find.value == before { return }
             s.links.highlight("", "")
-            if !s.links.find.value.trim().is_empty() { for c in s.links.all.clone() { s.ask(c.id) } }
+            if !s.links.find.value.trim().is_empty() { for c in s.links.all.clone() { s.ask_menu(c.id) } }
         },
         .Effort(i) => s.links.effort = i,
         .Advanced => s.links.advanced = !s.links.advanced,
@@ -429,6 +448,7 @@ pub fn State.on_link(mut s: State, move m: LinkMsg, mut cmds: ui.Cmds<Msg>) {
         .Tier(change) => { let _ = s.links.tier.apply_change(change) },
         .Extra(change) => { let _ = s.links.extra.apply_change(change) },
         .OwnEffort(x) => s.links.own_effort = x,
+        .Pick(x) => s.on_pick(x),
         .Claude(on) => s.links.claude = on,
         .UseIt(on) => s.links.use_it = on,
         .Open(id) => {
@@ -457,7 +477,10 @@ pub fn State.on_link(mut s: State, move m: LinkMsg, mut cmds: ui.Cmds<Msg>) {
             s.notice = ""
             let model = ""
             if s.links.find_link(id) is .Some(c) { model = c.model() }
-            if model.is_empty() && s.links.answer(id) is .Some(x) && !x.models.is_empty() { model = x.models[0].clone() }
+            if model.is_empty() {
+                let names = s.links.offers(id)
+                if !names.is_empty() { model = names[0].clone() }
+            }
             if model.is_empty() {
                 s.links.pending = id.clone()
                 s.show_link(id)
@@ -495,7 +518,7 @@ pub fn State.on_link(mut s: State, move m: LinkMsg, mut cmds: ui.Cmds<Msg>) {
             s.links.switching = false
             s.links.find.set("")
             s.links.highlight("", "")
-            s.ask(id)
+            s.ask_menu(id)
             cmds.focus(find_id())
         },
         .Up => s.step(false),
@@ -556,7 +579,9 @@ pub fn State.offer(mut s: State, id: str, models: Vec<str>, problem: str) -> boo
     s.links.asking = [(x.0.clone(), x.1) for x in s.links.asking if x.0 != id]
     s.links.listed = [x.clone() for x in s.links.listed if x.id != id]
     s.links.listed.push(Listed { id: id.clone(), models: models.clone(), problem: problem.clone() })
-    let best = if id == s.links.active { choice(s.settings.model, s.settings.found, models) } else { "" }
+    // Among models that the person chose, the app does not choose another one itself.
+    let own = s.links.find_link(id) is .Some(c) && !c.models.is_empty()
+    let best = if id == s.links.active && !own { choice(s.settings.model, s.settings.found, models) } else { "" }
     let typed = s.links.model.value.trim()
     if s.links.open == id && s.links.adding.is_empty() {
         if typed.is_empty() && models.len() > 0 { s.links.model.set(models[0]) }
@@ -667,6 +692,16 @@ priv fn change_links(mut s: State, t: LinkTask, now: u64) -> str
             forget("${s.home}/models/$id.json")?
             start_self(["--models", id.clone()])?
             s.links.asking.push((id.clone(), now))
+            ""
+        },
+        .Models { id, names } => {
+            providers.set_models(s.home, id, names)?
+            read_links(mut s)?
+            ""
+        },
+        .Icon { id, icon } => {
+            providers.set_icon(s.home, id, icon)?
+            read_links(mut s)?
             ""
         },
         .SignIn { fresh } => {
@@ -867,6 +902,7 @@ priv fn link_row(s: State, c: providers.Connection, k: Look, mut v: ui.View<Msg>
     let st = v.style(ui.Style { radius: 16.0, hover_bg: .Some(k.p.hover), pad: ui.Insets.xy(20.0, 12.0) })
     v.row("row", ui.Box { min_h: 62.0, gap: 14.0, align: .Center, style: st }) { mut v =>
         v.on_click(.Link(.Open(c.id.clone())))
+        mark(mut v, "mark", c)
         v.col("words", ui.Box { gap: 4.0 }) { mut v =>
             one_line(mut v, "name", c.name, k.t14_strong)
             status_line(s, c, model_label(c.model()), k, mut v)
@@ -970,6 +1006,7 @@ priv fn link_form(s: State, c: providers.Connection, k: Look, mut v: ui.View<Msg
     }
     labelled(mut v, "model", "Model", "", "Model", s.links.model, save, k) { move x => .Model(move x) }
     offered(s, c, k, mut v)
+    picker_form(s, c, k, mut v)
     let levels = agent.efforts_for(c.address(), s.links.model.value.trim())
     if !levels.is_empty() {
         v.text("effort-name", k.say("Reasoning effort"), k.t14_strong)
@@ -977,6 +1014,7 @@ priv fn link_form(s: State, c: providers.Connection, k: Look, mut v: ui.View<Msg
         segments(mut v, "effort", effort_names(levels), on, true, k) { i => .Link(.Effort(levels[i].clone())) }
         v.spacer("effort-gap", .Fixed(1.0), .Fixed(8.0))
     }
+    icon_form(s, c, k, mut v)
     advanced_form(s, c, k, mut v)
     v.row("end", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         if c.id != s.links.active {
@@ -1068,7 +1106,8 @@ priv fn offered(s: State, c: providers.Connection, k: Look, mut v: ui.View<Msg>)
     }
     if n > 1 {
         let q = std.text.lower(s.links.model.value.trim())
-        let exact = models.contains(s.links.model.value.trim())
+        // A search starts once the name is not the saved one any more.
+        let exact = models.contains(s.links.model.value.trim()) || s.links.model.value.trim() == c.model()
         let shown = [m.clone() for m in models if exact || std.text.lower(m).contains(q)]
         let height = if shown.len() < 5 { shown.len().to_f64().to_f32() * 34.0 } else { 160.0 }
         v.scroll("models", ui.Box { h: .Fixed(height) }) { mut v =>

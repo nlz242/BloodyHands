@@ -1,0 +1,246 @@
+/// Which models a connection offers in the model menu, and the icon beside its name. Both are saved at once.
+namespace bloodyhands
+
+pub struct Picks {
+    /// The connection that this is about.
+    pub id: str = "",
+    /// Only chosen models are offered, and not everything that the service has.
+    pub only: bool = false,
+    /// What was chosen before going back to everything.
+    pub last: Vec<str> = [],
+    /// The models in the order in which they were first seen, so that none moves when it is turned on or off.
+    pub order: Vec<str> = [],
+    /// Searches the list, or names a model that it does not have.
+    pub find: ui.TextField = ui.TextField {},
+    /// The icon's characters, and its colour as "#rrggbb".
+    pub letters: ui.TextField = ui.TextField {},
+    pub tint: ui.TextField = ui.TextField {},
+}
+
+pub enum PickMsg {
+    Only(bool)
+    Find(ui.FieldChange)
+    Turn { model: str, on: bool }
+    /// Adds the model that was typed.
+    Typed
+    Letters(ui.FieldChange)
+    Tint(ui.FieldChange)
+    Paint(str)
+    /// Goes back to the first letter of the name.
+    Plain
+}
+
+const ICON_TINTS: [(str, u32, str); 6] = [("#2563eb", 0x2563eb, "Blue"), ("#7c3aed", 0x7c3aed, "Violet"),
+    ("#db2777", 0xdb2777, "Pink"), ("#f97316", 0xf97316, "Orange"), ("#10b981", 0x10b981, "Green"),
+    ("#0891b2", 0x0891b2, "Cyan")]
+
+pub fn picks_for(c: providers.Connection) -> Picks {
+    let p = Picks { id: c.id.clone(), only: !c.models.is_empty() }
+    if c.icon is .Some(i) {
+        p.letters.set(i.text)
+        p.tint.set(i.color)
+    }
+    p
+}
+
+/// The first letter of a name, in a colour that is always the same for that name.
+pub fn plain_icon(name: str) -> providers.Icon {
+    let seed: u64 = 0
+    for c in name.chars() { seed = (seed * 31 + c.to_u64()) % 4294967296 }
+    let first = agent.head(std.text.upper(name.trim()), 1)
+    providers.Icon { text: if first.is_empty() { "?" } else { first }, color: ICON_TINTS[seed % 6].0.clone() }
+}
+
+/// The models to turn on and off: the one in use, those seen before, the chosen ones and those that the service has.
+pub fn Links.candidates(l: Links, c: providers.Connection) -> Vec<str> {
+    let told = if l.answer(c.id) is .Some(x) { x.models.clone() } else { [] }
+    let (out, seen): (Vec<str>, Set<str>) = ([], Set.new())
+    let mine: Vec<str> = [c.model()]
+    for part in [mine, l.picks.order.clone(), c.models.clone(), told] {
+        for n in part { if !n.is_empty() && seen.insert(n.clone()) { out.push(n.clone()) } }
+    }
+    out
+}
+
+pub fn State.on_pick(mut s: State, move m: PickMsg) {
+    let .Some(c) = s.links.find_link(s.links.picks.id) else { return }
+    match move m {
+        .Only(on) => {
+            if on == s.links.picks.only { return }
+            s.links.picks.only = on
+            if !on {
+                s.links.picks.order = s.links.candidates(c)
+                s.links.picks.last = c.models.clone()
+                if !c.models.is_empty() { s.todo.push(.Link(.Models { id: c.id.clone(), names: [] })) }
+                return
+            }
+            let start = s.links.picks.last.clone()
+            if start.is_empty() && !c.model().is_empty() { start = [c.model()] }
+            if !start.is_empty() { s.todo.push(.Link(.Models { id: c.id.clone(), names: start })) }
+        },
+        .Find(change) => { let _ = s.links.picks.find.apply_change(change) },
+        .Turn { model, on } => s.turn(c, model, on),
+        .Typed => {
+            let name = s.links.picks.find.value.trim()
+            if name.is_empty() { return }
+            s.links.picks.find.set("")
+            s.turn(c, name, true)
+        },
+        .Letters(change) => {
+            let before = s.links.picks.letters.value.trim()
+            let _ = s.links.picks.letters.apply_change(change)
+            let typed = s.links.picks.letters.value.trim()
+            if agent.char_count(typed) > 2 {
+                typed = agent.head(typed, 2).trim()
+                s.links.picks.letters.set(typed)
+            }
+            // Without characters or a colour there is nothing to keep.
+            if typed != before && (!typed.is_empty() || c.icon.is_some()) { s.paint(c, color_now(c)) }
+        },
+        .Tint(change) => {
+            let _ = s.links.picks.tint.apply_change(change)
+            let typed = s.links.picks.tint.value.trim()
+            if !typed.starts_with("#") { typed = "#$typed" }
+            if tint_of(typed).is_some() && typed != color_now(c) { s.paint(c, typed) }
+        },
+        .Paint(color) => {
+            s.links.picks.tint.set(color)
+            s.paint(c, color)
+        },
+        .Plain => {
+            s.links.picks.letters.set("")
+            s.links.picks.tint.set("")
+            if c.icon.is_some() { s.todo.push(.Link(.Icon { id: c.id.clone(), icon: .None })) }
+        },
+    }
+}
+
+/// Offers a model or not. The one in use is always offered.
+priv fn State.turn(mut s: State, c: providers.Connection, model: str, on: bool) {
+    if !on && model == c.model() { return }
+    let all = s.links.candidates(c)
+    if !all.contains(model) { all.push(model.clone()) }
+    let names = [n.clone() for n in all if n == c.model() || (if n == model { on } else { c.models.contains(n) })]
+    s.links.picks.order = all
+    s.todo.push(.Link(.Models { id: c.id.clone(), names }))
+}
+
+priv fn color_now(c: providers.Connection) -> str {
+    match c.icon { .Some(i) => i.color.clone(), .None => plain_icon(c.name).color.clone() }
+}
+
+priv fn State.paint(mut s: State, c: providers.Connection, color: str) {
+    let text = s.links.picks.letters.value.trim()
+    if text.is_empty() { text = plain_icon(c.name).text.clone() }
+    s.todo.push(.Link(.Icon { id: c.id.clone(), icon: .Some(providers.Icon { text, color: color.clone() }) }))
+}
+
+/// "#rrggbb" as a colour.
+priv fn tint_of(s: str) -> Option<ui.Color> {
+    if !agent.matches("^#[0-9a-fA-F]{6}$$", s) { return .None }
+    let n: u32 = 0
+    for c in std.text.lower(s).chars() {
+        if c == '#' { continue }
+        n = n * 16 + (if c >= 'a' { c - 'a' + 10 } else { c - '0' })
+    }
+    .Some(rgb(n))
+}
+
+/// The icon of a connection.
+pub fn mark(mut v: ui.View<Msg>, key: str, c: providers.Connection) {
+    let i = match c.icon { .Some(x) => x.clone(), .None => plain_icon(c.name) }
+    let st = v.style(ui.Style { radius: 8.0, bg: .Some(tint_of(i.color) ?? rgb(0x2563eb)) })
+    let size: f32 = if agent.char_count(i.text) > 1 { 12.0 } else { 16.0 }
+    let ink = v.style(ui.Style { color: .Some(rgb(0xffffff)), font: ui.Font.sized(size, ui.FACE_SEMIBOLD) })
+    v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.text_box("text", i.text, .Hug, .Hug, ink)
+    }
+}
+
+/// Which models the model menu shows.
+pub fn picker_form(s: State, c: providers.Connection, k: Look, mut v: ui.View<Msg>) {
+    let p = s.links.picks
+    v.text("picker-name", k.say("Models in the menu"), k.t14_strong)
+    segments(mut v, "picker", ["All from the service", "Only chosen"], if p.only { 1 } else { 0 }, false, k) { i =>
+        .Link(.Pick(.Only(i == 1)))
+    }
+    let told = if s.links.answer(c.id) is .Some(x) { x.models.clone() } else { [] }
+    let n = c.models.len()
+    v.text("picker-note", k.say(if !p.only { "The menu asks the service when it opens." } else if n > 0 {
+        "Only the $n turned on below. The menu does not ask the service."
+    } else { "Turn on the models to show. Until then the menu shows everything the service offers." }), k.t13_muted)
+    if p.only {
+        let st = field_style(mut v, p.find.value.is_empty(), k)
+        v.text_field("picker-find", k.say("Search or add a model name"), p.find, ui.FieldSpec { style: st }) { move x =>
+            Msg.Link(.Pick(.Find(move x)))
+        }
+        v.on_key(.Enter, ui.Mods {}, .Link(.Pick(.Typed)))
+        v.on_key(.Escape, ui.Mods {}, .Close)
+        let all = s.links.candidates(c)
+        let typed = p.find.value.trim()
+        let q = std.text.lower(typed)
+        let shown = [m.clone() for m in all if std.text.lower(m).contains(q)]
+        let add = !typed.is_empty() && !all.contains(typed)
+        let rows = shown.len() + (if add { 1 } else { 0 })
+        let height = if rows < 7 { rows.to_f64().to_f32() * 34.0 } else { 221.0 }
+        let chosen: Set<str> = Set.new()
+        for m in c.models { let _ = chosen.insert(m.clone()) }
+        let has: Set<str> = Set.new()
+        for m in told { let _ = has.insert(m.clone()) }
+        v.scroll("picker-list", ui.Box { h: .Fixed(height) }) { mut v =>
+            for i in 0..shown.len() {
+                let m = shown[i]
+                let used = m == c.model()
+                let b = ui.Box { h: .Fixed(34.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }
+                v.row_at("pick", i, b) { mut v =>
+                    one_line(mut v, "name", m, k.t13)
+                    if !told.is_empty() && !has.contains(m) {
+                        v.text_box("odd", k.say("not listed by the service"), .Hug, .Hug, k.t12_muted)
+                    }
+                    if used { v.text_box("used", k.say("in use, always shown"), .Hug, .Hug, k.t12_muted) } else {
+                        let on = chosen.contains(m)
+                        switch(mut v, "on", m, on, k, .Link(.Pick(.Turn { model: m.clone(), on: !on })))
+                    }
+                }
+            }
+            if add { choice_row(mut v, 0, "plus", "Add “$typed”", "", false, k, .Link(.Pick(.Typed))) }
+        }
+    }
+    v.spacer("picker-gap", .Fixed(1.0), .Fixed(8.0))
+}
+
+/// The characters and the colour of the icon.
+pub fn icon_form(s: State, c: providers.Connection, k: Look, mut v: ui.View<Msg>) {
+    let p = s.links.picks
+    let usual = plain_icon(c.name)
+    v.text("icon-name", k.say("Icon"), k.t14_strong)
+    v.row("icon", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        mark(mut v, "mark", c)
+        let first = field_style(mut v, p.letters.value.is_empty(), k)
+        v.text_field("letters", usual.text, p.letters, ui.FieldSpec { w: .Fixed(54.0), style: first }) { move x =>
+            Msg.Link(.Pick(.Letters(move x)))
+        }
+        v.on_key(.Escape, ui.Mods {}, .Close)
+        let now = std.text.lower(color_now(c))
+        for i in 0..ICON_TINTS.len() {
+            let on = c.icon.is_some() && now == ICON_TINTS[i].0
+            let ring = v.style(ui.Style { radius: 8.0, border_w: 1.5, border: if on { .Some(k.p.ink) } else { .None } })
+            v.row_at("tint", i, ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center,
+                style: ring }) { mut v =>
+                v.on_click(.Link(.Pick(.Paint(ICON_TINTS[i].0.clone()))))
+                v.describe_label(k.say(ICON_TINTS[i].2))
+                let st = v.style(ui.Style { radius: 6.0, bg: .Some(rgb(ICON_TINTS[i].1)) })
+                v.rect("color", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), style: st })
+            }
+        }
+        let second = field_style(mut v, p.tint.value.is_empty(), k)
+        v.text_field("own", usual.color, p.tint, ui.FieldSpec { w: .Fixed(96.0), style: second }) { move x =>
+            Msg.Link(.Pick(.Tint(move x)))
+        }
+        v.on_key(.Escape, ui.Mods {}, .Close)
+        // At the end, so that nothing moves under the pointer when it appears.
+        if c.icon.is_some() { push_button(mut v, "plain", "Automatic", .Quiet, k, .Link(.Pick(.Plain))) }
+    }
+    v.text("icon-note", k.say("One or two characters, and a colour. It stands beside the connection's name."), k.t13_muted)
+    v.spacer("icon-gap", .Fixed(1.0), .Fixed(8.0))
+}

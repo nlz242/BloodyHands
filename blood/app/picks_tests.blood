@@ -1,0 +1,91 @@
+namespace bloodyhands
+
+priv fn choose(mut s: State, m: PickMsg, mut cmds: ui.Cmds<Msg>) needs { Files } {
+    s.todo = []
+    update(mut s, .Link(.Pick(m.clone())), mut cmds)
+    for t in s.todo.clone() { if t is .Link(x) { do_links(mut s, x, 1) } }
+    s.todo = []
+}
+
+priv fn mine(s: State) -> Vec<str> {
+    match s.links.find_link("current") { .Some(c) => c.models.clone(), .None => [] }
+}
+
+test "only the chosen models of a connection are in the menu, and its service is not asked" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("picks")?
+        defer std.test.TempDir.close_quiet(move t)
+        let home = agent.native("${t.path()}/home")
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.write_text("$home/settings.json", "{\"model\":\"qwen\",\"api_base\":\"http://127.0.0.1:8080/v1\"}")?
+        let s = State { home: home.clone(), settings: load_settings(home) }
+        do_links(mut s, .Read, 0)
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .Settings(.Models), mut cmds)
+        if s.links.open != "current" { update(mut s, .Link(.Open("current")), mut cmds) }
+        let _ = s.offer("current", ["gemma", "qwen", "phi"], "")
+        let first = s.links.candidates(s.links.all[0])
+        assert first == ["qwen", "gemma", "phi"]
+        let _ = scene(s)
+        // It starts from the model in use, which stays.
+        choose(mut s, .Only(true), mut cmds)
+        assert mine(s) == ["qwen"]
+        choose(mut s, .Turn { model: "phi", on: true }, mut cmds)
+        choose(mut s, .Turn { model: "qwen", on: false }, mut cmds)
+        assert mine(s) == ["qwen", "phi"] && s.links.candidates(s.links.all[0]) == first
+        // One that the service does not name can be added.
+        s.links.picks.find.set(" glm ")
+        let _ = scene(s)
+        choose(mut s, .Typed, mut cmds)
+        assert mine(s) == ["qwen", "phi", "glm"] && s.links.picks.find.value.is_empty()
+        let _ = scene(s)
+        // The menu shows them, and leaves the service alone.
+        s.links.listed = []
+        s.todo = []
+        s.open_models(mut cmds)
+        assert s.todo.is_empty() && [x.model.clone() for x in s.choices()] == ["qwen", "phi", "glm"]
+        // Another model on the server does not replace one that was chosen.
+        s.settings.found = "qwen"
+        assert !s.offer("current", ["gemma"], "") && s.settings.model == "qwen"
+        // Going back to everything remembers what was chosen.
+        choose(mut s, .Only(false), mut cmds)
+        assert mine(s).is_empty()
+        choose(mut s, .Only(true), mut cmds)
+        assert mine(s) == ["qwen", "phi", "glm"]
+    }
+}
+
+test "a connection's icon is its first letter until another one is chosen" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("icons")?
+        defer std.test.TempDir.close_quiet(move t)
+        let home = agent.native("${t.path()}/home")
+        std.sys.Fs.make_dir_all(home)?
+        std.sys.write_text("$home/settings.json", "{\"model\":\"qwen\",\"api_base\":\"http://127.0.0.1:8080/v1\"}")?
+        let s = State { home: home.clone(), settings: load_settings(home) }
+        do_links(mut s, .Read, 0)
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .Settings(.Models), mut cmds)
+        if s.links.open != "current" { update(mut s, .Link(.Open("current")), mut cmds) }
+        assert s.links.all[0].icon.is_none()
+        // The colours are upstream's, for the same names.
+        assert plain_icon(" éclair").text == "É" && plain_icon("OpenRouter").color == "#f97316"
+        assert plain_icon("").text == "?"
+        choose(mut s, .Paint("#db2777"), mut cmds)
+        let .Some(a) = s.links.all[0].icon else { assert false }
+        assert a.text == plain_icon(s.links.all[0].name).text && a.color == "#db2777"
+        let _ = scene(s)
+        s.links.picks.letters.set("Q")
+        choose(mut s, .Paint("#10B981"), mut cmds)
+        let .Some(b) = s.links.all[0].icon else { assert false }
+        assert b.text == "Q" && b.color == "#10B981"
+        // Saving the form keeps it.
+        update(mut s, .Link(.Save), mut cmds)
+        for t in s.todo.clone() { if t is .Link(x) { do_links(mut s, x, 1) } }
+        assert s.links.all[0].icon.is_some()
+        choose(mut s, .Plain, mut cmds)
+        assert s.links.all[0].icon.is_none() && s.links.picks.letters.value.is_empty()
+        do_links(mut s, .Icon { id: "current", icon: .Some(providers.Icon { text: "ABC", color: "#10b981" }) }, 2)
+        assert s.links.all[0].icon.is_none() && s.notice.contains("two characters")
+    }
+}

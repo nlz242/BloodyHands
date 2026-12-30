@@ -50,6 +50,21 @@ priv fn command(args: Vec<str>) -> u8
         }
         return 0
     }
+    if args[0] == "models-and-icons" {
+        for c in agent.elements(std.json.Value.parse(agent.read_optional(args[1])? ?? "") ?? .Null) {
+            if agent.has(c, "models") {
+                let names = [m.as_str() ?? "" for m in agent.elements(agent.child(c, "models"))]
+                let said = try { agent.list([agent.text(n) for n in providers.clean_models(names)?]).encode() } catch {
+                    providers.Refused.Invalid { .. } => "refused",
+                }
+                std.sys.Stdio.write_out("$said\n")?
+            } else {
+                let i = providers.Icon { text: agent.field(c, "text"), color: agent.field(c, "color") }
+                std.sys.Stdio.write_out("${i.is_valid()}\n")?
+            }
+        }
+        return 0
+    }
     if args[0] == "questions" && args.len() > 2 {
         std.sys.Stdio.write_out("${agent.question_spec().encode()}\n")?
         for line in (agent.read_optional(args[2])? ?? "").lines() {
