@@ -34,6 +34,7 @@ sys.path[:0] = [str(REPO / "tests"), str(REPO / "src"), str(Path(__file__).paren
 
 import fake_copilot  # noqa: E402
 from fake_providers import FakeAnthropic, FakeChat, text, thinking, tool_use  # noqa: E402
+from fake_ws import FakeResponsesWS  # noqa: E402
 from fakes import FakeAuth, FakeResponses, call, make_session, say, send_json, send_sse, signed_in_store  # noqa: E402
 
 COUNTERS = ("turn", "status", "finish_summary", "model_calls", "input_tokens", "cached_tokens", "cache_write_tokens",
@@ -49,6 +50,17 @@ a = Agent(Path(sys.argv[2]))
 if sys.argv[1] == "run":
     sys.exit(a.run())
 a.start()
+if sys.argv[1] == "steer":
+    import json, threading, time
+    a.steerable = True
+    def look():
+        while True:
+            for f in sorted(Path(sys.argv[2], ".state/inbox").glob("*.json")):
+                text = json.loads(f.read_text("utf-8"))["text"]
+                f.unlink()
+                a.queue_message(text)
+            time.sleep(0.05)
+    threading.Thread(target=look, daemon=True).start()
 for message in sys.argv[3:]:
     print("%s: %s" % a.submit(message))
 """
@@ -445,6 +457,16 @@ SCENARIOS = {
         "input": 1e-3, "cached_input": 1e-4, "cache_write": 2e-3, "output": 5e-3,
         "long": {"input": 1, "cached_input": 1, "cache_write": 1, "output": 1}, "long_above": 10**6}}},
         fake=[[say("ok")]]),
+    "steer: into a reply": dict(steer="stop, naïve 🙂", ws=[
+        {"output": [say("Half a poem.")], "hold": True, "continue": [say("Steered.")]}, [say("And on.")]],
+        messages=["write a poem", "go on"]),
+    "steer: into a command": dict(steer="also note this", messages=["run it"], ws=[
+        {"output": [call("bash", 1, command="echo hi")], "hold": True, "continue": None}, [say("Done, and noted.")]]),
+    "steer: then a command": dict(steer="list it", messages=["say hi"], ws=[
+        {"output": [say("Hi.")], "hold": True, "continue": [call("bash", 1, command="echo listed")]}, [say("There.")]]),
+    "steer: no websockets": dict(refuse=404, messages=["hi", "again"], ws=[[say("Over HTTP.")], [say("Still HTTP.")]]),
+    "steer: a refused key": dict(refuse=401, messages=["hi"], ws=[[say("never")]]),
+    "steer: a failing service": dict(refuse=503, messages=["hi"], ws=[[say("never")]]),
     "vertex: chat": dict(google=True, at=VERTEX + "/endpoints/openapi", messages=["Hi", "again"], config={
         **CHAT, "auth": "google", "model": "google/gemini-4-neon"}, chat=[
         {"tool_calls": [("bash", {"command": "echo hi"})]}, {"content": "one"}, {"content": "two"}]),
@@ -574,7 +596,13 @@ def observe(which, binary, scenario):
     folder = Path(tempfile.mkdtemp(prefix="compare-"))
     fakes = {"fake": FakeResponses, "chat": FakeChat, "claude": FakeAnthropic}
     kind = next((k for k in fakes if k in scenario), "")
-    api = fakes[kind](scenario[kind]) if kind else Script(scenario.get("steps") or [ok()])
+    api = FakeResponsesWS(json.loads(json.dumps(scenario["ws"])), scenario.get("refuse")) if "ws" in scenario else \
+        fakes[kind](scenario[kind]) if kind else Script(scenario.get("steps") or [ok()])
+    if "ws" in scenario:
+        api.httpd.handle_error = lambda *_: None        # a socket that the other side has closed
+    if scenario.get("refuse") in (401, 503):            # such a service refuses HTTP as well
+        handler = api.httpd.RequestHandlerClass
+        handler.do_POST = lambda self: (self.rfile.read(int(self.headers["Content-Length"])), self.do_GET())
     for name, value in scenario.get("service", {}).items():
         setattr(api, name, value)
     provider = scenario.get("config", {}).get("provider")
@@ -583,6 +611,8 @@ def observe(which, binary, scenario):
     if scenario.get("dead"):
         api.close()
     try:
+        if "ws" in scenario:
+            scenario = {**scenario, "config": {"mid_turn_steering": True}}
         home = make_session(folder, api.url + scenario.get("at", "" if provider == "anthropic" else "/v1"), **{**FAST, **scenario.get("config", {})})
         if "signin" in scenario:
             sign = scenario["signin"]
@@ -593,7 +623,7 @@ def observe(which, binary, scenario):
             (folder / "home/models.json").write_text(json.dumps({"models": scenario["catalog"]}), "utf-8")
         messages = scenario.get("messages")
         command = [sys.executable, "-c", PYTHON] if which == "python" else [str(binary)]
-        command += ["submit", str(home), *messages] if messages else ["run", str(home)]
+        command += ["steer" if "ws" in scenario else "submit", str(home), *messages] if messages else ["run", str(home)]
         env = {k: v for k, v in os.environ.items() if k not in ("OPENAI_API_KEY", "FREEHAND_SESSION")}
         env.update(scenario.get("env", {}), FREEHAND_HOME=str(folder / "home"), FREEHAND_AUTH_BASE=auth.url, PYTHONPATH=str(REPO / "src"),
                    PYTHONUTF8="1")
@@ -601,6 +631,15 @@ def observe(which, binary, scenario):
             env["GOOGLE_APPLICATION_CREDENTIALS"] = str(google.file)
         if "copilot" in scenario:
             env.update(copilot_env(folder, scenario["copilot"]))
+        if "steer" in scenario:
+            def leave():
+                if api.holding.wait(20):
+                    inbox = home / ".state" / "inbox"
+                    inbox.mkdir(parents=True)
+                    said = {"after": False, "text": scenario["steer"], "pictures": []}
+                    (inbox / "1.new").write_text(json.dumps(said), "utf-8")
+                    (inbox / "1.new").rename(inbox / "00000000000000000001.json")
+            threading.Thread(target=leave, daemon=True).start()
         for left in reversed(range(scenario.get("runs", 1))):
             began = time.monotonic()
             run = subprocess.run(command, env=env, capture_output=True, text=True, encoding="utf-8", timeout=90)
@@ -616,6 +655,8 @@ def observe(which, binary, scenario):
             google.close()
         if not scenario.get("dead"):
             api.close()
+    if "ws" in scenario:
+        api.requests, api.paths, api.headers = [api.creates, api.steers, api.http], [], []
     session = json.loads((home / ".state" / "meta.json").read_text("utf-8"))
     asked = copilot_requests(folder)
     journal = [json.loads(line) for line in (home / "log" / "journal.jsonl").read_text("utf-8").splitlines()]
@@ -633,7 +674,7 @@ def observe(which, binary, scenario):
         "counters": {k: session.get(k) for k in COUNTERS},
         "journal": [{k: v for k, v in j.items() if k in ("turn", "kind", "text", "tool", "args", "exit_code", "killed",
                                                          "chars", "status", "summary", "cost_usd", "items_after",
-                                                         "error", "reason", "purpose", "ok", "hit", "new_items", "fallback", "when") or (not provider and k in (
+                                                         "error", "reason", "purpose", "ok", "hit", "new_items", "fallback", "when", "steered") or (not provider and k in (
                                                          "tokens_before", "tokens_after_est", "images_before",
                                                          "images_after", "estimated_tokens_after", "old_items"))}
                     for j in journal],

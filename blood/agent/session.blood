@@ -55,6 +55,12 @@ pub struct Agent {
     refreshes_refused: bool = false,
     /// The token of Google Cloud's sign-in, once this turn has used it.
     google: Option<GoogleToken> = .None,
+    /// WebSockets do not work here; whether the last call used one; the messages that its reply took in, and the
+    /// responses before the last one, which are still to be counted.
+    no_socket: bool = false,
+    on_socket: bool = false,
+    steered: Vec<Waiting> = [],
+    earlier: Vec<std.json.Value> = [],
     /// What the catalog says that the model costs, when this program does not know.
     listed_price: std.json.Value = .Null,
     /// How many items there were before the last reply.

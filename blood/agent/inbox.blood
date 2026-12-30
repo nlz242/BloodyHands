@@ -12,7 +12,12 @@ pub struct Waiting {
     pub text: str = "",
     /// What the transcript calls the pictures.
     pub pictures: Vec<str> = [],
+    /// It was sent into a reply that has not taken it in yet, so it cannot be taken back.
+    pub held: bool = false,
 }
+
+/// What the name of a file ends with while its message is being sent.
+priv const HELD: str = ".sent"
 
 priv fn inbox(session: str) -> str { native("$session/.state/inbox") }
 
@@ -21,7 +26,7 @@ pub fn waiting(session: str) -> Vec<Waiting> needs { std.sys.Fs } {
     let folder = inbox(session)
     let names: Vec<str> = []
     let found = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return [] }
-    for e in found { if e.name.ends_with(".json") { names.push(e.name.clone()) } }
+    for e in found { if e.name.ends_with(".json") || e.name.ends_with(HELD) { names.push(e.name.clone()) } }
     names.sort()
     let out: Vec<Waiting> = []
     for name in names {
@@ -29,7 +34,7 @@ pub fn waiting(session: str) -> Vec<Waiting> needs { std.sys.Fs } {
         let v = std.json.Value.parse(raw ?? "") ?? .Null
         if !v.is_object() { continue }
         out.push(Waiting {
-            id: name.clone(), after: child(v, "after").as_bool() ?? false, text: field(v, "text"),
+            id: name.replace(HELD, ""), held: name.ends_with(HELD), after: child(v, "after").as_bool() ?? false, text: field(v, "text"),
             pictures: [p.as_str() ?? "" for p in elements(child(v, "pictures"))],
         })
     }
@@ -54,8 +59,27 @@ pub fn take_message(session: str, id: str) -> bool needs { std.sys.Fs } {
     (try std.sys.Fs.remove(native("${inbox(session)}/$id"))).is_ok()
 }
 
+/// Keeps a message from being taken back while it is sent into a reply. False when the other side has it.
+fn hold_message(session: str, id: str) -> bool needs { std.sys.Fs } {
+    let path = native("${inbox(session)}/$id")
+    (try std.sys.Fs.rename(path, "$path$HELD")).is_ok()
+}
+
+fn forget_held(session: str, id: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.remove(native("${inbox(session)}/$id$HELD"))
+}
+
+/// Lets the messages wait again that no reply took in, also those of a turn that ended by itself.
+pub fn release_messages(session: str) needs { std.sys.Fs } {
+    for m in waiting(session) {
+        let path = native("${inbox(session)}/${m.id}")
+        if m.held { let _ = try std.sys.Fs.rename("$path$HELD", path) }
+    }
+}
+
 /// The next message to start a turn with, once the last one was answered: first those that came too late for a step.
 pub fn next_message(session: str) -> Option<Waiting> needs { std.sys.Fs } {
+    release_messages(session)
     let all = waiting(session)
     for after in [false, true] {
         for m in all { if m.after == after && take_message(session, m.id) { return .Some(m.clone()) } }
