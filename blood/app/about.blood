@@ -79,7 +79,7 @@ pub fn State.reset(mut s: State) {
 /// The state of the app for a bug report: no paths, names, addresses or keys.
 pub fn State.diagnostics(s: State) -> str {
     let o = std.json.object()
-    o.push("version", agent.text(VERSION))
+    o.push("version", agent.text(build_name(RELEASE, VERSION)))
     o.push("system", agent.text(system()))
     o.push("pid", agent.count(s.about.pid.to_u64()))
     o.push("running_seconds", agent.count(std.num.max(s.now - s.about.started, 0).to_u64()))
@@ -118,7 +118,7 @@ pub fn about_page(s: State, k: Look, mut v: ui.View<Msg>) {
     v.row("app", ui.Box { gap: 16.0, align: .Center }) { mut v =>
         if !s.logo.tile.is_none() { v.image("tile", ui.Size.new(56.0, 56.0), s.logo.tile) }
         v.col("words", ui.Box { gap: 5.0 }) { mut v =>
-            v.text("name", "BloodyHands $VERSION", k.t16_strong)
+            v.text("name", "BloodyHands ${build_name(RELEASE, VERSION)}", k.t16_strong)
             v.text("what", k.say("One loop, one bash tool, and a transcript the model edits itself."), k.t13_muted)
         }
     }

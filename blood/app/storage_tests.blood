@@ -123,6 +123,11 @@ test "the storage page asks before anything goes" {
     assert s.todo.len() == 1 && s.todo[0] is .Job(j) && j.folder == "w" && j.agreed.is_empty()
 }
 
+test "a release goes by its name, and other builds by their version" {
+    assert build_name("v.0.2.2.plus", "0.0.7") == "v.0.2.2.plus"
+    assert build_name("", "0.0.7") == "0.0.7"
+}
+
 test "damaged settings are put aside, and diagnostics tell no paths" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("about")?
@@ -144,7 +149,7 @@ test "damaged settings are put aside, and diagnostics tell no paths" {
         s.took_health(Job { chore: .Health }, Answer { health: .Some(Health { git: "2.43.0", settings: "Damaged" }) })
         let _ = scene(s)
         let told = s.diagnostics()
-        assert told.contains(VERSION) && told.contains("2.43.0") && !told.contains(home) && !told.contains("/one")
+        assert told.contains(build_name(RELEASE, VERSION)) && told.contains("2.43.0") && !told.contains(home) && !told.contains("/one")
         update(mut s, .Reset, mut cmds)
         s.todo = []
         update(mut s, .Ask(.Yes), mut cmds)
