@@ -2,7 +2,7 @@
 /// speaks (docs/gateway.md). A connection's `gateway` setting stands for its address.
 namespace providers
 
-priv const GATEWAY_FIELDS: str = "api_base api_key_env accounts anthropic_api_base"
+priv const GATEWAY_FIELDS: str = "api_base api_key_env accounts anthropic_api_base model_providers"
 
 /// The gateway in a connection's settings or a conversation's, or null.
 pub fn gateway_of(config: std.json.Value) -> std.json.Value {
@@ -16,16 +16,61 @@ priv fn bare(address: str) -> str {
     out
 }
 
-/// What a conversation needs to reach `model` through a gateway: Claude at the address without /v1, which its API adds,
-/// Gemini through Chat Completions, since some gateways only serve it there, and the others through Responses.
+/// Families that gateways serve through Chat Completions unless they are told otherwise.
+priv const CHAT_FAMILIES: str = """
+deepseek kimi moonshot qwen qwq glm chatglm minimax grok gpt-oss llama gemma phi mistral mixtral codestral devstral
+ministral pixtral
+"""
+
+priv fn is_apart(c: u8) -> bool { c == '-' || c == '.' || c == '_' }
+
+/// Whether a word of the name is one of those families, with or without a version right behind it, as in Qwen3.
+priv fn speaks_chat(name: str) -> bool {
+    for line in CHAT_FAMILIES.trim().lines() {
+        for family in line.split(" ") {
+            for at in 0..name.len() {
+                if at > 0 && !is_apart(name.byte(at - 1)) { continue }
+                if !name.is_char_boundary(at) || !name[at..name.len()].starts_with(family) { continue }
+                let end = at + family.len()
+                if end == name.len() { return true }
+                let next = name.byte(end)
+                if is_apart(next) || next == ':' || std.text.is_ascii_digit(next) { return true }
+            }
+        }
+    }
+    false
+}
+
+/// The API that a gateway's model speaks: the person's rule for its exact name, then the one for the longest beginning
+/// of it, then what its name says.
+priv fn gateway_api(gateway: std.json.Value, model: str) -> str {
+    let rules = agent.child(gateway, "model_providers")
+    if agent.has(rules, model) { return agent.field(rules, model) }
+    let best = ""
+    for rule in agent.keys_of(rules) {
+        if rule.ends_with("*") && model.starts_with(rule[0..rule.len() - 1]) && rule.len() > best.len() {
+            best = rule.clone()
+        }
+    }
+    if !best.is_empty() { return agent.field(rules, best) }
+    let low = std.text.lower(model)
+    if low.contains("claude-") { return agent.ANTHROPIC }
+    // Neither the maker before the name nor the account behind it says anything about the model.
+    let parts = low.split("@")[0].clone().split("/")
+    if low.contains("gemini-") || speaks_chat(parts[parts.len() - 1]) { agent.CHAT } else { RESPONSES }
+}
+
+/// What a conversation needs to reach `model` through a gateway. The Messages API is at the address without /v1, which
+/// it adds itself.
 pub fn gateway_route(gateway: std.json.Value, model: str) -> std.json.Value {
-    let base = bare(agent.field(gateway, "api_base"))
-    let own = bare(agent.field(gateway, "anthropic_api_base"))
-    let (provider, address) = if model.contains("claude-") {
-        (agent.ANTHROPIC, if !own.is_empty() { own } else if base.ends_with("/v1") { base[0..base.len() - 3].clone() } else {
-            base.clone()
-        })
-    } else if model.contains("gemini-") { (agent.CHAT, base.clone()) } else { (RESPONSES, base.clone()) }
+    let address = bare(agent.field(gateway, "api_base"))
+    let provider = gateway_api(gateway, model)
+    if provider == agent.ANTHROPIC {
+        let own = bare(agent.field(gateway, "anthropic_api_base"))
+        address = if !own.is_empty() { own } else if address.ends_with("/v1") {
+            address[0..address.len() - 3].clone()
+        } else { address }
+    }
     let o = std.json.object()
     o.push("provider", agent.text(provider))
     o.push("api_base", agent.text(address))
@@ -54,7 +99,8 @@ priv fn check_gateway(v: std.json.Value) fails { Refused } {
     let fields = GATEWAY_FIELDS.split(" ")
     let known = v.is_object()
     for k in agent.keys_of(v) { if !fields.contains(k) { known = false } }
-    if !known { fail refuse("Gateway uses api_base, api_key_env, accounts and optional anthropic_api_base.") }
+    if !known { fail refuse("Gateway uses api_base, api_key_env, accounts, anthropic_api_base and model_providers.") }
+    if agent.has(v, "model_providers") { check_rules(agent.child(v, "model_providers"))? }
     let _ = checked_address(agent.field(v, "api_base"))?
     if agent.has(v, "anthropic_api_base") { let _ = checked_address(agent.field(v, "anthropic_api_base"))? }
     if agent.has(v, "accounts") {
@@ -65,5 +111,19 @@ priv fn check_gateway(v: std.json.Value) fails { Refused } {
     }
     if agent.has(v, "api_key_env") && !agent.matches("^[a-z_][a-z0-9_]*$$", agent.field(v, "api_key_env")) {
         fail refuse("Choose the environment variable containing the gateway key.")
+    }
+}
+
+priv fn check_rules(rules: std.json.Value) fails { Refused } {
+    let fits = rules.is_object()
+    for name in agent.keys_of(rules) {
+        let star = name.find("*") ?? name.len()
+        let api = agent.field(rules, name)
+        if name.is_empty() || agent.char_count(name) > 1000 || name.trim() != name || star + 1 < name.len()
+            || (api != RESPONSES && api != agent.CHAT && api != agent.ANTHROPIC) { fits = false }
+    }
+    if !fits {
+        fail refuse(agent.joined(["Gateway model_providers must map model names, or beginnings of them that end in *, ",
+            "to openai-responses, openai-chat or anthropic."]))
     }
 }

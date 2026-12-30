@@ -94,7 +94,10 @@ pub fn State.on_git(mut s: State, move m: GitMsg) {
             if !s.git.commit.is_empty() { s.git_job(Job { chore: .CommitPatch, commit: s.git.commit.clone() }) }
         },
         .Long(path) => s.git.long.push(path),
-        .Type(change) => { let _ = s.git.message.apply_change(change) },
+        .Type(change) => {
+            let _ = s.git.message.apply_change(change)
+            s.keep_note()
+        },
         .Do { action, name } => s.do_git(action, name),
         .Menu => s.over = if s.over is .GitMenu { .None } else { .GitMenu },
         .Site => if s.git.sum is .Some(sum) && sum.pr is .Some(pr) { s.todo.push(.OpenSite(pr.url.clone())) },
@@ -232,12 +235,14 @@ priv fn State.run_git(mut s: State, r: gitflow.Request) {
     s.git.failed = false
     s.git.said = ""
     s.git.busy = r.action.clone()
-    s.git_job(Job { chore: .Act, request: .Some(r.clone()) })
+    let root = if s.git.status is .Some(st) { st.root.clone() } else { "" }
+    s.git_job(Job { chore: .Act, request: .Some(r.clone()), path: root })
 }
 
 /// Takes what a job found out about the folder's repository.
 pub fn State.take_git(mut s: State, j: Job, move a: Answer) {
     if j.chore is .Act { s.git.busy = "" }
+    if a.done is .Some(_) && j.request is .Some(r) && r.action == "commit" { s.used_note(j.path, r.message) }
     // The person has gone to another folder meanwhile.
     if j.folder != s.git.folder { return }
     match j.chore {
@@ -252,6 +257,7 @@ pub fn State.take_git(mut s: State, j: Job, move a: Answer) {
             }
             s.git.open = path.clone()
             s.git.status = .Some(st.clone())
+            if st.repo { s.fill_note(st.root) }
             if s.git.tab == 0 {
                 if path.is_empty() { s.git.parts = [] } else { s.look_at(path, staged) }
             }
@@ -279,7 +285,6 @@ priv fn State.acted(mut s: State, j: Job, a: Answer) {
     s.git.failed = !a.problem.is_empty()
     s.git.said = last_lines(a.problem.trim(), 8)
     if a.done is .Some(d) {
-        if r.action == "commit" { s.git.message.set("") }
         s.git.said = match r.action {
             "commit" | "commit-all" => "Committed.",
             "commit-push" => "Committed and pushed.",

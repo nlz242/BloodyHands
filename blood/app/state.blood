@@ -14,6 +14,9 @@ pub enum Section {
 @derive(Copy, Eq)
 pub enum Shown { Asking, Running, Unread, Failed, All }
 
+/// The activity page lists this many conversations at first, and more on request.
+const ACTIVE_ROWS: u64 = 50
+
 pub enum Msg {
     Tick
     Minute
@@ -73,6 +76,8 @@ pub enum Msg {
     Server(ServerMsg)
     Link(LinkMsg)
     Show(Shown)
+    /// Lists more conversations on the activity page.
+    MoreActive
     Up
     Down
     Enter
@@ -218,6 +223,8 @@ pub struct State {
     /// How many jobs with Git and checkpoints are under way.
     pub jobs: u64 = 0,
     pub showing: Shown = .Running,
+    /// How many conversations the activity page lists.
+    pub active_rows: u64 = ACTIVE_ROWS,
     pub side: Side = Side {},
     /// The sections of the sidebar that list everything.
     pub wide: Vec<str> = [],
@@ -271,6 +278,11 @@ pub struct State {
     /// Whether they may have changed since they were written to disk, and what was written.
     pub unsaved: bool = false,
     pub saved: str = "",
+    /// Commit messages that are being written, and what was last saved of them.
+    pub notes: Vec<Note> = [],
+    pub saved_notes: str = "",
+    /// What this app last put on the clipboard.
+    pub own_copy: str = "",
     /// More came below while the person reads further up.
     pub fresh: bool = false,
     /// The person wants to be at the end again.
@@ -616,7 +628,8 @@ priv fn State.follow_up(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if m is .Page(o) && o is .Mouse { kind, .. } && kind == "mousePressed" { cmds.focus(web_screen_id()) }
             s.on_web(move m)
         },
-        .Show(which) => s.showing = which,
+        .Show(which) => { s.showing = which; s.active_rows = ACTIVE_ROWS },
+        .MoreActive => s.active_rows += ACTIVE_ROWS,
         .Up => if s.picked > 0 { s.picked -= 1; s.reveal = true },
         .Down => if s.picked + 1 < s.found().len() { s.picked += 1; s.reveal = true },
         .Enter => {
@@ -656,11 +669,7 @@ priv fn State.follow_up(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Storage(m) => s.on_storage(m),
         .Site(url) => s.todo.push(.OpenSite(url)),
         .Reset => s.ask_reset(),
-        .Follow(to) => if is_web(to) { s.todo.push(.OpenSite(to)) } else {
-            if !(s.panel is .Files) { s.list_files() }
-            s.panel = .Files
-            s.on_files(.Look(linked_file(s.work_folder(), to)))
-        },
+        .Follow(to) => s.follow_link(to),
         .Seek(words) => s.seek(words),
         .Connect(id) => {
             update(mut s, .Settings(.Models), mut cmds)

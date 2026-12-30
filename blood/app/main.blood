@@ -3,7 +3,7 @@ namespace bloodyhands
 
 pub fn main() -> u8 needs { std.sys.Env } {
     let args = std.os.args()
-    provide { std.sys.Host, http.tls.Live, http.DnsLookup, std.tasks.PoolTasks, ui.WindowHost, pty.PtySys, std.os.Libc } {
+    provide { std.sys.Host, http.tls.Live, http.DnsLookup, std.tasks.PoolTasks, ui.WindowHost, pty.PtySys, std.os.Libc, ClipHtml } {
         // The window starts this program again for each turn, list of models, checkpoint and use of Git.
         if args.len() == 2 && args[0] == "--turn" { return work(args[1]) }
         if args.len() == 2 && args[0] == "--models" { return look_up(args[1]) }
@@ -18,7 +18,7 @@ pub fn main() -> u8 needs { std.sys.Env } {
     }
 }
 
-priv fn window() -> u8 needs { Files, pty.PtySys, std.os.Libc, std.sys.Net, std.sys.Stdio, ui.WindowHost } {
+priv fn window() -> u8 needs { ClipHtml, Files, pty.PtySys, std.os.Libc, std.sys.Net, std.sys.Stdio, ui.WindowHost } {
     let s = State {}
     let w = Worker { clock: std.time.Timer.start() }
     w.open(mut s, app_home())
@@ -100,18 +100,19 @@ priv fn is_raw_picture(text: str) -> bool {
 }
 
 /// Copies and pastes, which only the window can.
-priv fn use_clipboard(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } {
+priv fn use_clipboard(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State)
+    needs { ClipHtml, std.sys.Process, ui.WindowHost } {
     for t in s.todo.clone() {
         if !(t is .Copy(_) | .Paste) { continue }
         let .Some(ix) = r.find_slot(ui.app.MAIN) else { return }
         let .Some(slot) = r.take_slot(ix) else { return }
-        if t is .Copy(text) { let _ = slot.sh.clipboard_write(text) }
+        if t is .Copy(text) { let _ = slot.sh.clipboard_write(text); s.own_copy = text.clone() }
         if t is .Paste {
             let text = slot.sh.clipboard_read() ?? ""
             if s.over is .Settings { s.skills.text.act(.Insert(text)) } else if text.is_empty() || is_raw_picture(text) {
                 s.todo.push(.PasteFiles)
             } else {
-                s.draft.act(.Insert(text))
+                s.draft.act(.Insert(pasted(text, s.own_copy)))
                 s.hint()
             }
         }

@@ -77,7 +77,7 @@ pub fn Worker.run(mut w: Worker, mut s: State) -> bool needs { Files } {
     }
     // One at a time, so that the window answers between two large ones.
     if s.gallery.missing(s.pictures_in_view()) is .Some(path) {
-        s.gallery.look_at(path)
+        s.gallery.look_at(path, s.picture_file(path))
         changed = true
     }
     changed

@@ -336,9 +336,18 @@ pub fn toast_line(s: State, k: Look, mut v: ui.View<Msg>) {
         let st = v.style(ui.Style { overlay: true, blocks_input: true, radius: 12.0, bg: .Some(k.p.raised),
             border_w: 1.0, border: .Some(k.p.edge), shadow_blur: 24.0, shadow_dy: 10.0, shadow_alpha: 0.35,
             pad: ui.Insets.xy(16.0, 0.0) })
-        v.row("box", ui.Box { w: .Hug, h: .Fixed(42.0), gap: 14.0, align: .Center, style: st }) { mut v =>
-            let text = if agent.char_count(t.text) > 90 { "${agent.head(t.text, 89)}…" } else { t.text.clone() }
-            v.text_box("text", k.say(text), .Hug, .Hug, k.t13)
+        let text = k.say(if agent.char_count(t.text) > 90 { "${agent.head(t.text, 89)}…" } else { t.text.clone() })
+        let font = face(13.0, ui.FACE_REGULAR, 19.0)
+        // In a small window the words take several lines, so that the button beside them stays in view.
+        let button = if t.msg.is_none() { 0.0 } else { v.measure_text(k.say(t.act), font) * 1.1 + 30.0 }
+        let wide = v.measure_text(text, font) + 1.0
+        let room = std.num.max(v.width() - 64.0 - button, 80.0)
+        v.row("box", ui.Box { w: .Hug, min_h: 42.0, gap: 14.0, align: .Center, style: st }) { mut v =>
+            if wide <= room { v.text_box("text", text, .Hug, .Hug, k.t13) } else {
+                v.col("words", ui.Box { w: .Fixed(room), pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+                    v.text("text", text, k.t13)
+                }
+            }
             v.describe_live_polite()
             if t.msg is .Some(m) {
                 let act = v.style(ui.Style { radius: 6.0, hover_bg: .Some(k.p.hover), pad: ui.Insets.xy(8.0, 0.0) })

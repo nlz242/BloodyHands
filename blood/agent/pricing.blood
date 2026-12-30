@@ -87,11 +87,16 @@ pub fn builtin_price(model: str) -> Option<std.json.Value> {
     .None
 }
 
-/// The model's own name without a gateway or provider prefix: gw-gpt-6-astra is gpt-6-astra.
-pub fn base_model(model: str) -> str {
+/// A model's name without the account, the makers before it and the variant after it.
+pub fn model_slug(model: str) -> str {
     let named = model.split("@")[0].clone()
     let parts = named.split("/")
-    let slug = parts[parts.len() - 1].split(":")[0].clone()
+    parts[parts.len() - 1].split(":")[0].clone()
+}
+
+/// The model's own name without a gateway or provider prefix: gw-gpt-6-astra is gpt-6-astra.
+pub fn base_model(model: str) -> str {
+    let slug = model_slug(model)
     let low = std.text.ascii_lower_str(slug)
     if builtin_price(low).is_some() { return low }
     for family in ["claude-", "gemini-", "deepseek-", "kimi-", "qwen", "glm-", "minimax-", "grok-"] {

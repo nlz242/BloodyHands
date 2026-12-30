@@ -55,13 +55,13 @@ pub fn check_advanced(values: std.json.Value) fails { Refused } {
 
 /// How long to wait and how often to try again.
 priv fn check_waits(k: str, v: std.json.Value) fails { Refused } {
-    if k == "bash_timeout_s" || k == "retry_budget_s" {
+    if k == "bash_timeout_s" {
         let n = if v.is_number() { v.as_f64() ?? 0.0 } else { 0.0 }
-        if n < 1.0 || n > 86400.0 {
-            fail refuse(if k == "bash_timeout_s" { "The command timeout is from 1 to 86400 seconds." } else {
-                "The retry wait budget is from 1 to 86400 seconds."
-            })
-        }
+        if !(n >= 1.0 && n <= 86400.0) { fail refuse("The command timeout is from 1 to 86400 seconds.") }
+    } else if k == "retry_budget_s" {
+        // A limit to waiting, not to a request: none at all and parts of a second mean something.
+        let n = if v.is_number() { v.as_f64() ?? -1.0 } else { -1.0 }
+        if !(n >= 0.0 && n <= std.f64.MAX) { fail refuse("The retry wait budget is 0 seconds or more.") }
     } else if k == "request_max_retries" || k == "stream_max_retries" {
         if !is_between(v, 0, 100) { fail refuse("There can be from 0 to 100 retries.") }
     } else if k == "stream_idle_timeout_ms" {

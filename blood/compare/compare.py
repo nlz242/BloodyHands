@@ -718,6 +718,19 @@ def compare_prices(binary):
             expected = {**expected, "long_above": expected.get("long_above", agent.LONG_CONTEXT_ABOVE)}
         if json.loads(line) != expected:
             return f"{name}: python {expected}, blood {line}"
+    # What the synced catalog says, for names that a gateway puts words before.
+    home = Path(tempfile.mkdtemp(prefix="compare-"))
+    models = {n: {"pricing": {"input": i}} for i, n in enumerate(
+        ("next-astra", "gpt-next-astra", "gw-gpt-next-astra", "Exact/Name:x", "qwenext-1", "é-new"), 1)}
+    (home / "models.json").write_text(json.dumps({"models": models}), "utf-8")
+    names = ["gw-gpt-next-astra", "team-prod-gpt-next-astra", "router/team-GPT-next-astra:fast", "team-othernext-astra",
+             "team-gpt-next-astra-preview", "Exact/Name:x", "gw-QWENEXT-1", "myqwenext-1", "gw-é-new", "gw--next-astra", "-", ""]
+    out = subprocess.run([str(binary), "prices", *names], capture_output=True, encoding="utf-8", check=True,
+                         env={**os.environ, "FREEHAND_HOME": str(home)}).stdout
+    for name, line in zip(names, out.splitlines(), strict=True):
+        expected = agent.catalog_pricing(name, models)
+        if json.loads(line) != expected:
+            return f"{name} in the catalog: python {expected}, blood {line}"
     return None
 
 
@@ -1002,6 +1015,10 @@ def compare_settings(binary):
                "anthropic_api_base": base}, {"api_base": base, "anthropic_api_base": None}, {"api_base": base, "accounts": []},
               {"api_base": base, "accounts": {"gw-": 1}}, {"api_base": base, "accounts": {str(i): "" for i in range(100)}},
               {"api_base": base, "accounts": {str(i): "" for i in range(101)}}, {"api_base": base, "accounts": None},
+              *({"api_base": base, "model_providers": rules} for rules in (
+                  None, {}, [], {"": "openai-chat"}, {"a*b": "anthropic"}, {"a**": "anthropic"}, {" a": "anthropic"},
+                  {"x": "copilot"}, {"x": {}}, {"x" * 1000: "anthropic"}, {"x" * 1001: "anthropic"},
+                  {"*": "openai-chat", "team/é-*": "anthropic", "m": "openai-responses"})),
               {"api_base": base, "api_key_env": "A B"}, {"api_base": base, "api_key_env": ""}, {"api_base": base, "api_key_env": None})]
     file = Path(tempfile.mkdtemp(prefix="compare-")) / "settings.json"
     file.write_text(json.dumps(cases), "utf-8")
@@ -1021,10 +1038,16 @@ def compare_settings(binary):
 def compare_routes(binary):
     """Where a gateway sends each model."""
     from freehand import session
-    names = ["gpt-6-astra", "gw-claude-opus-5-5", "claude", "gemini-4-neon", "google/gemini-x", "claude-gemini-1", "", "GEMINI-4"]
+    names = ["gpt-6-astra", "gw-claude-opus-5-5", "claude", "gemini-4-neon", "google/gemini-x", "claude-gemini-1", "", "GEMINI-4",
+             "gw-prod-kimi-k3.1-pro", "vendor/DeepSeek-R1", "gw-Qwen3-Coder", "team/GLM-5", "llama3.2:latest", "qwq-32b",
+             "meta-llama/Llama-3.3-70B-Instruct", "microsoft/Phi-4", "openai/gpt-oss-20b", "mixtral-8x7b", "openai/o3",
+             "notqwen3", "gw-llamatic", "ophi-4", "deepseek-team/gpt-6", "private@team-minimax", "gw-unlisted",
+             "gw-private-a", "gw-private-kimi-k3", "gw-GPT-OSS", "x_grok", "Claude-x", "é-phi", "phi@x/y", "chatglm:1"]
     gateways = [{"api_base": base, **more} for base in (
         "http://127.0.0.1:4000/v1", "http://127.0.0.1:4000/v1/", "https://g.example", "https://g.example/v1/v1") for more in (
-        {}, {"accounts": {"gw-": "team"}, "api_key_env": "K"}, {"anthropic_api_base": "https://claude.example"})]
+        {}, {"accounts": {"gw-": "team"}, "api_key_env": "K"}, {"anthropic_api_base": "https://claude.example"},
+        {"model_providers": {"gw-*": "openai-chat", "gw-private-*": "anthropic", "gw-private-kimi-k3": "openai-responses"}},
+        {"model_providers": {"*": "anthropic", "openai/*": "openai-chat"}})]
     cases = [{"gateway": g, "model": n} for g in gateways for n in names]
     file = Path(tempfile.mkdtemp(prefix="compare-")) / "routes.json"
     file.write_text(json.dumps(cases), "utf-8")

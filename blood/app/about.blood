@@ -18,6 +18,9 @@ pub struct AboutPage {
     pub pid: u32 = 0u32, pub started: i64 = 0,
 }
 
+/// The width of a window whose settings have room for buttons beside long words.
+const SIDE_BY_SIDE: f32 = 860.0
+
 const SITE: str = "https://github.com/nlz242/BloodyHands"
 
 pub fn health(home: str) -> Health needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
@@ -98,6 +101,19 @@ priv fn fact(mut v: ui.View<Msg>, key: str, title: str, note: str, value: str, k
     setting(mut v, key, title, note, k) { mut v => v.text_box("value", k.say(value), .Hug, .Hug, k.t13_soft) }
 }
 
+/// A row with buttons, which go below its words when both do not fit side by side.
+priv fn roomy(mut v: ui.View<Msg>, key: str, title: str, note: str, k: Look, wide: bool,
+    buttons: (mut ui.View<Msg>) -> ()) {
+    if wide || v.width() > SIDE_BY_SIDE { setting(mut v, key, title, note, k, buttons); return }
+    v.col(key, ui.Box { gap: 10.0, pad: ui.Insets.xy(20.0, 12.0) }) { mut v =>
+        v.col("words", ui.Box { gap: 4.0 }) { mut v =>
+            v.text("title", k.say(title), k.t14_strong)
+            if !note.is_empty() { v.text("note", k.say(note), k.t13_muted) }
+        }
+        v.row("buttons", ui.Box { gap: 8.0, align: .Center }) { mut v => buttons(mut v) }
+    }
+}
+
 pub fn about_page(s: State, k: Look, mut v: ui.View<Msg>) {
     v.row("app", ui.Box { gap: 16.0, align: .Center }) { mut v =>
         if !s.logo.tile.is_none() { v.image("tile", ui.Size.new(56.0, 56.0), s.logo.tile) }
@@ -127,7 +143,7 @@ pub fn about_page(s: State, k: Look, mut v: ui.View<Msg>) {
             fact(mut v, "disk", "Storage", "Where BloodyHands keeps its data", "${file_size(free)} free", k)
         }
         line(mut v, "l3", k)
-        setting(mut v, "settings", "Settings", h.settings, k) { mut v =>
+        roomy(mut v, "settings", "Settings", h.settings, k, h.settings.is_empty()) { mut v =>
             let word = if !wait.is_empty() { wait } else if h.settings.is_empty() { "Valid" } else { "Damaged" }
             v.text_box("value", k.say(word), .Hug, .Hug, k.t13_soft)
             if !h.settings.is_empty() && !s.about.asking {
@@ -142,7 +158,7 @@ pub fn about_page(s: State, k: Look, mut v: ui.View<Msg>) {
         for i in 0..all.len() {
             if i > 0 { line(mut v, "line-$i", k) }
             let path = agent.native("${s.home}/${all[i].1}")
-            setting(mut v, "path-$i", all[i].0, path, k) { mut v =>
+            roomy(mut v, "path-$i", all[i].0, path, k, false) { mut v =>
                 let label = if s.copied == path { "Copied" } else { "Copy path" }
                 push_button(mut v, "copy", label, .Quiet, k, .Copy(path.clone()))
             }
@@ -151,13 +167,13 @@ pub fn about_page(s: State, k: Look, mut v: ui.View<Msg>) {
     heading(mut v, "h2", "Help", k)
     card(mut v, "source", k) { mut v =>
         let told = s.diagnostics()
-        setting(mut v, "report", "Diagnostics", "The state above for a bug report, without your files or keys", k) {
+        roomy(mut v, "report", "Diagnostics", "The state above for a bug report, without your files or keys", k, false) {
             mut v => push_button(mut v, "copy", if s.copied == told { "Copied" } else { "Copy diagnostics" }, .Quiet, k,
                 .Copy(told.clone()))
         }
         line(mut v, "l4", k)
         let from = "A port of microsoft/FreeHand, under its MIT licence"
-        setting(mut v, "fork", "github.com/nlz242/BloodyHands", from, k) { mut v =>
+        roomy(mut v, "fork", "github.com/nlz242/BloodyHands", from, k, false) { mut v =>
             push_button(mut v, "open", "Open", .Quiet, k, .Site(SITE))
             push_button(mut v, "copy", if s.copied == SITE { "Copied" } else { "Copy link" }, .Quiet, k, .Copy(SITE))
         }

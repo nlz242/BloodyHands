@@ -1,0 +1,63 @@
+/// Commit messages that are being written, one for each repository. They stay when the person looks at another folder,
+/// and for the next start.
+namespace bloodyhands
+
+pub struct Note { pub root: str, pub text: str }
+
+/// The oldest go when there are more.
+const MOST_NOTES: u64 = 50
+
+pub fn State.note_of(s: State, root: str) -> str {
+    for x in s.notes { if x.root == root { return x.text.clone() } }
+    ""
+}
+
+/// Keeps what is in the box for the repository in view.
+pub fn State.keep_note(mut s: State) {
+    let .Some(st) = s.git.status else { return }
+    if !st.repo || st.root.is_empty() { return }
+    let (root, text) = (st.root.clone(), s.git.message.value.clone())
+    if s.note_of(root) == text { return }
+    s.notes = [x.clone() for x in s.notes if x.root != root]
+    if !text.trim().is_empty() { s.notes.push(Note { root, text }) }
+    if s.notes.len() > MOST_NOTES { s.notes = s.notes.slice(1, s.notes.len()) }
+    s.unsaved = true
+}
+
+/// Puts a kept message in the empty box once its repository is known. One that was typed before that is kept.
+pub fn State.fill_note(mut s: State, root: str) {
+    if !s.git.message.value.is_empty() { s.keep_note(); return }
+    let text = s.note_of(root)
+    if !text.is_empty() { s.git.message.set(text) }
+}
+
+/// The message is in a commit now. One that was written meanwhile stays.
+pub fn State.used_note(mut s: State, root: str, message: str) {
+    let left = [x.clone() for x in s.notes if x.root != root || x.text.trim() != message]
+    if left.len() != s.notes.len() { s.notes = left; s.unsaved = true }
+    if s.git.status is .Some(st) && st.root == root && s.git.message.value.trim() == message { s.git.message.set("") }
+}
+
+priv fn notes_file(home: str) -> str { agent.native("$home/commit-drafts.json") }
+
+pub fn save_notes(mut s: State) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<std.json.Value> = []
+    for x in s.notes {
+        let v = std.json.object().finish()
+        agent.put(mut v, "root", agent.text(x.root))
+        agent.put(mut v, "text", agent.text(x.text))
+        out.push(v)
+    }
+    let all = agent.list(out)
+    let raw = all.encode()
+    if raw == s.saved_notes { return }
+    if s.notes.is_empty() { forget(notes_file(s.home))? } else { let _ = agent.write_json(notes_file(s.home), all)? }
+    s.saved_notes = raw
+}
+
+pub fn load_notes(mut s: State) needs { std.sys.Fs } {
+    for v in agent.elements(json_at(notes_file(s.home))) {
+        let x = Note { root: agent.field(v, "root"), text: agent.field(v, "text") }
+        if !x.root.is_empty() && !x.text.is_empty() { s.notes.push(x) }
+    }
+}
