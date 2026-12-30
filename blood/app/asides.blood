@@ -104,7 +104,7 @@ priv fn ask_beside(home: str, session: str, instructions: str, words: str, set: 
     let dir = aside_dir(home, session)
     std.sys.Fs.make_dir_all("$dir/.state")?
     let cfg = json_at("${session_dir(home, session)}/config.json")
-    let levels = agent.efforts_for(agent.field(cfg, "api_base"), agent.field(cfg, "model"))
+    let levels = agent.read_catalog(home).efforts(agent.field(cfg, "api_base"), agent.field(cfg, "model"))
     agent.put(mut cfg, "reasoning_effort", agent.text(agent.fit_effort("low", levels)))
     agent.put(mut cfg, "workdir", agent.text(dir))
     for name in ["status_line", "progress_updates"] { agent.put(mut cfg, name, agent.flag(false)) }

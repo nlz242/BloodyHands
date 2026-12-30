@@ -23,7 +23,7 @@ priv const OWN_WINDOWS: str = """
 pub const LEVELS: str = "none low medium high xhigh max"
 /// What a model is offered when nobody published its levels.
 priv const USUAL_LEVELS: str = "low medium high xhigh max"
-priv const MOST_TOKENS: u64 = 100000000
+const MOST_TOKENS: u64 = 100000000
 
 /// The value of the line that has `name`, or "".
 priv fn value_for(table: str, name: str) -> str {
@@ -63,24 +63,33 @@ priv fn service_names(host: str) -> Vec<str> {
     out
 }
 
-/// The levels that a service publishes for a model: empty when they cannot be set, None when nothing is known.
-pub fn known_efforts(api_base: str, model: str) -> Option<Vec<str>> {
+/// The services and names that a model's levels can be under, in the order to look.
+fn effort_places(api_base: str, model: str) -> Vec<(str, str)> {
     let host = host_of(api_base)
-    if host.is_empty() || model.is_empty() { return .None }
+    if host.is_empty() || model.is_empty() { return [] }
     let plain = model.split("@")[0].clone()
     let parts = plain.split("/")
     let last = parts[parts.len() - 1].clone()
+    let out: Vec<(str, str)> = []
     for service in service_names(host) {
+        for name in [model.clone(), plain.clone(), last.clone(), "$plain@default"] {
+            out.push((service.clone(), name.clone()))
+        }
+    }
+    out
+}
+
+/// The levels that a service publishes for a model: empty when they cannot be set, None when nothing is known.
+pub fn known_efforts(api_base: str, model: str) -> Option<Vec<str>> {
+    for (service, name) in effort_places(api_base, model) {
         let at = MODEL_EFFORTS.find("@$service\n") ?? MODEL_EFFORTS.len()
         // A model's name can hold "@" as well, so the service must stand alone on its line.
         if at == MODEL_EFFORTS.len() || (at > 0 && MODEL_EFFORTS[at - 1..at] != "\n") { continue }
         let rest = MODEL_EFFORTS[at + service.len() + 2..MODEL_EFFORTS.len()]
         let section = rest[0..rest.find("\n@") ?? rest.len()]
-        for name in [model.clone(), plain.clone(), last.clone(), "$plain@default"] {
-            let found = value_for(section, name)
-            if found == "-" { return .Some([]) }
-            if !found.is_empty() { return .Some([x.clone() for x in found.split(",")]) }
-        }
+        let found = value_for(section, name)
+        if found == "-" { return .Some([]) }
+        if !found.is_empty() { return .Some([x.clone() for x in found.split(",")]) }
     }
     .None
 }
@@ -112,7 +121,7 @@ pub fn fit_effort(effort: str, offered: Vec<str>) -> str {
 
 /// What changes in a conversation's settings when it uses `model`: its limits, and an effort that it takes. `reported`
 /// is the window that its service told, or 0. Only what the person set for the connection or the model comes first.
-pub fn model_changes(cfg: std.json.Value, model: str, reported: u64) -> std.json.Value {
+pub fn model_changes(cfg: std.json.Value, model: str, reported: u64, listed: Catalog) -> std.json.Value {
     // Copilot's "auto" picks a model by itself; it is not the model of that name.
     let routed = field(cfg, "provider") == COPILOT && model == "auto"
     let usual = child(cfg, "model_defaults")
@@ -129,11 +138,11 @@ pub fn model_changes(cfg: std.json.Value, model: str, reported: u64) -> std.json
         for k in keys_of(mine) { if !child(mine, k).is_null() { put(mut out, k, child(mine, k)) } }
     } else { put(mut out, "context_window", child(usual, "context_window")) }
     if !truthy(child(out, "context_window")) {
-        let n = if routed { 0 } else if reported > 0 && reported <= MOST_TOKENS { reported } else { known_window(model) }
+        let n = if routed { 0 } else if reported > 0 && reported <= MOST_TOKENS { reported } else { listed.window(model) }
         if n > 0 || !routed || !truthy(own) { put(mut out, "context_window", if n > 0 { count(n) } else { .Null }) }
     }
     let effort = if has(out, "reasoning_effort") { field(out, "reasoning_effort") } else { field(cfg, "reasoning_effort") }
-    let fitted = fit_effort(effort, efforts_for(field(cfg, "api_base"), model))
+    let fitted = fit_effort(effort, listed.efforts(field(cfg, "api_base"), model))
     if fitted != effort { put(mut out, "reasoning_effort", text(fitted)) }
     out
 }

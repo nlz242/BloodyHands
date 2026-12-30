@@ -50,6 +50,14 @@ pub fn keys_of(v: std.json.Value) -> Vec<str> {
 }
 
 /// Sets a field, keeping its place when it exists.
+/// An object's fields in order.
+pub fn fields_of(v: std.json.Value) -> Vec<(str, std.json.Value)> {
+    let out: Vec<(str, std.json.Value)> = []
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() { out.push((keys.get(i).clone(), values.get(i).clone())) }
+    }
+    out
+}
 pub fn put(mut v: std.json.Value, key: str, x: std.json.Value) {
     let out = std.json.object()
     for k in keys_of(v) { if k == key { out.push(k, x) } else { out.push(k, child(v, k)) } }

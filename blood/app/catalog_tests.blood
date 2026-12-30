@@ -1,0 +1,40 @@
+namespace bloodyhands
+
+test "the catalog of models is read again when it is a day old, once, and what it says is used" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("catalog")?
+        defer std.test.TempDir.close_quiet(move t)
+        let home = agent.native("${t.path()}/home")
+        std.sys.Fs.make_dir_all(home)?
+        let now = agent.seconds_now()
+        let s = State { home: home.clone() }
+        let ours = "http://127.0.0.1:8080/v1"
+        renew_catalog(mut s)
+        assert s.todo.len() == 1 && s.todo[0] is .Job(j) && j.chore is .Catalog
+        renew_catalog(mut s)
+        assert s.todo.len() == 1
+        // The job is over: the window takes what it left.
+        std.sys.write_text("$home/models.json", agent.joined([
+            "{\"catalog_synced\": $now, \"models\": {\"brand-new\": {\"context_window\": 777}}, ",
+            "\"efforts\": {\"127.0.0.1\": {\"brand-new\": \"low max\", \"odd\": \"low <b>\"}}}",
+        ]))?
+        s.todo = []
+        s.take_answer(Job { chore: .Catalog }, Answer {})
+        assert s.todo.len() == 1 && s.todo[0] is .Catalog && !s.cataloguing
+        s.catalog = agent.read_catalog(home)
+        s.todo = []
+        renew_catalog(mut s)
+        assert s.todo.is_empty()
+        assert s.catalog.window("brand-new") == 777 && s.catalog.window("gpt-6-astra") == 272000
+        assert s.catalog.efforts(ours, "brand-new") == ["low", "max"] && s.catalog.efforts(ours, "odd").len() == 5
+        // A day later it is due again, unless the last attempt has just failed or the person wants none.
+        std.sys.write_text("$home/models.json", "{\"catalog_synced\": ${now - 90000.0}}")?
+        assert agent.catalog_due(home)
+        std.sys.write_text("$home/models.json", "{\"catalog_synced\": ${now - 90000.0}, \"catalog_tried\": $now}")?
+        assert !agent.catalog_due(home)
+        std.sys.write_text("$home/models.json", "damaged")?
+        assert agent.catalog_due(home)
+        std.sys.write_text("$home/settings.json", "{\"model_catalog_url\": null}")?
+        assert !agent.catalog_due(home)
+    }
+}

@@ -64,11 +64,11 @@ blood = ["agent/models.blood", "agent/signin.blood", "providers/login.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 # What is known about models offline: their windows and the efforts they take. agent/model_data.py writes
-# model_data.blood from the second file, and has to run again when that one changes. Not ported: the daily copy of the
-# models.dev catalog, output limits, and which models take pictures.
+# model_data.blood from the second file, and has to run again when that one changes. The daily copy of the
+# models.dev catalog comes first (session.sync_catalog). Not ported: output limits, and which models take pictures.
 [[port]]
 upstream = "src/freehand/modelmetadata.py"
-blood = ["agent/limits.blood"]
+blood = ["agent/limits.blood", "agent/catalog.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 [[port]]

@@ -339,7 +339,7 @@ priv fn Agent.count_usage(mut a: Agent, u: std.json.Value) -> Counted {
     let own_key = has(u, "byok_cost_usd")
     let reported = child(u, if own_key { "byok_cost_usd" } else { "cost_usd" })
     let priced = truthy(child(a.cfg, "pricing_per_token")) || !own_key || !reported.is_number()
-    let rate = if priced { rates(a.cfg, input) } else { std.json.Value.Null }
+    let rate = if priced { rates(a.cfg, input, a.listed_price) } else { std.json.Value.Null }
     let known = truthy(rate) || reported.is_number()
     let cost = reported.as_f64() ?? 0.0
     if truthy(rate) {

@@ -161,6 +161,8 @@ pub enum Task {
     OpenSite(str)
     /// Reads what is left of a plan, and asks for it when that is old, or in any case.
     Limits(bool)
+    /// Takes what was last read of the catalog of models.
+    Catalog
     Trust { folder: str, yes: bool }
     /// Reads the commands and the files that can be named in a message.
     Hints(str)
@@ -227,6 +229,9 @@ pub struct State {
     pub toasts: u64 = 0,
     pub usage: UsagePage = UsagePage {},
     pub limits: Limits = Limits {},
+    /// What the public catalog says about models, and whether it is being read again.
+    pub catalog: agent.Catalog = agent.Catalog {},
+    pub cataloguing: bool = false,
     pub storage: StoragePage = StoragePage {},
     pub about: AboutPage = AboutPage {},
     /// This computer's distance from UTC, in seconds.

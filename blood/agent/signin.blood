@@ -41,7 +41,7 @@ pub fn form(fields: Vec<(str, str)>) -> str {
 pub struct Answer { pub status: u64, pub body: str }
 
 /// One small request, answered whole. Redirects are not followed: only the named address may get what is sent.
-pub fn fetch(url: str, headers: Vec<(str, str)>, post: Option<str>, limit_ms: u64) -> Answer
+pub fn fetch(url: str, headers: Vec<(str, str)>, post: Option<str>, limit_ms: u64, most: u64 = 4000000) -> Answer
     needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Attempt } {
     let req = match post {
         .Some(body) => http.ClientRequest.post(url).with_text_body(body),
@@ -55,7 +55,7 @@ pub fn fetch(url: str, headers: Vec<(str, str)>, post: Option<str>, limit_ms: u6
     let timed = (move ready).with_timeout(http.ClientTimeout {
         connect_ms: limit_ms, headers_ms: limit_ms, total_ms: limit_ms, idle_ms: limit_ms,
     })
-    let options = http.StreamConfig { allow_http: true, allow_private_ips: true, max_body_bytes: .Some(4000000) }
+    let options = http.StreamConfig { allow_http: true, allow_private_ips: true, max_body_bytes: .Some(most) }
     let s = http.HttpStream.open(timed, options) catch { e => fail attempt_of(e, false) }
     defer http.HttpStream.close(move s)
     let all = std.bytes.Bytes.new()

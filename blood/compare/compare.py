@@ -14,6 +14,7 @@ import concurrent.futures
 import difflib
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -438,6 +439,10 @@ SCENARIOS = {
         [thinking("a", "b"), tool_use("bash", 1, command="true")],
         ("error", 400, {"error": {"type": "invalid_request_error", "message": "Invalid signature in thinking"}}),
         [text("ok")]]),
+    "a price from the catalog": dict(config={"model": "gw/new-model"}, catalog={"gw/new-model": {"pricing": {
+        "input": 1e-3, "cached_input": 1e-4, "cache_write": 2e-3, "output": 5e-3,
+        "long": {"input": 1, "cached_input": 1, "cache_write": 1, "output": 1}, "long_above": 10**6}}},
+        fake=[[say("ok")]]),
     "claude: a long command keeps the cache": dict(env=KEY, config={**WARM, "cache_keepalive_max": 2}, claude=[
         [tool_use("bash", 1, command="sleep 2; echo ready")], [text("ok")]]),
     "claude: a refresh that would not pay": dict(env=KEY, config={**WARM, "pricing_per_token": {
@@ -529,6 +534,9 @@ def observe(which, binary, scenario):
             sign = scenario["signin"]
             auth.refresh_error = sign.get("error")
             signed_in_store(folder / "home", expires_in=sign.get("expires_in", 3600))
+        if "catalog" in scenario:
+            (folder / "home").mkdir(exist_ok=True)
+            (folder / "home/models.json").write_text(json.dumps({"models": scenario["catalog"]}), "utf-8")
         messages = scenario.get("messages")
         command = [sys.executable, "-c", PYTHON] if which == "python" else [str(binary)]
         command += ["submit", str(home), *messages] if messages else ["run", str(home)]
@@ -995,7 +1003,130 @@ def compare_limits(binary):
     return "\n".join(problems) or None
 
 
-TABLES = {"sign-in": compare_sign_in, "copilot sign-in": compare_device_sign_in, "prices": compare_prices,
+def some_catalog():
+    """A catalog in the form of models.dev's, with what makes its entries differ from one service to another."""
+    pick = random.Random(7)
+    names = ["new-model", "maker/new-model", "lab/open-model", "open-model", "a/b/deep", "deep", "gpt-6-astra", "Big_One",
+             "x@eu", "claude-opus-9", "anthropic/claude-opus-9", "é$model", "gemini-9-pro", "only/here", "two words"]
+    hosts = [None, "https://api.one.example/v1", "https://API.one.example:8443/v2", "https://two.example/openai"]
+    out = {}
+    for i in range(40):
+        models = {}
+        for name in pick.sample(names, 6):
+            info = {"name": name.title(), "limit": {k: pick.choice([0, 4096, 128000, 200000, 2 * 10**8])
+                                                    for k in ("context", "output") if pick.random() < .8}}
+            if pick.random() < .8:
+                cost = {"input": pick.choice([0, 1, 1.25, 8]), "output": pick.choice([2, 10, 0.42])}
+                cost.update({k: pick.choice([0.1, 3]) for k in ("cache_read", "cache_write") if pick.random() < .5})
+                cost["tiers"] = [{"input": 3, "output": 9, "tier": {"type": pick.choice(["context", "context", "time"]),
+                                                                       "size": 200000 + k}} for k in range(pick.randrange(3))]
+                info["cost"] = cost
+            if pick.random() < .7:
+                info["canonical_model_id"] = f"{pick.choice(['service-1', 'service-2', 'lab'])}/{name}"
+            if pick.random() < .7:
+                info["reasoning_options"] = pick.choice([
+                    [], [{"type": "toggle"}], [{"type": "budget"}], [{"type": "effort", "values": ["low", "high", "odd"]}],
+                    [{"type": "effort", "values": ["max", "medium", "none"]}, {"type": "toggle"}]])
+            if pick.random() < .4:
+                info["modalities"] = {"input": pick.choice([[], ["text"], ["text", "image"]])}
+            if pick.random() < .4:
+                info["reasoning"] = pick.random() < .5
+            models[name] = info
+        out[f"service-{i}"] = {"models": models, **({"api": host} if (host := pick.choice(hosts)) else {})}
+    return {**out, "openai": {"models": {"gpt-6-astra": {"limit": {"context": 99000}, "reasoning_options": [
+        {"type": "effort", "values": ["low", "max"]}]}}}, "broken": {"models": None}, "none": 1}
+
+
+# What Python takes from the catalog. It runs by itself, because its home holds for the whole process.
+PYTHON_CATALOG = """
+import json, sys
+from pathlib import Path
+from freehand import session
+from freehand.runtime import agent
+session.sync_catalog(sys.argv[1])
+cases = json.loads(Path(sys.argv[2]).read_text("utf-8"))
+print(json.dumps([session.model_changes(c["cfg"], c["model"]) for c in cases]))
+names = json.loads(sys.argv[3])
+rates = [agent.PRICING.get(agent.base_model(n)) or agent.cached_pricing(n) for n in names]
+print(json.dumps([{**r, "long_above": r.get("long_above", agent.LONG_CONTEXT_ABOVE)} if r and r.get("long") else r
+                  for r in rates]))
+"""
+
+
+def compare_catalog(binary):
+    """What each keeps of the public catalog of models, and what a conversation then takes from it."""
+    raw = some_catalog()
+    asked = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.path)
+            self.send_response(200 if self.path == "/api.json" else 500)
+            self.end_headers()
+            self.wfile.write(json.dumps(raw).encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}"
+    folder = Path(tempfile.mkdtemp(prefix="compare-"))
+    homes = {who: folder / who for who in ("python", "blood")}
+    old = {"catalog_synced": 5, "models": {"gone": {"context_window": 7}, "deep": {"context_window": 1}}}
+    for home in homes.values():
+        home.mkdir()
+        (home / "models.json").write_text(json.dumps(old), "utf-8")
+    cached, settings = homes["blood"] / "models.json", homes["blood"] / "settings.json"
+
+    def run(who, *command):
+        env = {**os.environ, "FREEHAND_HOME": str(homes[who]), "PYTHONPATH": str(REPO / "src"), "PYTHONUTF8": "1"}
+        return subprocess.run([str(x) for x in command], env=env, capture_output=True, encoding="utf-8",
+                              check=True).stdout.splitlines()
+
+    try:
+        settings.write_text(json.dumps({"model_catalog_url": None}))
+        run("blood", binary, "catalog", "-")
+        settings.write_text(json.dumps({"model_catalog_url": f"{url}/broken"}))
+        run("blood", binary, "catalog", "-")
+        run("blood", binary, "catalog", "-")                       # a failure counts for an hour
+        failed = json.loads(cached.read_text("utf-8"))
+        if asked != ["/broken"] or failed["models"] != old["models"] or not failed["catalog_tried"]:
+            return f"after a failure: {asked} {failed}"
+        cached.write_text(json.dumps(old), "utf-8")
+        settings.write_text(json.dumps({"model_catalog_url": f"{url}/api.json"}))
+        run("blood", binary, "catalog", "-")
+        run("blood", binary, "catalog", "-")
+        if asked != ["/broken", "/api.json"]:
+            return f"a fresh copy was read again: {asked}"
+        names = [*{n: 1 for s in raw.values() if isinstance(s, dict) for n in s["models"] or {}}, "gone", "gw/claude-opus-9",
+                 "unheard-of", "gemini-2.5-pro"]
+        cases = [{"cfg": {"api_base": base, "reasoning_effort": effort}, "model": name} for name in names for base in (
+            "https://api.one.example/v1", "https://two.example/x", "https://api.openai.com/v1", "http://127.0.0.1:8080/v1")
+            for effort in ("medium", "max")]
+        (folder / "cases").write_text(json.dumps(cases), "utf-8")
+        python = [json.loads(x) for x in run("python", sys.executable, "-c", PYTHON_CATALOG, f"{url}/api.json",
+                                             folder / "cases", json.dumps(names))]
+        kept = []
+        for home in homes.values():
+            data = json.loads((home / "models.json").read_text("utf-8"))
+            models = {n: {k: m[k] for k in ("context_window", "pricing") if k in m} for n, m in data["models"].items()}
+            kept.append(json.dumps([{n: m for n, m in models.items() if m}, data["efforts"]], indent=1, sort_keys=True,
+                                   ensure_ascii=False).splitlines())
+        if kept[0] != kept[1]:
+            return "\n".join(list(difflib.unified_diff(*kept, "python", "blood", n=2, lineterm=""))[:40])
+        blood = [[json.loads(x) for x in run("blood", binary, "models", folder / "cases")],
+                 [json.loads(x) for x in run("blood", binary, "prices", *names)]]
+        for what, theirs, ours in zip((cases, names), python, blood, strict=True):
+            for case, expected, got in zip(what, theirs, ours, strict=True):
+                if got != expected:
+                    return f"{case}: python {expected}, blood {got}"
+        return None
+    finally:
+        server.shutdown()
+
+
+TABLES = {"model catalog": compare_catalog, "sign-in": compare_sign_in, "copilot sign-in": compare_device_sign_in, "prices": compare_prices,
           "models": compare_models, "plan limits": compare_limits, "connection settings": compare_settings,
           "chosen models and icons": compare_choices, "brand icons": compare_brands,
           "request bodies": compare_bodies, "questions": compare_questions}

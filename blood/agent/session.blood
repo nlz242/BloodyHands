@@ -53,6 +53,8 @@ pub struct Agent {
     /// The request whose cache a long command keeps alive, and whether the service refused to do that.
     warm: Option<Warm> = .None,
     refreshes_refused: bool = false,
+    /// What the catalog says that the model costs, when this program does not know.
+    listed_price: std.json.Value = .Null,
     /// How many items there were before the last reply.
     priv reply_at: u64 = 0,
 }
@@ -211,6 +213,9 @@ pub fn Agent.load_config(mut a: Agent) needs { std.sys.Fs } fails { std.sys.IoEr
     // A config that names no key must not get OPENAI_API_KEY for another address: key_name decides by the address.
     if !truthy(child(data, "api_key_env")) { put(mut cfg, "api_key_env", .Null) }
     a.cfg = cfg
+    let model = field(a.cfg, "model")
+    let known = truthy(child(a.cfg, "pricing_per_token")) || builtin_price(base_model(model)).is_some()
+    a.listed_price = if known || a.keys_home.is_empty() { .Null } else { catalog_price(a.keys_home, model) }
 }
 
 pub fn Agent.load_prompt(mut a: Agent) needs { std.sys.Fs } fails { std.sys.IoError } {

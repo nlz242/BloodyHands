@@ -29,7 +29,7 @@ pub fn Agent.start_keeping(a: Agent) -> Keeping {
     let .Some(warm) = a.warm else { return Keeping {} }
     let every = child(a.cfg, "cache_keepalive_s").as_f64() ?? 0.0
     if every <= 0.0 || every >= CACHE_LIFE_S { return Keeping {} }
-    let rate = rates(a.cfg, whole(a.meta, "last_context_tokens"))
+    let rate = rates(a.cfg, whole(a.meta, "last_context_tokens"), a.listed_price)
     let read = real(rate, "cached_input")
     let write = if has(rate, "cache_write") { real(rate, "cache_write") } else { real(rate, "input") }
     if read <= 0.0 || read >= write { return Keeping {} }

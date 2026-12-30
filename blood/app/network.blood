@@ -114,6 +114,10 @@ pub fn with_network(mut cfg: std.json.Value, saved: std.json.Value) {
         let fits = try { providers.check_advanced(one.finish())?; true } catch { providers.Refused.Invalid { .. } => false }
         if fits { agent.put(mut cfg, k, x) }
     }
+    // Set by hand only, as in FreeHand. An empty value turns the refreshes off, so it counts too.
+    for k in ["cache_keepalive_s", "cache_keepalive_max"] {
+        if agent.has(saved, k) { agent.put(mut cfg, k, agent.child(saved, k)) }
+    }
 }
 
 pub fn network_form(s: State, k: Look, mut v: ui.View<Msg>) {
