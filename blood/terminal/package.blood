@@ -9,5 +9,6 @@ Package {
     ]
     // `ui.terminal` can also show terminals of other computers, which needs the last three; nothing here does.
     caps: [.Clock, .Env, .Fs, .Process, .Net, .Random, .Scheduler]
+    test_caps: [.Stdio]
     ffi: Ffi {}
 }

@@ -39,12 +39,12 @@ pub fn Shells.run(mut s: Shells, mut t: Terminals, now: u64) -> bool
                 if x.id == id && !x.typed.enqueue(bytes) { t.problem = "Terminal input is blocked." }
             },
             .Resize { id, size, pixels } => for x in mut s.shells {
-                if x.id == id { x.pty.resize(win_size(size, pixels)) catch { std.sys.IoError { .. } => () } }
+                if x.id == id { let _ = x.resize(win_size(size, pixels)) }
             },
             .Close(id) => for x in mut s.shells {
                 if x.id == id {
                     x.closed = .Some(now)
-                    x.pty.signal(.Hangup) catch { std.sys.IoError { .. } => () }
+                    let _ = x.hang_up()
                 }
             },
         }
@@ -56,6 +56,15 @@ pub fn Shells.run(mut s: Shells, mut t: Terminals, now: u64) -> bool
         if s.finish(i, mut t, now) { changed = true } else { i += 1 }
     }
     changed
+}
+
+/// Both fail when the shell has just ended, which `finish` notices.
+priv fn Shell.resize(mut x: Shell, size: pty.WinSize) -> bool needs { pty.PtySys } {
+    try { x.pty.resize(size)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn Shell.hang_up(mut x: Shell) -> bool needs { pty.PtySys } {
+    try { x.pty.signal(.Hangup)?; true } catch { std.sys.IoError { .. } => false }
 }
 
 priv fn win_size(size: vt.GridSize, pixels: Option<vt.PixelSize>) -> pty.WinSize {
@@ -81,7 +90,11 @@ priv fn Shells.start(mut s: Shells, id: u64, cwd: str, line: str)
     let p = pty.Pty.spawn(shell.program, shell.args, options)?
     // A shell that does not read must not stop the window.
     if p.wait_handle().as_raw_fd() is .Some(fd) {
-        std.os.fcntl_nonblocking(fd, true) catch { std.os.Errno { .. } => () }
+        let code = try { std.os.fcntl_nonblocking(fd, true)?; 0 } catch { std.os.Errno { code } => code }
+        if code != 0 {
+            let _ = p.kill_and_close()
+            fail std.sys.io_of(code, shell.program)
+        }
     }
     let x = Shell { id, pty: move p }
     if !line.is_empty() { let _ = x.typed.enqueue(std.bytes.of_str("$line\r")) }
