@@ -24,7 +24,9 @@ pub fn from_folder(all: Vec<Chunk>, folder: str) -> Vec<Chunk> {
     }, ..x.clone() } for x in all]
 }
 
-priv fn led(runs: Vec<Run>, folder: str) -> Vec<Run> { [Run { link: starting(r.link, folder), ..r.clone() } for r in runs] }
+priv fn led(runs: Vec<Run>, folder: str) -> Vec<Run> {
+    [Run { link: starting(r.link, folder), ..r.clone() } for r in runs]
+}
 
 priv fn starting(to: str, folder: str) -> str {
     // A picture between words has a mark before its path.
@@ -49,7 +51,7 @@ pub fn link_path(to: str) -> str {
 /// The file that a link in a conversation names.
 pub fn linked_file(folder: str, to: str) -> str {
     let parts = to.split(FROM)
-    if parts.len() > 1 { return std.path.normalize(linked_file(parts[0], parts[1])) }
+    if parts.len() > 1 { return std.path.normalize_in(std.path.host_flavor(), linked_file(parts[0], parts[1])) }
     let path = link_path(to)
     let whole = path.starts_with("/") || path.starts_with("\\") || (path.len() > 1 && path.byte(1) == ':')
     agent.native(if whole { path } else {

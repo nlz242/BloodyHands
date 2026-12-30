@@ -12,7 +12,8 @@ const HTML_MAX: u64 = 65536
 /// asking another program for that would wait for this window.
 pub fn pasted(text: str, own: str) -> str needs { ClipHtml, std.sys.Process } {
     let said = text.trim()
-    if said.is_empty() || said.len() > 2000 || said.contains("\n") || said.contains("\r") || text == own { return text.clone() }
+    if said.is_empty() || said.len() > 2000 || text == own { return text.clone() }
+    if said.contains("\n") || said.contains("\r") { return text.clone() }
     let to = copied_link(said, clipboard_html())
     if to.is_empty() { text.clone() } else { to }
 }
@@ -78,7 +79,9 @@ priv fn tag_end(s: str, from: u64) -> u64 {
     let quote: u8 = 0
     for i in from..s.len() {
         let c = s.byte(i)
-        if quote != 0 { if c == quote { quote = 0 } } else if c == '"' || c == '\'' { quote = c } else if c == '>' { return i }
+        if quote != 0 {
+            if c == quote { quote = 0 }
+        } else if c == '"' || c == '\'' { quote = c } else if c == '>' { return i }
     }
     s.len()
 }
