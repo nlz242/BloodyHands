@@ -1,0 +1,54 @@
+/// First window: sample conversations only, to prove that the app builds, draws and takes clicks on every system.
+namespace bloodyhands
+
+@derive(Copy, Eq) pub enum Msg { Open(u64), Send }
+@derive(Copy) pub struct State { current: u64 = 0, sent: u64 = 0 }
+
+const SESSIONS: [str; 4] = ["Fix the failing test", "Add word_count to textkit", "Explain the retry logic", "Update dependencies"]
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg) })
+    let side = v.style(ui.Style { bg: .Some(t.surface), pad: ui.Insets.all(12.0) })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let title = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD) })
+    let card = v.style(ui.Style { radius: 10.0, bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), pad: ui.Insets.all(14.0) })
+    v.row("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.col("side", ui.Box { w: .Fixed(220.0), h: .Fill, gap: 4.0, style: side }) { mut v =>
+            v.text("brand", "BloodyHands", title)
+            v.rect("gap", ui.Box { h: .Fixed(10.0) })
+            for i in 0..4u64 {
+                let row = v.style(ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 7.0), bg: if i == s.current { .Some(t.border) } else { .None } })
+                v.row_ix(i, ui.Box { style: row }) { mut v =>
+                    v.on_click(.Open(i))
+                    v.label(SESSIONS[i])
+                }
+            }
+        }
+        v.col("main", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.all(24.0) }) { mut v =>
+            v.text("title", SESSIONS[s.current], title)
+            v.col("tool", ui.Box { gap: 6.0, style: card }) { mut v =>
+                v.text("what", "Run the test suite", muted)
+                v.label("$ pytest -q")
+                v.text("res", "12 passed   exit 0, 1.4s", muted)
+            }
+            v.label("All 12 tests pass. The parser dropped the last token when the file had no newline.")
+            v.space()
+            v.row("composer", ui.Box { align: .Center, gap: 10.0, style: card }) { mut v =>
+                v.text("hint", "Message", muted)
+                v.space()
+                ui.kit.button(mut v, "send", "Send", ui.kit.ButtonStyle { kind: .Primary }, .Dark, .Send)
+            }
+        }
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg { .Open(i) => s.current = i, .Send => s.sent += 1 }
+    move cmds
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } { ui.run("BloodyHands", 900.0, 560.0, State {}, draw, on) }
+}
+

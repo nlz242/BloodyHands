@@ -1,0 +1,13 @@
+namespace upstream
+
+test "reads the ledger" {
+    let ports = parse("[[port]]\nupstream = \"a.py\"\nblood = [\"a.blood\", \"b.blood\"]\ncommit = \"abc\"\n")?
+    assert ports.len() == 1 && ports[0].upstream == "a.py" && ports[0].blood.len() == 2 && ports[0].commit == "abc"
+}
+
+test "an empty ledger is fine" { assert parse("# nothing yet\n")?.len() == 0 }
+
+test "an entry without a commit is refused" {
+    let refused = try { let _ = parse("[[port]]\nupstream = \"a.py\"\n")?; false } catch { BadLedger { .. } => true }
+    assert refused
+}

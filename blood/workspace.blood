@@ -1,0 +1,5 @@
+/// BloodyHands: FreeHand rewritten in Blood. Everything outside this folder is upstream's and is never edited here.
+Workspace {
+    members: ["app", "upstream"]
+    toolchain: "0.0.26"
+}

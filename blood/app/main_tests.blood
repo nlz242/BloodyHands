@@ -1,0 +1,21 @@
+namespace bloodyhands
+
+test "clicking a session opens it" {
+    let s = State {}
+    let w = ui.Scene.open<Msg>(64, 900.0, 560.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Down { x: 100.0, y: 101.0 }, draw, on)
+    w.input_with(mut s, .Up { x: 100.0, y: 101.0 }, draw, on)
+    assert s.current == 1
+}
+
+test "Send reaches the app" {
+    let s = State {}
+    let w = ui.Scene.open<Msg>(64, 900.0, 560.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let send = ui.key("root").child("main").child("composer").child("send")
+    w.input_with(mut s, .Activate { id: send }, draw, on)
+    assert s.sent == 1
+}

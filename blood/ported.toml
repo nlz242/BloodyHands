@@ -1,0 +1,7 @@
+# Which upstream files have been ported, and the upstream commit each port matches.
+# `blood run upstream.main` (from this folder) lists what changed upstream since then.
+#
+# [[port]]
+# upstream = "src/freehand/runtime/agent.py"
+# blood = ["agent/loop.blood"]
+# commit = "<full upstream commit>"

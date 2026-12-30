@@ -1,0 +1,8 @@
+/// Reports which ported upstream files changed since the commit that their port matches.
+Package {
+    name: "upstream"
+    version: "0.0.1"
+    entry: "upstream.main"
+    deps: [Dep { name: "toml", source: .Blood }]
+    caps: [.Env, .Fs, .Process, .Stdio]
+}

@@ -1,0 +1,120 @@
+# Builds and tests BloodyHands (the blood/ folder). The other workflows here are upstream's.
+name: BloodyHands
+
+on:
+  push:
+    branches: [blood]
+  pull_request:
+    branches: [blood]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bloodyhands-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: "0.0.26"
+  WGPU_VERSION: v29.0.1.1
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BLOOD_CC: clang-19
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install the window libraries
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang-19 lld-19 mesa-vulkan-drivers libvulkan1 libwayland-dev libxcb1-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libxcb-xkb-dev \
+            libxcb-cursor-dev libxcb-randr0-dev libxcb-xfixes0-dev libxcb-sync-dev libxcb-present-dev \
+            libxcb-shape0-dev libxcb-icccm4-dev libxcb-image0-dev libxcb-util-dev fonts-inter
+          curl -fsSL -o wgpu.zip \
+            "https://github.com/gfx-rs/wgpu-native/releases/download/$WGPU_VERSION/wgpu-linux-x86_64-release.zip"
+          unzip -q wgpu.zip -d wgpu
+          sudo cp -r wgpu/include/webgpu /usr/local/include/
+          sudo cp wgpu/lib/libwgpu_native.so /usr/local/lib/
+          sudo ldconfig
+      - name: Install Blood
+        run: |
+          curl -fsSL -o install.sh \
+            "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
+          sh install.sh --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Check, lint and test
+        working-directory: blood
+        run: |
+          blood check
+          blood lint
+          blood test
+      - name: Build and draw the window
+        working-directory: blood
+        run: |
+          mkdir -p ../out
+          blood build bloodyhands.main -o ../out/bloodyhands
+          ../out/bloodyhands --headless-render ../out/window-linux.png --frames 5
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bloodyhands-linux
+          path: out/
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      # Runners have no graphics card: draw with Windows' software renderer.
+      BLOOD_UI_FORCE_WARP: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Find Visual Studio and Clang
+        run: |
+          $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -property installationPath
+          Import-Module (Join-Path $vs "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+          $before = $env:PATH -split ';'
+          Enter-VsDevShell -VsInstallPath $vs -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          $env:PATH -split ';' | Where-Object { $_ -and $_ -notin $before } |
+            Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          foreach ($v in "INCLUDE", "LIB", "LIBPATH", "WindowsSdkDir", "WindowsSDKVersion", "VCToolsInstallDir") {
+            "$v=$([Environment]::GetEnvironmentVariable($v))" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+          clang --version
+          lld-link --version
+      - name: Install Blood
+        run: |
+          Invoke-WebRequest -OutFile install.ps1 `
+            "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1"
+          ./install.ps1 -Version $env:BLOOD_VERSION -InstallRoot C:\blood -NoPathUpdate
+          "C:\blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Check and test
+        working-directory: blood
+        run: |
+          blood check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          blood test
+          exit $LASTEXITCODE
+      - name: Build and draw the window
+        working-directory: blood
+        run: |
+          New-Item -ItemType Directory -Force ../out | Out-Null
+          blood build bloodyhands.main -o ../out/bloodyhands.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ../out/bloodyhands.exe --headless-render ../out/window-windows.png --frames 5
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bloodyhands-windows
+          path: out/

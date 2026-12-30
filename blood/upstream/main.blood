@@ -1,0 +1,64 @@
+/// `upstream.main [REF]`: compares each entry of `ported.toml` with REF (default `origin/main`).
+/// Exits 1 when something needs porting, so that a build can say so.
+namespace upstream
+
+pub struct Port { pub upstream: str, pub blood: Vec<str>, pub commit: str }
+
+pub struct BadLedger { pub msg: str }
+
+pub fn parse(text: str) -> Vec<Port> fails { BadLedger } {
+    let doc = try { toml.parse(text)? } catch {
+        toml.Error { line, msg, .. } => { fail BadLedger { msg: "ported.toml line $line: $msg" } }
+    }
+    let out: Vec<Port> = []
+    let entries = doc.get_array("port") ?? []
+    for e in entries {
+        let upstream = e.get_str("upstream") ?? ""
+        let commit = e.get_str("commit") ?? ""
+        if upstream.is_empty() || commit.is_empty() {
+            fail BadLedger { msg: "every [[port]] needs an upstream file and a commit" }
+        }
+        let blood: Vec<str> = []
+        for b in e.get_array("blood") ?? [] {
+            if b is .Str(s) { blood.push(s.clone()) }
+        }
+        out.push(Port { upstream, blood, commit })
+    }
+    out
+}
+
+priv fn git(args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command("git")
+    for a in args { std.sys.arg(mut c, a) }
+    std.sys.Process.run(c)?.stdout.trim().clone()
+}
+
+/// The report for one port: empty when upstream has not touched the file.
+pub fn report(p: Port, to: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let range = "${p.commit}..$to"
+    // git reads a path from the current folder unless told that it starts at the top of the repository.
+    let path = ":(top)${p.upstream}"
+    let log = git(["log", "--no-merges", "--format=  %h %s", range.clone(), "--", path.clone()])?
+    if log.is_empty() { return "" }
+    let stat = git(["diff", "--shortstat", range, "--", path])?
+    let blood = std.text.join(p.blood, ", ")
+    "${p.upstream} -> $blood ($stat)\n  $log\n"
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, BadLedger } {
+    let args = std.os.args()
+    let to = if args.len() > 0 { args[0].clone() } else { "origin/main" }
+    let root = git(["rev-parse", "--show-toplevel"])?
+    let ports = parse(std.sys.Fs.read_text("$root/blood/ported.toml")?)?
+    let stale: u64 = 0
+    for p in ports {
+        let r = report(p, to)?
+        if !r.is_empty() {
+            stale += 1
+            std.sys.Stdio.write_out("$r\n")?
+        }
+    }
+    std.sys.Stdio.write_out("$stale of ${ports.len()} ported files changed upstream.\n")?
+    if stale > 0 { 1 } else { 0 }
+}

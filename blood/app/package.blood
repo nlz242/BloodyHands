@@ -1,0 +1,9 @@
+/// The desktop app: one window, no command line.
+Package {
+    name: "bloodyhands"
+    version: "0.0.1"
+    entry: "bloodyhands.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}
