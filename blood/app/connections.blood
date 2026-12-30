@@ -1,0 +1,1102 @@
+/// The Models page of the settings and the model menu of the message box: which services the app may use, what each
+/// offers, and what new conversations start with.
+namespace bloodyhands
+
+/// What a connection's service answered when it was asked for its models.
+pub struct Listed { pub id: str, pub models: Vec<str>, pub problem: str = "" }
+
+/// Where the ChatGPT sign-in is.
+@derive(Copy, Eq)
+pub enum Signing { No, Starting, Waiting, Leaving }
+
+pub struct Links {
+    /// The connection of new conversations.
+    pub active: str = "",
+    pub all: Vec<providers.Connection> = [],
+    pub listed: Vec<Listed> = [],
+    /// The connections being asked for their models, and since when.
+    pub asking: Vec<(str, u64)> = [],
+    /// Favorite models, each with its connection.
+    pub stars: Vec<(str, str)> = [],
+    /// The connection whose settings are open, and the service being added: "" for none, "pick" for the list of them.
+    pub open: str = "",
+    pub adding: str = "",
+    pub name: ui.TextField = ui.TextField {},
+    pub address: ui.TextField = ui.TextField {},
+    pub place: ui.TextField = ui.TextField {},
+    pub model: ui.TextField = ui.TextField {},
+    pub key: ui.TextField = ui.TextField {},
+    pub effort: u64 = 2,
+    /// A service of the person's own speaks Anthropic's API.
+    pub claude: bool = false,
+    pub use_it: bool = true,
+    /// The connection whose removal waits for a second click.
+    pub sure: str = "",
+    /// The connection to use as soon as its service says which models it has.
+    pub pending: str = "",
+    /// Who is signed in with ChatGPT, or "".
+    pub account: str = "",
+    pub signing: Signing = .No,
+    pub sign_url: str = "",
+    pub since: u64 = 0,
+    /// The model menu: the connection it shows, whether it shows the list of them, and the search.
+    pub browsing: str = "",
+    pub switching: bool = false,
+    pub find: ui.TextField = ui.TextField {},
+    /// The highlighted row: its connection and its model.
+    pub on_link: str = "",
+    pub on_model: str = "",
+    /// A row that the arrow keys reached must be scrolled into view.
+    pub reveal: bool = false,
+}
+
+pub enum LinkMsg {
+    Name(ui.FieldChange)
+    Address(ui.FieldChange)
+    Place(ui.FieldChange)
+    Model(ui.FieldChange)
+    Key(ui.FieldChange)
+    Find(ui.FieldChange)
+    Effort(u64)
+    Claude(bool)
+    UseIt(bool)
+    /// Opens a connection's settings, or closes them.
+    Open(str)
+    /// Shows a service's form, "pick" the services, or "" the connections.
+    Add(str)
+    Create
+    Save
+    Default(str)
+    Remove(str)
+    Check(str)
+    Offered(str)
+    SignIn { fresh: bool }
+    SignOut
+    Cancel
+    Page
+    Switch
+    Browse(str)
+    Up
+    Down
+    Enter
+    Star
+    Mark { link: str, model: str }
+    Use { link: str, model: str }
+}
+
+pub enum LinkTask {
+    Read
+    Save { draft: providers.Draft, later: bool }
+    /// Makes a connection the one of new conversations, with a model unless that is "".
+    Default { link: str, model: str }
+    /// Moves the conversation in view to a model of a connection.
+    Move { link: str, model: str }
+    Remove(str)
+    Ask(str)
+    SignIn { fresh: bool }
+    SignOut
+    Cancel
+    Page(str)
+    Stars
+}
+
+/// How long a service may take to list its models, and a sign-in to begin.
+const ASK_LINK_MS: u64 = 15000
+const BEGIN_MS: u64 = 30000
+
+pub fn Links.find_link(l: Links, id: str) -> Option<providers.Connection> {
+    for c in l.all { if c.id == id { return .Some(c.clone()) } }
+    .None
+}
+
+priv fn Links.highlight(mut l: Links, link: str, model: str) {
+    l.on_link = link.clone()
+    l.on_model = model.clone()
+}
+
+pub fn Links.is_asking(l: Links, id: str) -> bool {
+    for x in l.asking { if x.0 == id { return true } }
+    false
+}
+
+pub fn Links.answer(l: Links, id: str) -> Option<Listed> {
+    for x in l.listed { if x.id == id { return .Some(x.clone()) } }
+    .None
+}
+
+pub fn Links.is_star(l: Links, id: str, model: str) -> bool {
+    for x in l.stars { if x.0 == id && x.1 == model { return true } }
+    false
+}
+
+/// The service that a connection belongs to, or None for an address of the person's own.
+pub fn service_for(c: providers.Connection) -> Option<providers.Service> {
+    if agent.field(c.config, "auth") == "chatgpt" {
+        for x in providers.services() { if x.id == "chatgpt" { return .Some(x.clone()) } }
+    }
+    providers.service_of(c.provider(), c.address())
+}
+
+/// Whether a connection has what its service asks for. A server of the person's own may need nothing.
+pub fn is_ready(c: providers.Connection) -> bool {
+    !c.signed_by.is_empty() || (service_for(c).is_none() && c.provider() != agent.ANTHROPIC)
+}
+
+pub fn missing(c: providers.Connection) -> str {
+    if agent.field(c.config, "auth") == "chatgpt" { "Needs you to sign in" } else { "Needs an API key" }
+}
+
+/// The connection of the conversation in view, or of new ones.
+pub fn State.link(s: State) -> str { if s.current.is_empty() { s.links.active.clone() } else { s.chat.link.clone() } }
+
+/// What to call the service of the conversation in view.
+pub fn State.link_name(s: State) -> str {
+    match s.links.find_link(s.link()) { .Some(c) => c.name.clone(), .None => service_name(s.active().api_base) }
+}
+
+/// What to call the service of new conversations.
+pub fn State.active_name(s: State) -> str {
+    match s.links.find_link(s.links.active) { .Some(c) => c.name.clone(), .None => service_name(s.settings.api_base) }
+}
+
+pub fn Links.is_busy(l: Links) -> bool { !l.asking.is_empty() || !(l.signing is .No) }
+
+/// A line of the model menu.
+pub struct Choice { pub link: str, pub model: str, pub star: bool = false, pub heading: str = "" }
+
+/// The models of one connection, the favorites first, or with a search those of every connection that match it.
+pub fn State.choices(s: State) -> Vec<Choice> {
+    let l = s.links
+    let q = std.text.lower(l.find.value.trim())
+    let ids: Vec<str> = [l.browsing.clone()]
+    if !q.is_empty() { for c in l.all { if c.id != l.browsing && is_ready(c) { ids.push(c.id.clone()) } } }
+    let out: Vec<Choice> = []
+    for id in ids {
+        let names = if l.answer(id) is .Some(x) { x.models.clone() } else { [] }
+        let (own, source) = match l.find_link(id) {
+            .Some(c) => (c.model(), c.name.clone()),
+            .None => ("", ""),
+        }
+        if names.is_empty() && !own.is_empty() && id != s.link() { names.push(own) }
+        let used = s.active().model
+        if id == s.link() && !used.is_empty() && !names.contains(used) { names.push(used) }
+        let stars = [n.clone() for n in names if l.is_star(id, n)]
+        for part in [true, false] {
+            let first = true
+            for n in names {
+                if l.is_star(id, n) != part { continue }
+                if !q.is_empty() && !std.text.lower("$n ${model_label(n)} $source").contains(q) { continue }
+                let heading = if !first || !q.is_empty() || stars.is_empty() { "" } else if part { "Favorites" } else {
+                    "All models"
+                }
+                first = false
+                out.push(Choice { link: id.clone(), model: n.clone(), star: part, heading })
+            }
+        }
+    }
+    // Some services take names that they do not list.
+    if out.is_empty() && !q.is_empty() { out.push(Choice { link: l.browsing.clone(), model: l.find.value.trim() }) }
+    out
+}
+
+/// Which line of the menu is highlighted: the one that was, or else the one in use, or the exact match.
+pub fn State.picked_choice(s: State, all: Vec<Choice>) -> u64 {
+    for i in 0..all.len() { if all[i].link == s.links.on_link && all[i].model == s.links.on_model { return i } }
+    let q = std.text.lower(s.links.find.value.trim())
+    let used = if q.is_empty() { s.active().model } else { "" }
+    for i in 0..all.len() {
+        if std.text.lower(all[i].model) == q || (all[i].model == used && all[i].link == s.link()) { return i }
+    }
+    0
+}
+
+pub fn find_id() -> ui.Id {
+    ui.key("root").child("models").child("at").child("across").child("panel").child("find-row").child("find")
+}
+
+/// Asks a connection's service for its models, unless it answered already or cannot.
+priv fn State.ask(mut s: State, id: str) {
+    if s.links.find_link(id) is .Some(c) && is_ready(c) && s.links.answer(id).is_none() && !s.links.is_asking(id) {
+        s.todo.push(.Link(.Ask(id.clone())))
+    }
+}
+
+pub fn State.open_models(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    s.over = .Models
+    s.links.browsing = s.link()
+    s.links.switching = false
+    s.links.find.set("")
+    s.links.highlight("", "")
+    let id = s.links.browsing.clone()
+    s.ask(id)
+    cmds.focus(find_id())
+}
+
+/// Fills the form with a connection's settings.
+pub fn State.fill_form(mut s: State, id: str) {
+    let .Some(c) = s.links.find_link(id) else { return }
+    s.links.name.set(c.name)
+    s.links.address.set(c.address())
+    s.links.model.set(c.model())
+    s.links.key.set("")
+    s.links.effort = effort_index(agent.field(c.config, "reasoning_effort"))
+    s.ask(id)
+}
+
+priv fn State.show_link(mut s: State, id: str) {
+    s.links.open = id.clone()
+    s.links.adding = ""
+    s.links.sure = ""
+    s.fill_form(id)
+}
+
+/// What the form of a new connection becomes.
+priv fn State.new_link(s: State) -> LinkTask fails { providers.Refused } {
+    let l = s.links
+    let service = providers.services()[0].clone()
+    for x in providers.services() { if x.id == l.adding { service = x.clone() } }
+    let own = service.id == "custom" || service.auth == "none"
+    let key = l.key.value.trim()
+    let address = if own { l.address.value.trim() } else { service.fill(l.place.value)? }
+    let model = if service.deployment { l.model.value.trim() } else { service.model.clone() }
+    if service.deployment && model.is_empty() { fail .Invalid { reason: "Enter the deployment's name." } }
+    let provider = if service.id == "custom" && l.claude { agent.ANTHROPIC } else { service.provider.clone() }
+    let auth = if service.id == "custom" { if key.is_empty() { "none" } else { "api_key" } } else { service.auth.clone() }
+    // A connection to this service that never worked, such as a new installation's own, is finished and not doubled.
+    let (id, name) = ("", if service.id == "custom" { l.name.value.trim() } else {
+        service.name.replace(" (local)", "").replace("ChatGPT sign-in", "ChatGPT")
+    })
+    let config = std.json.object().finish()
+    for c in l.all {
+        if service.id == "custom" || is_ready(c) || !(service_for(c) is .Some(x) && x.id == service.id) { continue }
+        id = c.id.clone()
+        name = c.name.clone()
+        config = c.config.clone()
+    }
+    if id.is_empty() {
+        if name.is_empty() { name = "Custom" }
+        let taken = [c.name.clone() for c in l.all]
+        let (base, n) = (name.clone(), 2u64)
+        while taken.contains(name) { name = "$base $n"; n += 1 }
+    }
+    agent.put(mut config, "provider", agent.text(provider))
+    agent.put(mut config, "api_base", agent.text(address))
+    agent.put(mut config, "auth", agent.text(auth))
+    if !service.key_name.is_empty() { agent.put(mut config, "api_key_env", agent.text(service.key_name)) }
+    if !model.is_empty() { agent.put(mut config, "model", agent.text(model)) }
+    // Nobody can name the model of a server like this in advance: it is used once it says what it has.
+    let later = l.use_it && model.is_empty() && providers.default_model(provider).is_empty()
+    let draft = providers.Draft { id, name, config, key, activate: l.use_it && !later }
+    .Save { draft, later }
+}
+
+/// What the form of a saved connection becomes.
+priv fn State.changed_link(s: State) -> LinkTask fails { providers.Refused } {
+    let l = s.links
+    let .Some(c) = l.find_link(l.open) else { fail .Invalid { reason: "Connection not found." } }
+    let config = c.config.clone()
+    let key = l.key.value.trim()
+    if service_for(c).is_none() { agent.put(mut config, "api_base", agent.text(l.address.value.trim())) }
+    if agent.field(config, "auth") == "none" && !key.is_empty() { config = agent.without(config, "auth") }
+    let model = l.model.value.trim()
+    config = if model.is_empty() { agent.without(config, "model") } else {
+        agent.put(mut config, "model", agent.text(model))
+        config
+    }
+    agent.put(mut config, "reasoning_effort", agent.text(EFFORTS[l.effort]))
+    .Save { draft: providers.Draft { id: c.id.clone(), name: l.name.value.clone(), config, key }, later: false }
+}
+
+priv fn State.save_link(mut s: State) {
+    let made = try { if s.links.adding.is_empty() { s.changed_link()? } else { s.new_link()? } } catch {
+        providers.Refused.Invalid { reason } => { s.notice = reason; return },
+    }
+    s.todo.push(.Link(made))
+}
+
+pub fn State.on_link(mut s: State, move m: LinkMsg, mut cmds: ui.Cmds<Msg>) {
+    match move m {
+        .Name(change) => { let _ = s.links.name.apply_change(change) },
+        .Address(change) => { let _ = s.links.address.apply_change(change) },
+        .Place(change) => { let _ = s.links.place.apply_change(change) },
+        .Model(change) => { let _ = s.links.model.apply_change(change) },
+        .Key(change) => { let _ = s.links.key.apply_change(change) },
+        .Find(change) => {
+            let before = s.links.find.value.clone()
+            let _ = s.links.find.apply_change(change)
+            if s.links.find.value == before { return }
+            s.links.highlight("", "")
+            if !s.links.find.value.trim().is_empty() { for c in s.links.all.clone() { s.ask(c.id) } }
+        },
+        .Effort(i) => s.links.effort = i,
+        .Claude(on) => s.links.claude = on,
+        .UseIt(on) => s.links.use_it = on,
+        .Open(id) => {
+            s.notice = ""
+            if s.links.open == id { s.links.open = "" } else { s.show_link(id) }
+        },
+        .Add(id) => {
+            s.notice = ""
+            s.links.adding = id.clone()
+            s.links.use_it = true
+            s.links.claude = false
+            for x in providers.services() {
+                if x.id != id { continue }
+                s.links.name.set("")
+                s.links.address.set(x.api_base)
+                s.links.place.set(x.place_value)
+                s.links.model.set(x.model)
+                s.links.key.set("")
+            }
+        },
+        .Create | .Save => {
+            s.notice = ""
+            s.save_link()
+        },
+        .Default(id) => {
+            s.notice = ""
+            let model = ""
+            if s.links.find_link(id) is .Some(c) { model = c.model() }
+            if model.is_empty() && s.links.answer(id) is .Some(x) && !x.models.is_empty() { model = x.models[0].clone() }
+            if model.is_empty() {
+                s.links.pending = id.clone()
+                s.show_link(id)
+                s.notice = "Choose a model to start using this connection."
+            } else { s.todo.push(.Link(.Default { link: id, model })) }
+        },
+        .Remove(id) => if s.links.sure == id { s.todo.push(.Link(.Remove(id))) } else { s.links.sure = id },
+        .Check(id) => if !s.links.is_asking(id) { s.todo.push(.Link(.Ask(id))) },
+        .Offered(model) => s.links.model.set(model),
+        .SignIn { fresh } => {
+            s.notice = ""
+            s.links.signing = .Starting
+            s.todo.push(.Link(.SignIn { fresh }))
+        },
+        .SignOut => {
+            s.links.signing = .Leaving
+            s.todo.push(.Link(.SignOut))
+        },
+        .Cancel => {
+            s.links.signing = .No
+            s.todo.push(.Link(.Cancel))
+        },
+        .Page => s.todo.push(.Link(.Page(s.links.sign_url.clone()))),
+        .Switch => s.links.switching = !s.links.switching,
+        .Browse(id) => {
+            s.links.browsing = id.clone()
+            s.links.switching = false
+            s.links.find.set("")
+            s.links.highlight("", "")
+            s.ask(id)
+            cmds.focus(find_id())
+        },
+        .Up => s.step(false),
+        .Down => s.step(true),
+        .Enter => {
+            let all = s.choices()
+            if all.is_empty() { return }
+            let x = all[s.picked_choice(all)].clone()
+            s.use_model(x.link, x.model)
+            s.over = .None
+            cmds.focus(draft_id())
+        },
+        .Star => {
+            let all = s.choices()
+            if all.is_empty() { return }
+            let x = all[s.picked_choice(all)].clone()
+            s.mark(x.link, x.model)
+            // The line moves to another part of the list, and stays highlighted.
+            s.links.highlight(x.link, x.model)
+            s.links.reveal = true
+        },
+        .Mark { link, model } => s.mark(link, model),
+        .Use { link, model } => s.use_model(link, model),
+    }
+}
+
+/// Moves the highlight of the model menu by one line, and around at its ends.
+priv fn State.step(mut s: State, down: bool) {
+    let all = s.choices()
+    let n = all.len()
+    if n == 0 { return }
+    let at = (s.picked_choice(all) + (if down { 1 } else { n - 1 })) % n
+    s.links.highlight(all[at].link, all[at].model)
+    s.links.reveal = true
+}
+
+priv fn State.mark(mut s: State, link: str, model: str) {
+    if s.links.is_star(link, model) {
+        s.links.stars = [(x.0.clone(), x.1.clone()) for x in s.links.stars if x.0 != link || x.1 != model]
+    } else { s.links.stars.push((link.clone(), model.clone())) }
+    s.todo.push(.Link(.Stars))
+}
+
+priv fn State.use_model(mut s: State, link: str, model: str) {
+    s.links.highlight(link, model)
+    if link == s.link() { s.todo.push(.Use { model: model.clone(), effort: s.active().effort }); return }
+    if s.links.find_link(link) is .Some(c) && !is_ready(c) {
+        s.notice = "${c.name}: ${missing(c)}."
+        return
+    }
+    if s.current.is_empty() { s.todo.push(.Link(.Default { link: link.clone(), model: model.clone() })) } else {
+        s.todo.push(.Link(.Move { link: link.clone(), model: model.clone() }))
+    }
+}
+
+/// Takes in the models that a connection's service offers. Returns whether the settings changed and must be saved.
+pub fn State.offer(mut s: State, id: str, models: Vec<str>, problem: str) -> bool {
+    s.links.asking = [(x.0.clone(), x.1) for x in s.links.asking if x.0 != id]
+    s.links.listed = [x.clone() for x in s.links.listed if x.id != id]
+    s.links.listed.push(Listed { id: id.clone(), models: models.clone(), problem: problem.clone() })
+    let best = if id == s.links.active { choice(s.settings.model, s.settings.found, models) } else { "" }
+    let typed = s.links.model.value.trim()
+    if s.links.open == id && s.links.adding.is_empty() {
+        if typed.is_empty() && models.len() > 0 { s.links.model.set(models[0]) }
+        if !best.is_empty() && typed == s.settings.model { s.links.model.set(best) }
+    }
+    if s.links.pending == id && models.len() > 0 {
+        s.links.pending = ""
+        s.todo.push(.Link(.Default { link: id.clone(), model: models[0].clone() }))
+    }
+    if best.is_empty() || best == s.settings.model { return false }
+    s.settings.model = best.clone()
+    s.settings.found = best
+    true
+}
+
+/// Reads the connections again. When settings.json is damaged there are none, and nothing may replace it.
+pub fn read_links(mut s: State) needs { Files } fails { std.sys.IoError, providers.Refused } {
+    s.links.account = providers.signed_in_as(s.home)
+    let kept = agent.child(json_at("${s.home}/settings.json"), "favorite_models")
+    s.links.stars = []
+    for id in agent.keys_of(kept) {
+        for m in agent.elements(agent.child(kept, id)) { s.links.stars.push((id.clone(), m.as_str() ?? "")) }
+    }
+    let read = providers.connections(s.home)?
+    s.links.active = read.active.clone()
+    s.links.all = read.items
+}
+
+pub fn do_links(mut s: State, t: LinkTask, now: u64) needs { Files } {
+    let done = try { change_links(mut s, t, now)? } catch {
+        providers.Refused.Invalid { reason } => reason,
+        std.sys.IoError { path, kind } => "${kind.message()}: $path",
+    }
+    if !done.is_empty() { s.notice = done }
+}
+
+/// Makes a connection the one of new conversations, and takes its settings over.
+priv fn use_link(mut s: State, id: str, model: str) needs { Files } fails { std.sys.IoError, providers.Refused } {
+    providers.activate(s.home, id, model)?
+    take_settings(mut s)?
+}
+
+/// The settings of the active connection, after it changed on disk.
+priv fn take_settings(mut s: State) needs { Files } fails { std.sys.IoError, providers.Refused } {
+    read_links(mut s)?
+    let on = s.links.active.clone()
+    let new = load_settings(s.home)
+    let offered = if s.links.answer(on) is .Some(x) { x.models.clone() } else { [] }
+    new.found = if offered.contains(new.model) { new.model.clone() } else { "" }
+    s.settings = new
+    save_settings(s.home, s.settings)?
+}
+
+/// Returns what to tell the person.
+priv fn change_links(mut s: State, t: LinkTask, now: u64) -> str
+    needs { Files } fails { std.sys.IoError, providers.Refused } {
+    match t {
+        .Read => {
+            read_links(mut s)?
+            // A newcomer starts from the services.
+            let any = false
+            for c in s.links.all { if is_ready(c) { any = true } }
+            if !any { s.links.adding = "pick" }
+            if s.links.open.is_empty() { return "" }
+            let id = s.links.open.clone()
+            s.fill_form(id)
+            ""
+        },
+        .Save { draft, later } => {
+            let id = providers.save(s.home, draft)?
+            if id == s.links.active || draft.activate { take_settings(mut s)? } else { read_links(mut s)? }
+            if later { s.links.pending = id.clone() }
+            s.links.listed = [x.clone() for x in s.links.listed if x.id != id]
+            s.show_link(id)
+            if draft.id.is_empty() { "Connection added." } else { "Saved." }
+        },
+        .Default { link, model } => {
+            use_link(mut s, link, model)?
+            let name = s.active_name()
+            if s.links.open == link { s.fill_form(link) }
+            s.ask(link)
+            if s.over is .Settings { "New conversations will use $name." } else { "" }
+        },
+        .Move { link, model } => {
+            let .Some(c) = s.links.find_link(link) else { return "Connection not found." }
+            change_model(s.home, s.current, model, s.chat.effort, providers.session_settings(c, model))?
+            s.chat.link = link.clone()
+            s.chat.model = model.clone()
+            s.chat.api_base = c.address()
+            ""
+        },
+        .Remove(id) => {
+            providers.remove(s.home, id)?
+            s.links.open = ""
+            s.links.sure = ""
+            read_links(mut s)?
+            ""
+        },
+        .Ask(id) => {
+            if !is_file_name(id) { return "This connection's id cannot be used: $id" }
+            std.sys.Fs.make_dir_all("${s.home}/models")?
+            forget("${s.home}/models/$id.json")?
+            start_self(["--models", id.clone()])?
+            s.links.asking.push((id.clone(), now))
+            ""
+        },
+        .SignIn { fresh } => {
+            providers.cancel_sign_in(s.home)?
+            s.links.sign_url = ""
+            s.links.since = now
+            start_self([if fresh { "--sign-in-again" } else { "--sign-in" }])?
+            ""
+        },
+        .SignOut => {
+            s.links.since = now
+            start_self(["--sign-out"])?
+            ""
+        },
+        .Cancel => { providers.cancel_sign_in(s.home)?; "" },
+        .Page(url) => { providers.open_page(url); "" },
+        .Stars => {
+            let all = std.json.object().finish()
+            for (id, _) in s.links.stars {
+                agent.put(mut all, id, agent.list([agent.text(x.1) for x in s.links.stars if x.0 == id]))
+            }
+            save_field(s.home, "favorite_models", all)?
+            ""
+        },
+    }
+}
+
+priv fn is_file_name(id: str) -> bool { agent.matches("^[a-z0-9_-]{1,80}$$", id) }
+
+/// Takes in what the processes that wait for a service have written.
+pub fn hear_links(mut s: State, now: u64) needs { Files } {
+    for x in s.links.asking.clone() {
+        let raw = agent.read_optional("${s.home}/models/${x.0}.json") catch { std.sys.IoError { .. } => .None }
+        if raw.is_none() && now < x.1 + ASK_LINK_MS { continue }
+        let v = std.json.Value.parse(raw ?? "") ?? .Null
+        let names: Vec<str> = [n.as_str() ?? "" for n in agent.elements(agent.child(v, "models"))]
+        let why = agent.field(v, "problem")
+        if names.is_empty() && why.is_empty() { why = "The service did not answer in time." }
+        if !s.offer(x.0, names, why) { continue }
+        let saved = try { save_settings(s.home, s.settings)?; read_links(mut s)?; "" } catch {
+            std.sys.IoError { path, kind } => "${kind.message()}: $path",
+            providers.Refused.Invalid { reason } => reason,
+        }
+        if !saved.is_empty() { s.notice = saved }
+    }
+    if s.links.signing is .No { return }
+    let at = providers.sign_in_state(s.home)
+    if s.links.signing is .Leaving {
+        if providers.signed_in_as(s.home).is_empty() || now > s.links.since + BEGIN_MS {
+            s.links.signing = .No
+            do_links(mut s, .Read, now)
+        }
+        return
+    }
+    match at.state {
+        "waiting" => { s.links.signing = .Waiting; s.links.sign_url = at.url.clone() },
+        "failed" => { s.links.signing = .No; s.notice = at.reason.clone() },
+        "done" => {
+            s.links.signing = .No
+            if s.links.adding == "chatgpt" { s.links.account = at.email.clone(); s.save_link() } else {
+                do_links(mut s, .Read, now)
+            }
+        },
+        _ => if s.links.signing is .Starting && now > s.links.since + BEGIN_MS {
+            s.links.signing = .No
+            s.notice = "The sign-in could not start. Try again."
+        },
+    }
+}
+
+/// The process that asks a connection's service for its models.
+pub fn look_up(id: str) -> u8 needs { agent.Machine } {
+    let home = app_home()
+    let o = std.json.object()
+    let why = try {
+        let .Some(c) = providers.connections(home)?.find(id) else { fail providers.Refused.Invalid {
+            reason: "Connection not found.",
+        } }
+        let all: Vec<std.json.Value> = [agent.text(n) for n in providers.models_of(home, c)?]
+        o.push("models", agent.list(move all))
+        ""
+    } catch {
+        agent.Attempt.Status { status, body, retry_after } =>
+            agent.no_models_text(.Status { status, body, retry_after }),
+        agent.Attempt.Stream { code, body, retry_after } => agent.no_models_text(.Stream { code, body, retry_after }),
+        agent.Attempt.Cut { detail } => agent.no_models_text(.Cut { detail }),
+        agent.Attempt.Network { detail, lost, refused, certificate } =>
+            agent.no_models_text(.Network { detail, lost, refused, certificate }),
+        agent.Attempt.Unreadable { detail } => agent.no_models_text(.Unreadable { detail }),
+        agent.SignInError.NeedLogin { reason } | agent.SignInError.Failed { reason } => reason,
+        providers.Refused.Invalid { reason } => reason,
+        std.sys.IoError { path, kind } => "${kind.message()}: $path",
+    }
+    if !why.is_empty() { o.push("problem", agent.text(why)) }
+    if !is_file_name(id) { return 2 }
+    try {
+        std.sys.Fs.make_dir_all("$home/models")?
+        let _ = agent.write_json("$home/models/$id.json", o.finish())?
+        0u8
+    } catch { std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("${kind.message()}: $path"); 1 } }
+}
+
+/// The processes that sign in and out.
+pub fn sign(how: str) -> u8 needs { agent.Machine } {
+    let home = app_home()
+    try {
+        if how == "--sign-out" { let _ = providers.sign_out(home)?; 0u8 } else {
+            providers.sign_in(home, true, how == "--sign-in-again")?
+        }
+    } catch { std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("${kind.message()}: $path"); 1 } }
+}
+
+/// How a connection is, and in which colour to say it.
+priv fn status_of(s: State, c: providers.Connection, k: Look) -> (ui.Color, str) {
+    if !is_ready(c) { return (k.p.amber, missing(c)) }
+    if s.links.is_asking(c.id) { return (k.p.edge, "Checking") }
+    if s.links.answer(c.id) is .Some(x) && x.models.is_empty() {
+        return if service_for(c).is_none() { (k.p.amber, "No list of models") } else { (k.p.ok, "Ready") }
+    }
+    if s.links.answer(c.id).is_some() || !c.signed_by.is_empty() { (k.p.ok, "Ready") } else {
+        (k.p.edge, "Not checked")
+    }
+}
+
+priv fn status_line(s: State, c: providers.Connection, words: str, k: Look, mut v: ui.View<Msg>) {
+    let (ink, said) = status_of(s, c, k)
+    v.row("state", ui.Box { gap: 7.0, align: .Center }) { mut v =>
+        let dot = v.style(ui.Style { radius: 3.5, bg: .Some(ink) })
+        v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot })
+        one_line(mut v, "text", if words.is_empty() { said } else { "$words · $said" }, k.t12_muted)
+    }
+}
+
+pub fn models_page(s: State, k: Look, mut v: ui.View<Msg>) {
+    card(mut v, "now", k) { mut v =>
+        v.col("words", ui.Box { gap: 7.0, pad: ui.Insets.xy(24.0, 22.0) }) { mut v =>
+            v.text("label", "New conversations use", k.t13_muted)
+            let big = v.style(ui.Style { color: .Some(k.p.ink), font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
+            v.text_box("name", model_label(s.settings.model), .Fill, .Fixed(26.0), big)
+            if s.links.find_link(s.links.active) is .Some(c) { status_line(s, c, c.name, k, mut v) }
+        }
+    }
+    if !(s.links.signing is .No) { signing(s, k, mut v) }
+    if !s.links.adding.is_empty() { add_page(s, k, mut v); return }
+    v.row("mine", ui.Box { align: .Center, pad: ui.Insets { left: 0.0, top: 18.0, right: 0.0, bottom: 0.0,
+        specified: true } }) { mut v =>
+        v.text_box("text", "Your connections", .Fill, .Fixed(24.0), k.t16_strong)
+        push_button(mut v, "add", "Add connection", .Quiet, k, .Link(.Add("pick")))
+    }
+    for i in 0..s.links.all.len() {
+        let c = s.links.all[i]
+        card(mut v, "link-$i", k) { mut v =>
+            link_row(s, c, k, mut v)
+            if s.links.open == c.id {
+                line(mut v, "line", k)
+                v.col("form", ui.Box { gap: 8.0, pad: ui.Insets.all(20.0) }) { mut v => link_form(s, c, k, mut v) }
+            }
+        }
+    }
+}
+
+priv fn link_row(s: State, c: providers.Connection, k: Look, mut v: ui.View<Msg>) {
+    let open = s.links.open == c.id
+    let st = v.style(ui.Style { radius: 16.0, hover_bg: .Some(k.p.hover), pad: ui.Insets.xy(20.0, 12.0) })
+    v.row("row", ui.Box { min_h: 62.0, gap: 14.0, align: .Center, style: st }) { mut v =>
+        v.on_click(.Link(.Open(c.id.clone())))
+        v.col("words", ui.Box { gap: 4.0 }) { mut v =>
+            one_line(mut v, "name", c.name, k.t14_strong)
+            status_line(s, c, model_label(c.model()), k, mut v)
+        }
+        if c.id == s.links.active { v.text_box("default", "Default", .Hug, .Hug, k.t12_muted) } else {
+            push_button(mut v, "use", "Make default", .Quiet, k, .Link(.Default(c.id.clone())))
+        }
+        icon(mut v, "open", if open { "up" } else { "down" }, 15.0, k.p.muted)
+    }
+}
+
+/// A box to type in, with its name above and what it is for below.
+priv fn labelled(mut v: ui.View<Msg>, key: str, title: str, about: str, hint: str, field: ui.TextField, enter: Msg,
+    k: Look, wrap: (move ui.FieldChange) -> LinkMsg) {
+    v.text("$key-name", title, k.t14_strong)
+    let st = field_style(mut v, field.value.is_empty(), k)
+    v.text_field(key, hint, field, ui.FieldSpec { style: st }) { move c => Msg.Link(wrap(move c)) }
+    v.on_key(.Enter, ui.Mods {}, enter.clone())
+    v.on_key(.Escape, ui.Mods {}, .Close)
+    if !about.is_empty() { v.text("$key-note", about, k.t13_muted) }
+    v.spacer("$key-gap", .Fixed(1.0), .Fixed(8.0))
+}
+
+priv fn key_field(s: State, mut v: ui.View<Msg>, about: str, enter: Msg, k: Look) {
+    v.text("key-name", "API key", k.t14_strong)
+    // The key is not readable on screen, only its length.
+    let hidden = v.style(ui.Style { radius: 8.0, bg: .Some(k.p.bg), hover_bg: .Some(k.p.bg), border_w: 1.0,
+        border: .Some(k.p.edge), pad: ui.Insets.xy(12.0, 6.0),
+        color: .Some(if s.links.key.value.is_empty() { k.p.faint } else { k.p.bg }),
+        caret_ink: .Some(k.p.ink), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    v.text_field("key", "Paste your API key", s.links.key, ui.FieldSpec { style: hidden }) { move c =>
+        Msg.Link(.Key(move c))
+    }
+    v.on_key(.Enter, ui.Mods {}, enter.clone())
+    v.on_key(.Escape, ui.Mods {}, .Close)
+    let typed = agent.char_count(s.links.key.value.trim())
+    v.text("key-note", if typed > 0 { "$typed characters" } else { about }, k.t13_muted)
+    v.spacer("key-gap", .Fixed(1.0), .Fixed(8.0))
+}
+
+priv fn sign_buttons(s: State, k: Look, mut v: ui.View<Msg>) {
+    v.row("sign", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        if s.links.account.is_empty() {
+            push_button(mut v, "in", "Sign in with ChatGPT", .Primary, k, .Link(.SignIn { fresh: false }))
+            push_button(mut v, "other", "Use another account", .Quiet, k, .Link(.SignIn { fresh: true }))
+        } else {
+            v.text_box("who", "Signed in as ${s.links.account}", .Hug, .Hug, k.t13_soft)
+            push_button(mut v, "out", "Sign out", .Quiet, k, .Link(.SignOut))
+        }
+    }
+    v.spacer("sign-gap", .Fixed(1.0), .Fixed(8.0))
+}
+
+priv fn link_form(s: State, c: providers.Connection, k: Look, mut v: ui.View<Msg>) {
+    let own = service_for(c).is_none()
+    let save = Msg.Link(.Save)
+    let plan = agent.field(c.config, "auth") == "chatgpt"
+    if plan || c.signed_by == "sign-in" { sign_buttons(s, k, mut v) }
+    labelled(mut v, "name", "Name", "", "Name", s.links.name, save, k) { move x => .Name(move x) }
+    if own {
+        labelled(mut v, "address", "Address", "The service's API address, usually ending in /v1.", "http://…/v1",
+            s.links.address, save, k) { move x => .Address(move x) }
+    }
+    if !plan {
+        let about = match c.signed_by {
+            "environment" => "From your environment (${c.key_name}).",
+            "saved" => "Saved on this computer. Paste another key to replace it.",
+            _ => if own { "Most local servers need none." } else {
+                "From your account with this service. It is kept in ${agent.native("${s.home}/auth.json")}."
+            },
+        }
+        key_field(s, mut v, about, save, k)
+    }
+    labelled(mut v, "model", "Model", "", "Model", s.links.model, save, k) { move x => .Model(move x) }
+    offered(s, c, k, mut v)
+    v.text("effort-name", "Reasoning effort", k.t14_strong)
+    segments(mut v, "effort", names_of_efforts(), s.links.effort, true, k) { i => .Link(.Effort(i)) }
+    v.spacer("effort-gap", .Fixed(1.0), .Fixed(8.0))
+    v.row("end", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        if c.id != s.links.active {
+            let label = if s.links.sure == c.id { "Click again to delete" } else { "Delete connection" }
+            push_button(mut v, "delete", label, .Danger, k, .Link(.Remove(c.id.clone())))
+        }
+        v.spacer("push", .Fill, .Fixed(1.0))
+        push_button(mut v, "save", "Save", .Primary, k, save)
+    }
+    if s.links.sure == c.id {
+        v.text("sure", "Conversations that use it and saved keys are kept.", k.t13_muted)
+    }
+}
+
+/// The models that the connection's service offers, to choose from.
+priv fn offered(s: State, c: providers.Connection, k: Look, mut v: ui.View<Msg>) {
+    let asking = s.links.is_asking(c.id)
+    let told = s.links.answer(c.id) ?? Listed { id: "", models: [] }
+    let (models, problem) = (told.models.clone(), told.problem.clone())
+    let n = models.len()
+    let said = if asking { "Loading the models this service offers…" } else if !is_ready(c) { "" } else if n == 1 {
+        "The service offers one model: ${models[0]}"
+    } else if n > 1 { "The service offers $n models. Choose one, or type a name." } else { problem }
+    if is_ready(c) {
+        v.row("said", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.text("text", said, k.t13_muted)
+            if !asking { push_button(mut v, "check", "Check again", .Quiet, k, .Link(.Check(c.id.clone()))) }
+        }
+    }
+    if n > 1 {
+        let q = std.text.lower(s.links.model.value.trim())
+        let exact = models.contains(s.links.model.value.trim())
+        let shown = [m.clone() for m in models if exact || std.text.lower(m).contains(q)]
+        let height = if shown.len() < 5 { shown.len().to_f64().to_f32() * 34.0 } else { 160.0 }
+        v.scroll("models", ui.Box { h: .Fixed(height) }) { mut v =>
+            for i in 0..shown.len() {
+                let on = shown[i] == s.links.model.value.trim()
+                choice_row(mut v, i, if on { "check" } else { "" }, shown[i], "", on, k,
+                    .Link(.Offered(shown[i].clone())))
+            }
+        }
+    }
+    v.spacer("models-gap", .Fixed(1.0), .Fixed(8.0))
+}
+
+priv fn signing(s: State, k: Look, mut v: ui.View<Msg>) {
+    card(mut v, "signing", k) { mut v =>
+        v.row("row", ui.Box { min_h: 56.0, gap: 8.0, align: .Center, pad: ui.Insets.xy(20.0, 12.0) }) { mut v =>
+            let said = match s.links.signing {
+                .Waiting => "Finish signing in in your browser.",
+                .Leaving => "Signing out…",
+                _ => "Starting sign-in…",
+            }
+            v.text_box("text", said, .Fill, .Hug, k.t13_soft)
+            if s.links.signing is .Waiting {
+                push_button(mut v, "page", "Open sign-in page", .Quiet, k, .Link(.Page))
+                push_button(mut v, "copy", if s.copied == s.links.sign_url { "Copied" } else { "Copy link" }, .Quiet, k,
+                    .Copy(s.links.sign_url.clone()))
+            }
+            if !(s.links.signing is .Leaving) { push_button(mut v, "cancel", "Cancel", .Quiet, k, .Link(.Cancel)) }
+        }
+    }
+}
+
+priv fn add_page(s: State, k: Look, mut v: ui.View<Msg>) {
+    let all = providers.services()
+    let one: Option<providers.Service> = .None
+    for x in all { if x.id == s.links.adding { one = .Some(x.clone()) } }
+    v.row("head", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 0.0, top: 18.0, right: 0.0, bottom: 0.0,
+        specified: true } }) { mut v =>
+        let title = match one {
+            .None => "Add a connection",
+            .Some(x) => if x.id == "custom" { "Connect a compatible service" } else { "Connect ${plain_name(x)}" },
+        }
+        v.text_box("text", title, .Fill, .Fixed(24.0), k.t16_strong)
+        if one.is_some() { push_button(mut v, "back", "Other services", .Quiet, k, .Link(.Add("pick"))) }
+        push_button(mut v, "cancel", "Cancel", .Quiet, k, .Link(.Add("")))
+    }
+    if one is .Some(x) {
+        card(mut v, "form", k) { mut v =>
+            v.col("rows", ui.Box { gap: 8.0, pad: ui.Insets.all(20.0) }) { mut v => add_form(s, x, k, mut v) }
+        }
+        return
+    }
+    v.text("lede", "Choose the service you have an account with.", k.t13_muted)
+    let i: u64 = 0
+    while i < all.len() {
+        v.row("pair-$i", ui.Box { gap: 10.0 }) { mut v =>
+            for j in i..i + 2 {
+                if j < all.len() { service_tile(mut v, all[j], k) } else { v.spacer("none", .Fill, .Fixed(1.0)) }
+            }
+        }
+        i += 2
+    }
+}
+
+priv fn plain_name(x: providers.Service) -> str {
+    x.name.replace(" (local)", "").replace("ChatGPT sign-in", "ChatGPT")
+}
+
+priv fn service_tile(mut v: ui.View<Msg>, x: providers.Service, k: Look) {
+    let about = if x.id == "chatgpt" { "Your ChatGPT plan, no key" } else if x.auth == "none" {
+        "Runs on this computer"
+    } else if x.id == "custom" { "Any compatible endpoint" } else { "API key" }
+    let st = v.style(ui.Style { radius: 12.0, border_w: 1.0, border: .Some(k.p.hair), hover_bg: .Some(k.p.hover),
+        pad: ui.Insets.xy(16.0, 11.0) })
+    v.col(x.id, ui.Box { gap: 3.0, style: st }) { mut v =>
+        v.on_click(.Link(.Add(x.id.clone())))
+        one_line(mut v, "name", plain_name(x), k.t13_strong)
+        one_line(mut v, "about", about, k.t12_muted)
+    }
+}
+
+priv fn add_form(s: State, x: providers.Service, k: Look, mut v: ui.View<Msg>) {
+    let create = Msg.Link(.Create)
+    let custom = x.id == "custom"
+    if custom {
+        labelled(mut v, "name", "Name", "How it is listed here.", "Work gateway", s.links.name, create, k) { move c =>
+            .Name(move c)
+        }
+    }
+    if custom || x.auth == "none" {
+        let about = if custom { "The service's API address, usually ending in /v1." } else {
+            "Where it runs on this computer."
+        }
+        labelled(mut v, "address", "Address", about, "https://…/v1", s.links.address, create, k) { move c =>
+            .Address(move c)
+        }
+    }
+    if custom {
+        v.text("speaks-name", "Speaks", k.t14_strong)
+        segments(mut v, "speaks", ["OpenAI compatible", "Anthropic"], if s.links.claude { 1 } else { 0 }, false, k) {
+            i => .Link(.Claude(i == 1))
+        }
+        v.spacer("speaks-gap", .Fixed(1.0), .Fixed(8.0))
+    }
+    if x.place == "region" {
+        labelled(mut v, "place", "Region", "Where your account's models are enabled, like us-east-1.", "us-east-1",
+            s.links.place, create, k) { move c => .Place(move c) }
+    } else if !x.place.is_empty() {
+        labelled(mut v, "place", "Resource", "Your resource's name, as it appears in its endpoint address.",
+            "my-resource", s.links.place, create, k) { move c => .Place(move c) }
+    }
+    if x.deployment {
+        labelled(mut v, "model", "Deployment", "The name the model was given when it was deployed.", x.model,
+            s.links.model, create, k) { move c => .Model(move c) }
+    }
+    if custom || x.auth == "api_key" {
+        let known = false
+        for c in s.links.all { if !x.key_name.is_empty() && c.key_name == x.key_name && is_ready(c) { known = true } }
+        let about = if known { "Already on this computer. Leave empty to use it." } else if custom {
+            "Leave empty if the service needs none."
+        } else { "From your ${plain_name(x)} account. It is kept in ${agent.native("${s.home}/auth.json")}." }
+        key_field(s, mut v, about, create, k)
+    }
+    v.text("use-name", "Use for new conversations", k.t14_strong)
+    segments(mut v, "use", ["Yes", "No"], if s.links.use_it { 0 } else { 1 }, false, k) { i => .Link(.UseIt(i == 0)) }
+    v.spacer("use-gap", .Fixed(1.0), .Fixed(8.0))
+    let sign = x.auth == "chatgpt" && s.links.account.is_empty()
+    if sign { v.text("sign-note", "Opens ChatGPT in your browser to sign in.", k.t13_muted) }
+    v.row("end", ui.Box { justify: .End }) { mut v =>
+        if sign { push_button(mut v, "sign", "Sign in with ChatGPT", .Primary, k, .Link(.SignIn { fresh: false })) } else {
+            push_button(mut v, "create", "Add connection", .Primary, k, create)
+        }
+    }
+    if x.auth == "none" { return }
+    v.text("care", agent.joined([
+        if x.auth == "chatgpt" { "" } else { "Use a key with a low spending limit. " },
+        "Blood's encryption is new and has not been audited.",
+    ]), k.t13_muted)
+}
+
+const LINE_H: f32 = 34.0
+const HEAD_H: f32 = 26.0
+const LIST_H: f32 = 272.0
+
+/// How far down the highlighted line of the model menu is, and how much of the list is in view.
+pub fn State.picked_place(s: State) -> (f32, f32) {
+    let all = s.choices()
+    let at = s.picked_choice(all)
+    let y: f32 = 0.0
+    for i in 0..at + 1 {
+        if i >= all.len() { break }
+        if !all[i].heading.is_empty() { y += HEAD_H }
+        if i < at { y += LINE_H }
+    }
+    (y, LIST_H)
+}
+
+pub fn list_id() -> ui.Id {
+    ui.key("root").child("models").child("at").child("across").child("panel").child("list")
+}
+
+pub fn model_menu(s: State, k: Look, mut v: ui.View<Msg>) {
+    let (left, wide) = column(s, v.width())
+    let bottom = if s.current.is_empty() { slack(s, mut v) + LIFT } else { 0.0 } + s.dock_height(v.height())
+    let b = ui.Box { w: .Fixed(410.0), gap: 4.0, pad: ui.Insets.all(6.0) }
+    over(mut v, "models", left + wide - 53.0 - 410.0, bottom + 84.0, true, b, k, .None) { mut v =>
+        let q = s.links.find.value.trim()
+        let global = !q.is_empty() && s.links.all.len() > 1
+        let name = if s.links.find_link(s.links.browsing) is .Some(c) { c.name.clone() } else {
+            service_name(s.active().api_base)
+        }
+        let st = v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(10.0, 0.0), hover_bg: .Some(k.p.hover) })
+        v.row("service", ui.Box { h: .Fixed(36.0), gap: 9.0, align: .Center, style: st }) { mut v =>
+            v.on_click(.Link(.Switch))
+            icon(mut v, "icon", "globe", 15.0, k.p.muted)
+            one_line(mut v, "name", if global { "All connections" } else { name }, k.t13_strong)
+            icon(mut v, "open", "down", 13.0, k.p.muted)
+        }
+        if s.links.switching { link_list(s, k, mut v); return }
+        let field = field_style(mut v, s.links.find.value.is_empty(), k)
+        v.row("find-row", ui.Box { pad: ui.Insets.xy(4.0, 2.0) }) { mut v =>
+            v.text_field("find", "Search models or connections", s.links.find, ui.FieldSpec { style: field }) { move c =>
+                Msg.Link(.Find(move c))
+            }
+            v.on_key(.Enter, ui.Mods {}, .Link(.Enter))
+            v.on_key(.Up, ui.Mods {}, .Link(.Up))
+            v.on_key(.Down, ui.Mods {}, .Link(.Down))
+            v.on_key(.Escape, ui.Mods {}, .Close)
+            v.on_key(.Char { ch: 'd' }, ui.Mods { cmd: true }, .Link(.Star))
+        }
+        model_list(s, k, mut v)
+        line(mut v, "line", k)
+        v.row("effort-name", ui.Box { h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            one_line(mut v, "text", "Reasoning effort", k.t12_muted)
+        }
+        let on = s.active()
+        let pad = ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 4.0, specified: true }
+        v.row("effort-row", ui.Box { pad }) { mut v =>
+            segments(mut v, "effort", names_of_efforts(), effort_index(on.effort), true, k) { i =>
+                .Use { model: on.model.clone(), effort: EFFORTS[i].clone() }
+            }
+        }
+    }
+}
+
+priv fn model_list(s: State, k: Look, mut v: ui.View<Msg>) {
+    let all = s.choices()
+    let at = s.picked_choice(all)
+    let on = s.active()
+    let height: f32 = 0.0
+    for x in all { height += LINE_H + (if x.heading.is_empty() { 0.0 } else { HEAD_H }) }
+    v.scroll("list", ui.Box { h: .Fixed(if height < LIST_H { height } else { LIST_H }) }) { mut v =>
+        for i in 0..all.len() {
+            let x = all[i]
+            if !x.heading.is_empty() {
+                v.row("head-$i", ui.Box { h: .Fixed(HEAD_H), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                    one_line(mut v, "text", x.heading, k.t12_muted)
+                }
+            }
+            let used = x.model == on.model && x.link == s.link()
+            let st = v.style(ui.Style { radius: 8.0, hover_bg: .Some(k.p.hover), bg: if i == at { .Some(k.p.fill) } else {
+                .None
+            }, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0, specified: true } })
+            v.row_at("choice", i, ui.Box { h: .Fixed(LINE_H), gap: 9.0, align: .Center, style: st }) { mut v =>
+                v.on_click(.Link(.Use { link: x.link.clone(), model: x.model.clone() }))
+                if used { icon(mut v, "icon", "check", 15.0, k.p.muted) }
+                one_line(mut v, "title", model_label(x.model), k.t13)
+                if x.link != s.links.browsing && s.links.find_link(x.link) is .Some(c) {
+                    v.text_box("note", c.name, .Hug, .Hug, k.t12_muted)
+                }
+                let label = if x.star { "Remove from favorites" } else { "Add to favorites" }
+                let mark = Msg.Link(.Mark { link: x.link.clone(), model: x.model.clone() })
+                let ink = if x.star { k.p.amber } else { k.p.edge }
+                let round = v.style(ui.Style { radius: 6.0, hover_bg: .Some(k.p.strong) })
+                v.row("star", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), align: .Center, justify: .Center,
+                    style: round }) { mut v =>
+                    v.on_click(mark.clone())
+                    v.describe_label(label)
+                    icon(mut v, "icon", "star", 14.0, ink)
+                }
+            }
+        }
+    }
+    let asking = s.links.is_asking(s.links.browsing)
+    if !s.links.find.value.trim().is_empty() && !s.links.asking.is_empty() { asking = true }
+    let said = if asking { "Loading models…" } else {
+        match s.links.answer(s.links.browsing) { .Some(x) => x.problem.clone(), .None => "" }
+    }
+    if !said.is_empty() {
+        v.row("said", ui.Box { pad: ui.Insets.xy(10.0, 4.0) }) { mut v => v.text("text", said, k.t12_faint) }
+    }
+}
+
+/// The connections to look in, instead of the models of one.
+priv fn link_list(s: State, k: Look, mut v: ui.View<Msg>) {
+    let n = s.links.all.len()
+    let height = if n < 8 { n.to_f64().to_f32() * LINE_H } else { LIST_H }
+    v.scroll("links", ui.Box { h: .Fixed(height) }) { mut v =>
+        for i in 0..n {
+            let c = s.links.all[i]
+            let here = c.id == s.links.browsing
+            let ready = is_ready(c)
+            let note = if c.id == s.link() { if s.current.is_empty() { "Default" } else { "Current" } } else if ready {
+                ""
+            } else { missing(c) }
+            let go = if ready { Msg.Link(.Browse(c.id.clone())) } else { Msg.Settings(.Models) }
+            choice_row(mut v, i, if here { "check" } else { "" }, c.name, note, here, k, go)
+        }
+    }
+    line(mut v, "line", k)
+    choice_row(mut v, n, "gear", "Manage connections", "", false, k, .Settings(.Models))
+}

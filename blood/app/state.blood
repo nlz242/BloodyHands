@@ -26,19 +26,13 @@ pub enum Msg {
     /// A key or the mouse in the message box, whose first row in view was `top`.
     Write { act: Act, top: u64 }
     Folder(ui.FieldChange)
-    Key(ui.FieldChange)
-    Model(ui.FieldChange)
-    Address(ui.FieldChange)
     Query(ui.FieldChange)
-    Effort(u64)
     ChooseFolder
     UseFolder
     Send
     Stop
-    Save
     Toggle(str)
     Earlier
-    Pick(u64)
     Search
     Models
     Places
@@ -62,6 +56,7 @@ pub enum Msg {
     /// Moves the keyboard to the terminal, or back from it.
     Settle
     Server(ServerMsg)
+    Link(LinkMsg)
     Show(Shown)
     Up
     Down
@@ -86,7 +81,6 @@ pub enum Task {
     ChooseFolder
     Start { message: str, folder: str }
     Stop
-    Save
     SaveLook
     Use { model: str, effort: str }
     OpenFolder(str)
@@ -106,6 +100,7 @@ pub enum Task {
     /// Makes the conversation in view, which has no message yet.
     Begin
     Server(ServerTask)
+    Link(LinkTask)
 }
 
 pub struct State {
@@ -154,22 +149,9 @@ pub struct State {
     pub picked: u64 = 0,
     /// The text that was copied a moment ago.
     pub copied: str = "",
-    pub key: ui.TextField = ui.TextField {},
-    pub model: ui.TextField = ui.TextField {},
-    pub address: ui.TextField = ui.TextField {},
-    pub effort: u64 = 2,
     pub settings: Settings = Settings {},
-    pub has_key: bool = false,
+    pub links: Links = Links {},
     pub notice: str = "",
-    /// The models that the service at `models_at` offers, or why there is no list.
-    pub models: Vec<str> = [],
-    pub models_at: str = "",
-    pub models_problem: str = "",
-    /// The name in the model box, when it came from such a list and not from the keyboard.
-    pub filled: str = "",
-    /// The address to ask for its models, or being asked.
-    pub wanted: str = "",
-    pub looking: bool = false,
     /// The folder dialog is open.
     pub choosing: bool = false,
     /// The commands whose output is shown.
@@ -285,12 +267,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if section is .Skills { s.todo.push(.Skills) }
             if section is .Servers { s.todo.push(.Server(.List)) }
             if section is .Models {
-                s.key.set("")
-                s.model.set(s.settings.model)
-                s.filled = s.settings.found.clone()
-                s.address.set(s.settings.api_base)
-                s.look_up(s.settings.api_base)
-                s.effort = effort_index(s.settings.effort)
+                s.links.open = ""
+                s.links.adding = ""
+                s.links.sure = ""
+                s.todo.push(.Link(.Read))
             }
         },
         .Greet => {
@@ -331,22 +311,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .Server(m) => s.on_server(move m),
         .Folder(change) => { let _ = s.folder.apply_change(change) },
-        .Key(change) => { let _ = s.key.apply_change(change) },
-        .Model(change) => { let _ = s.model.apply_change(change) },
         .Query(change) => {
             let _ = s.query.apply_change(change)
             s.picked = 0
         },
-        .Address(change) => {
-            let before = s.address.value.clone()
-            let _ = s.address.apply_change(change)
-            if s.address.value != before { s.look_up(s.address.value) }
-        },
-        .Pick(i) => if i < s.models.len() {
-            s.model.set(s.models[i])
-            s.filled = s.models[i].clone()
-        },
-        .Effort(i) => s.effort = i,
         .ChooseFolder => s.todo.push(.ChooseFolder),
         .UseFolder => if !s.folder.value.trim().is_empty() {
             s.place = s.folder.value.trim()
@@ -369,7 +337,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.stopping.push(s.current.clone())
             s.todo.push(.Stop)
         },
-        .Save => s.todo.push(.Save),
+        .Link(m) => s.on_link(move m, mut cmds),
         .Toggle(id) => {
             if s.opened.contains(id) { s.opened = [x.clone() for x in s.opened if x != id] } else { s.opened.push(id) }
         },
@@ -384,17 +352,15 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.picked = 0
             cmds.focus(query_id())
         },
-        .Models => {
-            s.over = if s.over is .Models { .None } else { .Models }
-            let at = plain_address(s.active().api_base)
-            if s.over is .Models && s.models_at != at { s.look_up(at) }
-        },
+        .Models => if s.over is .Models { s.over = .None } else { s.open_models(mut cmds) },
         .Places => {
             s.over = if s.over is .Places { .None } else { .Places }
             s.folder.set("")
         },
         .Menu => s.over = if s.over is .Menu { .None } else { .Menu },
         .Close => {
+            // What a page of the settings said is not about the conversation.
+            if s.over is .Settings { s.notice = "" }
             s.over = .None
             s.doomed = ""
             cmds.focus(draft_id())
@@ -503,43 +469,12 @@ pub fn effort_index(name: str) -> u64 {
     2
 }
 
-/// Asks for the models at an address, once the typing pauses.
-pub fn State.look_up(mut s: State, address: str) {
-    let at = plain_address(address)
-    s.models = []
-    s.models_at = ""
-    s.models_problem = ""
-    let starts = at.starts_with("http://") || at.starts_with("https://")
-    s.looking = starts && !agent.host_of(at).is_empty() && !(at == OPENAI && !s.has_key)
-    s.wanted = if s.looking { at } else { "" }
-}
-
 /// The model to use of those a service offers, when there is no choice to make: the one that is offered, or this app's
 /// own first model. A name that the person typed stays, because some services take names that they do not list.
 pub fn choice(model: str, found: str, offered: Vec<str>) -> str {
     if offered.contains(model) || (model != FIRST_MODEL && model != found) { return model.clone() }
     if offered.len() == 1 { return offered[0].clone() }
     if offered.contains(FIRST_MODEL) { FIRST_MODEL } else { model.clone() }
-}
-
-/// Takes a service's list. Returns whether the settings changed and must be saved.
-pub fn State.offer(mut s: State, address: str, models: Vec<str>) -> bool {
-    s.looking = false
-    s.wanted = ""
-    s.models = models.clone()
-    s.models_at = address.clone()
-    let old = s.settings.found.clone()
-    if s.over is .Settings && s.section is .Models && plain_address(s.address.value) == address {
-        let name = choice(s.model.value.trim(), s.filled, models)
-        s.model.set(name)
-        if models.contains(name) { s.filled = name }
-    }
-    if plain_address(s.settings.api_base) != address { return false }
-    let best = choice(s.settings.model, old, models)
-    if best == s.settings.model { return false }
-    s.settings.model = best.clone()
-    s.settings.found = best
-    true
 }
 
 pub fn State.reset_view(mut s: State) {

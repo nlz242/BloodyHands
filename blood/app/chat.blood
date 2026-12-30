@@ -149,7 +149,7 @@ priv fn model_button(s: State, k: Look, mut v: ui.View<Msg>) {
         if agent.char_count(name) > most { name = "${agent.head(name, most - 1)}…" }
         v.text_box("name", name, .Hug, .Hug, k.t12)
         let effort = EFFORT_NAMES[effort_index(on.effort)]
-        v.text_box("note", "· ${service_name(on.api_base)} · $effort", .Hug, .Hug, k.t12_muted)
+        v.text_box("note", "· ${s.link_name()} · $effort", .Hug, .Hug, k.t12_muted)
         icon(mut v, "open", "down", 13.0, k.p.muted)
     }
 }

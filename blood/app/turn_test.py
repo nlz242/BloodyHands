@@ -164,9 +164,10 @@ def the_models_of_a_service(tmp: Path):
     (home / "auth.json").write_text(json.dumps({"api_keys": {f"{base}/v1": "local", "OPENAI_API_KEY": "secret"}}))
 
     def ask(address):
+        (home / "settings.json").write_text(json.dumps({"model": "m", "api_base": address}), encoding="utf-8")
         env = os.environ | {"BLOODYHANDS_HOME": str(home), "OPENAI_API_KEY": "secret"}
-        assert subprocess.run([EXE, "--models", address], env=env, timeout=30).returncode == 0
-        return json.loads((home / "models.json").read_text(encoding="utf-8"))
+        assert subprocess.run([EXE, "--models", "current"], env=env, timeout=30).returncode == 0
+        return json.loads((home / "models/current.json").read_text(encoding="utf-8"))
 
     assert ask(f"{base}/v1/")["models"] == ["local-model"]
     assert "does not list" in ask(base)["problem"]

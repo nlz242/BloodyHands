@@ -7,6 +7,7 @@ pub fn main() -> u8 needs { std.sys.Env } {
         // The window starts this program again for each turn and for each list of models.
         if args.len() == 2 && args[0] == "--turn" { return work(args[1]) }
         if args.len() == 2 && args[0] == "--models" { return look_up(args[1]) }
+        if args.len() == 1 && args[0].starts_with("--sign-") { return sign(args[0]) }
         // The model reaches MCP servers with this.
         if args.len() >= 1 && args[0] == "mcp" { return mcp.command(args.slice(1, args.len()), app_home()) }
         window()
@@ -27,7 +28,7 @@ priv fn window() -> u8 needs { Files, pty.PtySys, std.os.Libc, std.sys.Stdio, ui
         mut s,
         { s, mut sh =>
             sh.window(ui.app.MAIN, "BloodyHands", 1280.0, 860.0)
-            if !s.working.is_empty() || s.choosing || s.looking || !s.servers.asking.is_empty() {
+            if !s.working.is_empty() || s.choosing || s.links.is_busy() || !s.servers.asking.is_empty() {
                 sh.every("tick", std.time.millis(150), .Tick)
             }
             if !s.greeted { sh.every("greet", std.time.millis(1), .Greet) }
@@ -54,6 +55,7 @@ priv fn window() -> u8 needs { Files, pty.PtySys, std.os.Libc, std.sys.Stdio, ui
         }
         serve_terminals(mut r, mut s, mut shells)
         last = follow(mut r, mut s, last)
+        if s.links.reveal { show_picked(mut r, mut s) }
     }
     // Without a window nobody can see or stop what the agent does.
     for id in s.working {
@@ -79,6 +81,25 @@ priv fn use_clipboard(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) need
         }
         r.restore_slot(ix, slot)
     }
+}
+
+/// Scrolls the model menu to the line that the arrow keys reached.
+priv fn show_picked(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) {
+    s.links.reveal = false
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return }
+    let .Some(slot) = r.take_slot(ix) else { return }
+    if slot.session.scene.scroll_range_of(list_id()) is .Some(range) {
+        let at = slot.session.scene.scroll_of(list_id())
+        let (y, high) = s.picked_place()
+        let by: f32 = if y < at { y - at } else if y + 34.0 > at + high { y + 34.0 - at - high } else { 0.0 }
+        if by != 0.0 {
+            let now = slot.session.scene.now_ns
+            let _ = slot.session.scene.eph.scroll_by(list_id(), by, range.most, now)
+            slot.session.invalidate()
+            r.wake_now()
+        }
+    }
+    r.restore_slot(ix, move slot)
 }
 
 /// Keeps the end of the conversation in view, unless the person scrolled up. Returns how far it can scroll.

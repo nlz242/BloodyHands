@@ -201,83 +201,6 @@ priv fn shortcut_list(k: Look, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn models_page(s: State, k: Look, mut v: ui.View<Msg>) {
-    card(mut v, "now", k) { mut v =>
-        v.col("words", ui.Box { gap: 7.0, pad: ui.Insets.xy(24.0, 22.0) }) { mut v =>
-            v.text("label", "New conversations use", k.t13_muted)
-            let big = v.style(ui.Style { color: .Some(k.p.ink), font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
-            v.text_box("name", model_label(s.settings.model), .Fill, .Fixed(26.0), big)
-            v.row("state", ui.Box { gap: 7.0, align: .Center }) { mut v =>
-                let at = plain_address(s.settings.api_base)
-                let needs_key = !s.has_key && key_name(at) == "OPENAI_API_KEY"
-                let (ink, state) = if needs_key { (k.p.amber, "Needs an API key") } else if s.models_at == at
-                    && !s.models.is_empty() { (k.p.ok, "Ready") } else if s.looking { (k.p.edge, "Asking") } else {
-                    (k.p.edge, "Not checked")
-                }
-                let dot = v.style(ui.Style { radius: 3.5, bg: .Some(ink) })
-                v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot })
-                one_line(mut v, "text", "${service_name(s.settings.api_base)} · $state", k.t12_muted)
-            }
-        }
-    }
-    heading(mut v, "h1", "Your connection", k)
-    card(mut v, "form", k) { mut v =>
-        v.col("rows", ui.Box { gap: 8.0, pad: ui.Insets.all(20.0) }) { mut v => connection(s, k, mut v) }
-    }
-}
-
-priv fn connection(s: State, k: Look, mut v: ui.View<Msg>) {
-    let field = field_style(mut v, false, k)
-    let empty = field_style(mut v, true, k)
-    v.text("address-name", "Address", k.t14_strong)
-    let here = if s.address.value.is_empty() { empty } else { field }
-    v.text_field("address", OPENAI, s.address, ui.FieldSpec { style: here }) { move c => Msg.Address(move c) }
-    v.on_key(.Escape, ui.Mods {}, .Close)
-    v.text("address-note", "Any service with OpenAI's Responses API. Each address keeps its own key.", k.t13_muted)
-    v.spacer("s1", .Fixed(1.0), .Fixed(8.0))
-    v.text("key-name", if s.has_key { "API key (saved)" } else { "API key" }, k.t14_strong)
-    // The key is not readable on screen, only its length.
-    let hidden = v.style(ui.Style { radius: 8.0, bg: .Some(k.p.bg), hover_bg: .Some(k.p.bg), border_w: 1.0,
-        border: .Some(k.p.edge), pad: ui.Insets.xy(12.0, 6.0),
-        color: .Some(if s.key.value.is_empty() { k.p.faint } else { k.p.bg }),
-        caret_ink: .Some(k.p.ink), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-    let hint = if s.has_key { "Paste a new key to replace it" } else { "Paste your key" }
-    v.text_field("key", hint, s.key, ui.FieldSpec { style: hidden }) { move c => Msg.Key(move c) }
-    v.on_key(.Escape, ui.Mods {}, .Close)
-    let typed = agent.char_count(s.key.value.trim())
-    let kept = agent.joined([
-        "Most local servers need none. Kept in auth.json in ${s.home}. Use a separate key with a low ",
-        "spending limit: Blood's encryption is new and has not been audited.",
-    ])
-    v.text("key-note", if typed > 0 { "$typed characters" } else { kept }, k.t13_muted)
-    v.spacer("s2", .Fixed(1.0), .Fixed(8.0))
-    v.text("model-name", "Model", k.t14_strong)
-    v.text_field("model", "Model", s.model, ui.FieldSpec { style: field }) { move c => Msg.Model(move c) }
-    v.on_key(.Escape, ui.Mods {}, .Close)
-    if s.looking { v.text("model-note", "Asking the service for its models", k.t13_muted) }
-    if !s.models_problem.is_empty() { v.text("model-note", s.models_problem, k.t13_muted) }
-    if s.models.len() == 1 { v.text("model-note", "The service offers one model: ${s.models[0]}", k.t13_muted) }
-    if s.models.len() > 1 { offered(s, k, mut v) }
-    v.spacer("s3", .Fixed(1.0), .Fixed(8.0))
-    v.text("effort-name", "Reasoning effort", k.t14_strong)
-    segments(mut v, "effort", names_of_efforts(), s.effort, true, k) { i => .Effort(i) }
-    v.spacer("s4", .Fixed(1.0), .Fixed(8.0))
-    v.row("end", ui.Box { justify: .End }) { mut v => push_button(mut v, "save", "Save", .Primary, k, .Save) }
-}
-
-/// The models that the service offers. One needs no list, only its name in the box.
-priv fn offered(s: State, k: Look, mut v: ui.View<Msg>) {
-    let n = s.models.len()
-    v.text("model-note", "The service offers $n models. Choose one:", k.t13_muted)
-    let height = if n < 5 { n.to_f64().to_f32() * 34.0 } else { 160.0 }
-    v.scroll("models", ui.Box { h: .Fixed(height) }) { mut v =>
-        for i in 0..n {
-            let on = s.models[i] == s.model.value.trim()
-            choice_row(mut v, i, if on { "check" } else { "" }, s.models[i], "", on, k, .Pick(i))
-        }
-    }
-}
-
 priv fn usage(s: State, k: Look, mut v: ui.View<Msg>) {
     let models: Vec<str> = []
     let (sent, received, spent, priced) = (0u64, 0u64, 0.0f64, 0u64)
@@ -295,7 +218,7 @@ priv fn usage(s: State, k: Look, mut v: ui.View<Msg>) {
             tile(mut v, "spent", "Spent", if priced > 0 { "$$${agent.fixed(spent, 2)}" } else { "No price" }, k)
         }
     }
-    v.text("note", "Only OpenAI's own service has prices here, estimated from its list.", k.t13_muted)
+    v.text("note", "Estimated from the list prices of the services that have them. A ChatGPT plan is not billed by use.", k.t13_muted)
     if models.is_empty() { return }
     heading(mut v, "h1", "By model", k)
     card(mut v, "models", k) { mut v =>
