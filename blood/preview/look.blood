@@ -17,8 +17,10 @@ pub fn look(url: str, home: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.s
     let until = 40000u64
     while t.elapsed_ms() < until && s.problem.is_empty() {
         let _ = b.run(mut s, std.sys.Clock.now())
-        if s.fresh is .Some(p) && size.is_empty() && !s.url.is_empty() && !s.loading {
-            size = "${p.w} ${p.h} ${p.wide}"
+        let sent = !size.is_empty()
+        // The last picture counts: the first can come before the page has its size.
+        if s.fresh is .Some(p) && !s.url.is_empty() && !s.loading { size = "${p.w} ${p.h} ${p.wide}" }
+        if !sent && !size.is_empty() {
             until = t.elapsed_ms() + 2000
             for kind in ["mousePressed", "mouseReleased"] {
                 s.ask(.Mouse { kind: kind.clone(), x: 40.0, y: 40.0, button: "left", buttons: 1, clicks: 1, mods: 0 })
