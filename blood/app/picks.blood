@@ -146,9 +146,14 @@ priv fn tint_of(s: str) -> Option<ui.Color> {
     .Some(rgb(n))
 }
 
-/// The icon of a connection.
-pub fn mark(mut v: ui.View<Msg>, key: str, c: providers.Connection) {
-    let i = match c.icon { .Some(x) => x.clone(), .None => plain_icon(c.name) }
+/// The icon of a connection: the one that was chosen, or else its service's logo, or else a letter.
+pub fn mark(s: State, mut v: ui.View<Msg>, key: str, c: providers.Connection) {
+    let logo = if c.icon.is_some() { ui.ImageId.none() } else { s.logos.of(brand_name(c), 24) }
+    if !logo.is_none() { logo_tile(mut v, key, logo, 24.0, 28.0); return }
+    letter_tile(mut v, key, match c.icon { .Some(x) => x.clone(), .None => plain_icon(c.name) })
+}
+
+pub fn letter_tile(mut v: ui.View<Msg>, key: str, i: providers.Icon) {
     let st = v.style(ui.Style { radius: 8.0, bg: .Some(tint_of(i.color) ?? rgb(0x2563eb)) })
     let size: f32 = if agent.char_count(i.text) > 1 { 12.0 } else { 16.0 }
     let ink = v.style(ui.Style { color: .Some(rgb(0xffffff)), font: ui.Font.sized(size, ui.FACE_SEMIBOLD) })
@@ -215,7 +220,7 @@ pub fn icon_form(s: State, c: providers.Connection, k: Look, mut v: ui.View<Msg>
     let usual = plain_icon(c.name)
     v.text("icon-name", k.say("Icon"), k.t14_strong)
     v.row("icon", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        mark(mut v, "mark", c)
+        mark(s, mut v, "mark", c)
         let first = field_style(mut v, p.letters.value.is_empty(), k)
         v.text_field("letters", usual.text, p.letters, ui.FieldSpec { w: .Fixed(54.0), style: first }) { move x =>
             Msg.Link(.Pick(.Letters(move x)))
@@ -241,6 +246,6 @@ pub fn icon_form(s: State, c: providers.Connection, k: Look, mut v: ui.View<Msg>
         // At the end, so that nothing moves under the pointer when it appears.
         if c.icon.is_some() { push_button(mut v, "plain", "Automatic", .Quiet, k, .Link(.Pick(.Plain))) }
     }
-    v.text("icon-note", k.say("One or two characters, and a colour. It stands beside the connection's name."), k.t13_muted)
+    v.text("icon-note", k.say("One or two characters, and a colour. Automatic shows the logo, if there is one."), k.t13_muted)
     v.spacer("icon-gap", .Fixed(1.0), .Fixed(8.0))
 }

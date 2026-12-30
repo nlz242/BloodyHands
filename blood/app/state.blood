@@ -183,6 +183,7 @@ pub enum Task {
 
 pub struct State {
     pub logo: Logo = Logo {},
+    pub logos: Logos = Logos {},
     pub home: str = "",
     pub over: Over = .None,
     pub section: Section = .General,

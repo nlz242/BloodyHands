@@ -56,6 +56,7 @@ priv fn window() -> u8 needs { Files, pty.PtySys, std.os.Libc, std.sys.Net, std.
         opened = true
         if r.find_slot(ui.app.MAIN) is .Some(ix) && r.take_slot(ix) is .Some(slot) {
             let shown = s.logo.show(mut slot.sh, s.settings.light)
+            shown = show_logos(mut s, mut slot.sh) || shown
             shown = s.files.hang(mut slot.sh) || shown
             shown = s.gallery.hang(mut slot.sh) || shown
             r.restore_slot(ix, slot)

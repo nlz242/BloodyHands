@@ -1,0 +1,33 @@
+namespace bloodyhands
+
+test "every logo can be drawn, and a plain one takes the colour of the text" {
+    let b = providers.Brands.read()
+    assert b.icons().len() > 90
+    for icon in b.icons() {
+        let .Some(p) = drawn_logo(b, icon, 14, false) else { assert false }
+        assert p.width == 28 && p.height == 28 && p.pixels.len() == 28 * 28 * 4
+        let seen = false
+        for i in 0..28 * 28 { if p.pixels[i * 4 + 3] > 60 { seen = true } }
+        assert seen
+    }
+    let (dark, light) = (drawn_logo(b, "openai", 14, false), drawn_logo(b, "openai", 14, true))
+    let (.Some(x), .Some(y)) = (dark, light) else { assert false }
+    let same = true
+    for i in 0..28 * 28 {
+        if x.pixels[i * 4 + 3] == 255 { assert x.pixels[i * 4] > 200 && y.pixels[i * 4] < 60; same = false }
+    }
+    assert !same
+}
+
+test "only the logos in view are asked for" {
+    let s = linked()
+    assert [x.0.clone() for x in s.logos_wanted()] == ["qwen"]
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Settings(.Models), mut cmds)
+    // The local server has no brand of its own, so its model's is shown.
+    let names = [x.0.clone() for x in s.logos_wanted()]
+    assert names == ["qwen", "qwen", "qwen", "openrouter", "claude"]
+    update(mut s, .Link(.Add("pick")), mut cmds)
+    assert s.logos_wanted().len() > 20
+    let _ = scene(s)
+}

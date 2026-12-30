@@ -1,0 +1,200 @@
+/// The icon of a model's name or of a service's, after upstream's modelicons.py: Claude's spark for claude-opus-5-5,
+/// OpenAI's mark for gpt-6.1. A name that neither the table nor its words tell anything about has none.
+namespace providers
+
+pub struct Brands {
+    /// Who made a model, who a family belongs to, and which family a model is of.
+    models: Map<str, str>,
+    families: Map<str, str>,
+    family_of: Map<str, str>,
+    heads: Set<str>,
+    /// The SVG of each icon, and their names in order.
+    art: Map<str, str>,
+    names: Vec<str>,
+}
+
+priv fn table(text: str) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for line in text.lines() {
+        let words = line.trim().split(" ")
+        for i in 1..words.len() { let _ = out.insert(words[i].clone(), words[0].clone()) }
+    }
+    out
+}
+
+pub fn Brands.read() -> Brands {
+    let heads: Set<str> = Set.new()
+    for line in BRAND_HEADS.lines() { for w in line.trim().split(" ") { let _ = heads.insert(w.clone()) } }
+    let (art, names): (Map<str, str>, Vec<str>) = (Map.new(), [])
+    let (name, parts): (str, Vec<str>) = ("", [])
+    for line in BRAND_ICONS.lines() {
+        let x = line.trim()
+        if x.starts_with("@") {
+            if !name.is_empty() { let _ = art.insert(name.clone(), std.text.join(parts, " ")) }
+            name = x[1..x.len()].clone()
+            names.push(name.clone())
+            parts = []
+        } else if !x.is_empty() { parts.push(x) }
+    }
+    if !name.is_empty() { let _ = art.insert(name, std.text.join(parts, " ")) }
+    Brands { models: table(BRAND_MODELS), families: table(BRAND_FAMILIES), family_of: table(BRAND_FAMILY_OF), heads, art,
+        names }
+}
+
+/// An icon's SVG. One without "-color" at the end of its name is drawn in the text's colour.
+pub fn Brands.svg(b: Brands, icon: str) -> str {
+    b.art.get(icon) ?? ""
+}
+
+/// The names of all icons.
+pub fn Brands.icons(b: Brands) -> Vec<str> { b.names.clone() }
+
+/// "Claude-Opus-4.5" and "claude_opus_4_5" are one name: lower case, its words joined by "-".
+priv fn plain(name: str) -> str {
+    let low = std.text.lower(name)
+    let raw = std.bytes.of_str(low)
+    let words: Vec<str> = []
+    let from: Option<u64> = .None
+    for i in 0..raw.len() + 1 {
+        let part = i < raw.len() && ((raw[i] >= 'a' && raw[i] <= 'z') || (raw[i] >= '0' && raw[i] <= '9'))
+        if part { if from.is_none() { from = .Some(i) } } else if from is .Some(start) {
+            words.push(low[start..i].clone())
+            from = .None
+        }
+    }
+    std.text.join(words, "-")
+}
+
+priv fn dashed(words: Vec<str>, from: u64, to: u64) -> str {
+    let out: Vec<str> = [w.clone() for w in words[from..to]]
+    std.text.join(out, "-")
+}
+
+priv fn is_digits(s: str) -> bool { !s.is_empty() && no_digits(s).is_empty() }
+
+/// A word without the digits at its end.
+priv fn no_digits(s: str) -> str {
+    let n = s.len()
+    let raw = std.bytes.of_str(s)
+    while n > 0 && raw[n - 1] >= '0' && raw[n - 1] <= '9' { n -= 1 }
+    s[0..n].clone()
+}
+
+/// A model's own name, without the date, a "latest" or the ":free" that a service adds.
+priv fn own_name(name: str) -> str {
+    let last = name.split("/")
+    let s = last[last.len() - 1].split(":")[0].clone()
+    let words = plain(s).split("-")
+    let n = words.len()
+    while n > 1 {
+        let w = words[n - 1]
+        if n > 3 && w.len() == 2 && is_digits(w) && words[n - 2].len() == 2 && is_digits(words[n - 2])
+            && words[n - 3].len() == 4 && is_digits(words[n - 3]) { n -= 3; continue }
+        let dated = is_digits(w) && (w.len() == 8 || w.len() == 4)
+        let extra = w == "latest" || w == "preview" || w == "free" || w == "thinking" || w == "exp"
+        if !dated && !extra { break }
+        n -= 1
+    }
+    dashed(words, 0, n)
+}
+
+/// Whether there are `n` letters in a row.
+priv fn has_letters(s: str, n: u64) -> bool {
+    let run: u64 = 0
+    for c in s.chars() {
+        run = if c >= 'a' && c <= 'z' { run + 1 } else { 0 }
+        if run == n { return true }
+    }
+    false
+}
+
+/// The icon of a family's or a maker's word: "qwen3" is qwen, "x-ai" xai, "mistralai" mistral. `loose`, for a maker, also
+/// takes an icon that begins with the word: "xiaomi" is xiaomimimo.
+priv fn Brands.of_word(b: Brands, said: str, loose: bool) -> str {
+    let word = plain(said)
+    let joined = word.replace("-", "")
+    let tries: Vec<str> = [word.clone(), no_digits(word), joined.clone(), word.split("-")[0].clone()]
+    for i in 0..4 {
+        if tries[i].ends_with("ai") && tries[i].len() > 4 { tries.push(tries[i][0..tries[i].len() - 2].clone()) }
+    }
+    for t in tries {
+        if t.is_empty() { continue }
+        if b.art.contains("$t-color") { return "$t-color" }
+        if b.art.contains(t) { return t.clone() }
+    }
+    if !loose || word.len() < 4 { return "" }
+    for x in b.names { if x.starts_with(joined) && x.ends_with("-color") { return x.clone() } }
+    for x in b.names { if x.starts_with(joined) { return x.clone() } }
+    ""
+}
+
+priv fn known(t: Map<str, str>, name: str) -> str { t.get(name) ?? "" }
+
+/// The icon for a model's name, or "". In "acme-dev-anthropic-claude-opus-5-5-20260101" the longest end that the table
+/// knows, or a family that it knows, is the model, and what comes before it a gateway's words.
+pub fn Brands.icon_for(b: Brands, model: str) -> str {
+    if model.is_empty() { return "" }
+    let parts = model.split("/")
+    let hints: Vec<str> = [plain(p) for p in parts[0..parts.len() - 1]]
+    let words = own_name(model).split("-")
+    let (at, maker, family): (Option<u64>, str, str) = (.None, "", "")
+    for i in 0..words.len() {
+        let name = dashed(words, i, words.len())
+        if b.models.contains(name) {
+            at = .Some(i)
+            maker = known(b.models, name)
+            family = known(b.family_of, name)
+            break
+        }
+        let j = std.num.min(words.len(), i + 3)
+        while j > i && at.is_none() {
+            let f = dashed(words, i, j)
+            if b.families.contains(f) {
+                at = .Some(i)
+                maker = known(b.families, f)
+                family = f
+            }
+            j -= 1
+        }
+        if at.is_some() { break }
+    }
+    let named = [w.clone() for w in words if b.heads.contains(no_digits(w))]
+    let tries: Vec<(str, bool)> = []
+    if at is .Some(i) {
+        // A family's own icon before its maker's, and its maker's before that of a host which serves it under its name.
+        tries.push((words[i].clone(), false))
+        for w in named { tries.push((w.clone(), false)) }
+        tries.push((family.split("-")[0].clone(), false))
+        tries.push((known(b.families, family), true))
+        tries.push((maker, true))
+        for h in hints { tries.push((h.clone(), true)) }
+        for (word, loose) in tries {
+            let got = if has_letters(word, 2) { b.of_word(word, loose) } else { "" }
+            if !got.is_empty() { return got }
+        }
+        return ""
+    }
+    for w in named { tries.push((w.clone(), false)) }
+    for w in words { tries.push((w.clone(), false)) }
+    for (word, _) in tries {
+        let got = if has_letters(word, 3) { b.of_word(word, false) } else { "" }
+        if !got.is_empty() { return got }
+    }
+    for h in hints {
+        let got = b.of_word(h, false)
+        if !got.is_empty() { return got }
+    }
+    ""
+}
+
+/// The word that a service's icon is found by. Kimi's own icon has a black letter, which is lost on a dark page.
+pub fn brand_of(service: str) -> str {
+    match service {
+        "chatgpt" => "openai",
+        "anthropic" => "claude",
+        "kimi" | "kimi-cn" => "moonshot",
+        "vertex" => "vertexai",
+        "copilot" => "githubcopilot",
+        _ => if service.ends_with("-cn") { service[0..service.len() - 3].clone() } else { service.clone() },
+    }
+}

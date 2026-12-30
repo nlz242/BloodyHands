@@ -170,10 +170,11 @@ priv fn model_button(s: State, k: Look, mut v: ui.View<Msg>) {
         bg: if s.over is .Models { .Some(k.p.hover) } else { .None } })
     v.row("model", ui.Box { w: .Hug, h: .Fixed(28.0), gap: 5.0, align: .Center, style: st }) { mut v =>
         v.on_click(.Models)
+        model_logo(s, mut v, on.model)
         let name = model_label(on.model)
         // What the service, the effort and the send button leave of the box.
         let (_, wide) = column(s, v.width())
-        let most = if wide > 420.0 { ((wide - 250.0) / 8.0).to_f64().to_u64() } else { 14 }
+        let most = if wide > 420.0 { ((wide - 270.0) / 8.0).to_f64().to_u64() } else { 14 }
         if agent.char_count(name) > most { name = "${agent.head(name, most - 1)}…" }
         v.text_box("name", name, .Hug, .Hug, k.t12)
         let levels = agent.efforts_for(on.api_base, on.model)
