@@ -1,0 +1,37 @@
+# One-off: publishes the builds that CI tested as a release. Removed right after it ran.
+name: Publish v.0.2.2.plus
+on:
+  push:
+    branches: [claude/project-thread-a901hm]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v.0.2.2.plus
+      COMMIT: d1a37fa09e78b28630c535a8bbadd698933edc4b
+      RUN: "52809369766"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Package and publish
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/actions/runs/$RUN" --jq '.head_sha + " " + .conclusion')" = "$COMMIT success"
+          mkdir win linux dist
+          gh run download "$RUN" -n bloodyhands-windows -D win
+          gh run download "$RUN" -n bloodyhands-linux -D linux
+          find win linux -type f -exec ls -l {} +
+          file win/bloodyhands.exe | grep 'PE32+'
+          file linux/bloodyhands | grep 'ELF 64-bit'
+          chmod +x linux/bloodyhands
+          cp LICENSE THIRD_PARTY_NOTICES.md win/
+          cp LICENSE THIRD_PARTY_NOTICES.md linux/
+          (cd win && zip -q ../dist/bloodyhands-windows-x86_64.zip bloodyhands.exe LICENSE THIRD_PARTY_NOTICES.md)
+          tar -C linux -czf dist/bloodyhands-linux-x86_64.tar.gz bloodyhands LICENSE THIRD_PARTY_NOTICES.md
+          (cd dist && sha256sum bloodyhands-* > SHA256SUMS && cat SHA256SUMS)
+          gh release create "$TAG" --target "$COMMIT" --title "BloodyHands v.0.2.2.plus" \
+            --notes-file .github/release/notes.md dist/*
