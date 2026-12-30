@@ -56,11 +56,20 @@ pub fn Catalog.efforts(c: Catalog, api_base: str, model: str) -> Vec<str> {
     efforts_for(api_base, model)
 }
 
-/// What the catalog says that a model costs, or null.
+/// What the catalog says that a model costs, or null: the service's exact name first, then the longest end of it that
+/// the catalog knows, because a gateway puts words before the name of a model.
 pub fn catalog_price(home: str, model: str) -> std.json.Value needs { std.sys.Fs } {
     let models = child(catalog_json(home), "models")
-    let base = base_model(model)
-    for name in [model.clone(), base.clone(), std.text.lower(base)] {
+    let names: Vec<str> = [model.clone()]
+    let name = model_slug(model)
+    while !name.is_empty() {
+        names.push(name.clone())
+        names.push(std.text.lower(name))
+        name = name[(name.find("-") ?? name.len() - 1) + 1..name.len()].clone()
+    }
+    // Some families are known without a hyphen before them.
+    names.push(base_model(model))
+    for name in names {
         let price = child(child(models, name), "pricing")
         if price.is_object() { return price }
     }

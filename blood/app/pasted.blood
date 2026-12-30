@@ -1,0 +1,121 @@
+/// A copied link that carries only its words as text: its address is what the message needs.
+namespace bloodyhands
+
+pub extern service ClipHtml {
+    fn read(mut out: [u8]) -> u64 = "bloodyhands_clipboard_html"
+}
+
+/// A link's own HTML is far smaller, whatever styles a browser adds.
+const HTML_MAX: u64 = 65536
+
+/// The address behind `text`, which was just read from the clipboard, or `text` itself. `own` is what this app copied:
+/// asking another program for that would wait for this window.
+pub fn pasted(text: str, own: str) -> str needs { ClipHtml, std.sys.Process } {
+    let said = text.trim()
+    if said.is_empty() || said.len() > 2000 || text == own { return text.clone() }
+    if said.contains("\n") || said.contains("\r") { return text.clone() }
+    let to = copied_link(said, clipboard_html())
+    if to.is_empty() { text.clone() } else { to }
+}
+
+priv fn clipboard_html() -> str needs { ClipHtml, std.sys.Process } {
+    if std.os.target() is .Windows {
+        let room: Vec<u8> = Vec.filled(HTML_MAX, 0)
+        let n = ClipHtml.read(mut room)
+        if n > HTML_MAX { return "" }
+        room.truncate(n)
+        return std.text.from_utf8_lossy(room.view_of())
+    }
+    let c = std.sys.command("sh")
+    let ask = agent.joined([
+        "if [ -n \"$$WAYLAND_DISPLAY\" ]; then exec wl-paste -n -t text/html; ",
+        "else exec xclip -selection clipboard -t text/html -o; fi 2>/dev/null",
+    ])
+    for x in ["-c", ask] { std.sys.arg(mut c, x) }
+    std.sys.timeout(mut c, 500_000_000)
+    let out = std.sys.Process.run_status(c) catch { std.sys.IoError { .. } => return "" }
+    if out.stdout.len() > HTML_MAX { "" } else { out.stdout }
+}
+
+/// The address of a piece of HTML that is one link and nothing else, whose words are `text`. Otherwise "".
+pub fn copied_link(text: str, raw: str) -> str {
+    // Windows puts lines about the piece before it.
+    let at = raw.find("<") ?? return ""
+    let (to, links, inside) = ("", 0u64, false)
+    let (all, words) = (std.text.Builder.new(), std.text.Builder.new())
+    while at < raw.len() {
+        if raw.byte(at) != '<' {
+            let end = next_of(raw, "<", at)
+            all.push_str(raw[at..end])
+            if inside { words.push_str(raw[at..end]) }
+            at = end
+            continue
+        }
+        if raw[at..].starts_with("<!--") { at = past(raw, "-->", at); continue }
+        let end = tag_end(raw, at)
+        let tag = raw[at + 1..end].clone()
+        at = std.num.min(end + 1, raw.len())
+        let name = tag_name(tag)
+        // Their text is not on the page.
+        if name == "style" || name == "script" || name == "title" {
+            at = next_of(std.text.ascii_lower_str(raw), "</$name", at)
+        } else if name == "a" {
+            if href_of(tag) is .Some(x) { links += 1; to = x; inside = true }
+        } else if name == "/a" { inside = false }
+    }
+    let shown = html.decode_entities(all.to_str()).trim()
+    if links != 1 || shown != text || html.decode_entities(words.to_str()).trim() != text || to == text { return "" }
+    let low = std.text.ascii_lower_str(to)
+    let known = low.starts_with("https:") || low.starts_with("http:") || low.starts_with("mailto:")
+    if known && !to.contains("\n") && !to.contains("\r") { to } else { "" }
+}
+
+priv fn next_of(s: str, what: str, from: u64) -> u64 { from + (s[from..].find(what) ?? s.len() - from) }
+
+priv fn past(s: str, what: str, from: u64) -> u64 { std.num.min(next_of(s, what, from) + what.len(), s.len()) }
+
+/// Where the tag that starts at `from` ends. A ">" in quotes does not end it.
+priv fn tag_end(s: str, from: u64) -> u64 {
+    let quote: u8 = 0
+    for i in from..s.len() {
+        let c = s.byte(i)
+        if quote != 0 {
+            if c == quote { quote = 0 }
+        } else if c == '"' || c == '\'' { quote = c } else if c == '>' { return i }
+    }
+    s.len()
+}
+
+priv fn is_gap(c: u8) -> bool { c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == 12 }
+
+priv fn tag_name(tag: str) -> str {
+    let n = 0u64
+    while n < tag.len() && !is_gap(tag.byte(n)) && (n == 0 || tag.byte(n) != '/') { n += 1 }
+    std.text.ascii_lower_str(tag[0..n].clone())
+}
+
+/// The value of the tag's `href`, if it has one.
+priv fn href_of(tag: str) -> Option<str> {
+    let i = tag_name(tag).len()
+    while i < tag.len() {
+        while i < tag.len() && (is_gap(tag.byte(i)) || tag.byte(i) == '/') { i += 1 }
+        let start = i
+        while i < tag.len() && !is_gap(tag.byte(i)) && tag.byte(i) != '=' { i += 1 }
+        let name = std.text.ascii_lower_str(tag[start..i].clone())
+        while i < tag.len() && is_gap(tag.byte(i)) { i += 1 }
+        let value = ""
+        if i < tag.len() && tag.byte(i) == '=' {
+            i += 1
+            while i < tag.len() && is_gap(tag.byte(i)) { i += 1 }
+            let quote: u8 = if i < tag.len() && (tag.byte(i) == '"' || tag.byte(i) == '\'') { tag.byte(i) } else { 0 }
+            if quote != 0 { i += 1 }
+            let from = i
+            while i < tag.len() && (if quote != 0 { tag.byte(i) != quote } else { !is_gap(tag.byte(i)) }) { i += 1 }
+            value = tag[from..i].clone()
+            if quote != 0 && i < tag.len() { i += 1 }
+        }
+        if name == "href" { return .Some(html.decode_entities(value).trim()) }
+        if i == start { i += 1 }
+    }
+    .None
+}

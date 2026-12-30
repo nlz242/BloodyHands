@@ -1,0 +1,101 @@
+namespace gitflow
+
+/// A project with a commit, and a conversation in it.
+priv fn borrower(t: std.r#test.TempDir) -> Snapshots
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    let s = turns_in(t, [("notes.txt", "my own notes\n")])?
+    std.sys.Fs.remove(join(s.work, "notes.txt"))?
+    repo(s.work)?
+    s
+}
+
+/// Leaves the file's content in the project's repository, in no commit.
+priv fn stage_and_unstage(s: Snapshots) needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { Refused, std.sys.IoError } {
+    put(s.work, "notes.txt", "my own notes\n")?
+    let _ = sh(s.work, ["add", "notes.txt"])?
+    let _ = sh(s.work, ["reset", "-q"])?
+}
+
+priv fn prune(s: Snapshots) needs { std.sys.Env, std.sys.Process } fails { Refused } {
+    let _ = sh(s.work, ["reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all"])?
+    let _ = sh(s.work, ["gc", "-q", "--prune=now"])?
+}
+
+priv fn marks(s: Snapshots) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let packs = join(s.git_dir, "objects/pack")
+    if !std.sys.Fs.exists(packs)? { return 0 }
+    [e.name.clone() for e in std.sys.Fs.list(packs)? if e.name.ends_with(".keep")].len()
+}
+
+test "undo restores a file that the project staged, unstaged and then cleaned up" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = borrower(t)?
+        stage_and_unstage(s)?
+        let c = turn(mut s, [])?
+        assert marks(s)? == 1
+        prune(s)?
+        assert s.git(["show", "$c:notes.txt"])? == "my own notes\n"
+        let _ = turn(mut s, [("notes.txt", "agent\n"), ("new.txt", "agent\n")])?
+        let done = s.undo()?
+        assert done is .Some(u) && shown(u.changes) == "new.txt:A notes.txt:M"
+        assert read(s.work, "notes.txt") == "my own notes\n" && !there(s.work, "new.txt")
+    }
+}
+
+test "a sweep keeps a copy that the project has too, until its last checkpoint goes" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = borrower(t)?
+        put(s.work, "notes.txt", "my own notes\n")?
+        let c = turn(mut s, [("notes.txt", "agent\n")])?
+        // Only after the snapshot stored it itself.
+        stage_and_unstage(s)?
+        let _ = s.drop(turn(mut s, [("other.txt", "x")])?)?
+        maintain(s.home, s.git_dir, now_s() + 10.0)?
+        assert marks(s)? == 1
+        let _ = s.drop(turn(mut s, [("other.txt", "y")])?)?
+        maintain(s.home, s.git_dir, now_s() + 10.0)?
+        assert marks(s)? == 1
+        prune(s)?
+        assert s.git(["show", "$c:notes.txt"])? == "my own notes\n"
+        assert s.drop(c)?
+        maintain(s.home, s.git_dir, now_s() + 10.0)?
+        assert marks(s)? == 0
+    }
+}
+
+test "committed files stay borrowed" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = borrower(t)?
+        let _ = turn(mut s, [])?
+        put(s.work, "a.txt", "next commit\n")?
+        let _ = sh(s.work, ["commit", "-qam", "second"])?
+        let _ = turn(mut s, [("a.txt", "agent\n")])?
+        assert marks(s)? == 0
+    }
+}
+
+test "nothing changes when the saved content is gone" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("snap")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = borrower(t)?
+        // So that the checkpoint's own list of files is not borrowed as well.
+        put(s.work, "mine.txt", "mine\n")?
+        let c = turn(mut s, [("a.txt", "agent\n"), ("new.txt", "agent\n")])?
+        // The file as it was is now in no commit.
+        let _ = sh(s.work, ["commit", "-qam", "first", "--amend"])?
+        prune(s)?
+        for why in [refusal(try s.restore_to(c)), refusal(try s.restore_to(c, true)),
+            refusal(try s.restore_files(c, ["a.txt", "new.txt"]))] {
+            assert why.contains("a.txt: the saved content is gone") && why.contains("No files were changed")
+        }
+        assert read(s.work, "a.txt") == "agent\n" && read(s.work, "new.txt") == "agent\n" && s.has_checkpoint(c)
+    }
+}

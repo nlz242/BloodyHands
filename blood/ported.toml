@@ -12,57 +12,58 @@
 upstream = "src/freehand/runtime/agent.py"
 blood = ["agent/loop.blood", "agent/model.blood", "agent/session.blood", "agent/errors.blood", "agent/pricing.blood",
          "agent/keepalive.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # The Responses, Chat Completions and Messages APIs. Every transcript is kept as Responses items, and other APIs get a
 # translation.
 [[port]]
 upstream = "src/freehand/runtime/providers.py"
 blood = ["agent/responses.blood", "agent/chat.blood", "agent/claude.blood", "agent/steer.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 [[port]]
 upstream = "src/freehand/runtime/compaction.py"
 blood = ["agent/compaction.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 [[port]]
 upstream = "src/freehand/runtime/shellenv.py"
 blood = ["agent/shell.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # Finding and starting bash only.
 [[port]]
 upstream = "src/freehand/runtime/osutil.py"
 blood = ["agent/shell.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # Saved connections and the services known by name. Not ported: Cloudflare's gateway and the
-# questions of the command line.
+# questions of the command line. A gateway's model_providers are checked when they are saved, not again for each turn, so
+# a rule that was written into the file by hand and names no API is not refused there.
 [[port]]
 upstream = "src/freehand/connections.py"
 blood = ["providers/connections.blood", "providers/services.blood", "providers/advanced.blood",
          "providers/gateway.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 [[port]]
 upstream = "src/freehand/prompt.md"
 blood = ["app/prompt.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # Starting a session: its files and the environment part of its first message. Its trusted folders, AGENTS.md
 # and skills too. Titles written by a model are not ported.
 [[port]]
 upstream = "src/freehand/session.py"
 blood = ["app/store.blood", "app/context.blood", "app/skills.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # Saved keys, the ChatGPT sign-in and its renewal, Google Cloud's sign-in, and the list of models of a service. Google's
 # library is not used, so the metadata server of a Google machine and federated sign-ins are not ported.
 [[port]]
 upstream = "src/freehand/runtime/auth.py"
 blood = ["agent/models.blood", "agent/signin.blood", "agent/google.blood", "providers/login.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # What is known about models offline: their windows and the efforts they take. agent/model_data.py writes
 # model_data.blood from the second file, and has to run again when that one changes. The daily copy of the
@@ -70,63 +71,63 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 [[port]]
 upstream = "src/freehand/modelmetadata.py"
 blood = ["agent/limits.blood", "agent/catalog.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 [[port]]
 upstream = "src/freehand/model-metadata.json"
 blood = ["agent/model_data.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # What is left of a ChatGPT plan, as the Codex CLI tells it.
 [[port]]
 upstream = "src/freehand/limits.py"
 blood = ["providers/limits.blood", "app/limits.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # GitHub's own program answers for Copilot. Python reaches it through GitHub's SDK and a second Python; here the app
 # speaks the program's protocol itself, and fetches the program from npm when the person first signs in.
 [[port]]
 upstream = "src/freehand/runtime/copilot.py"
 blood = ["agent/copilot.blood", "providers/copilot.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 [[port]]
 upstream = "src/freehand/copilot_bridge.py"
 blood = ["agent/copilot.blood", "providers/copilot.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 [[port]]
 upstream = "src/freehand/usercommands.py"
 blood = ["app/commands.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # Which logo a model's name gets. providers/brand_data.py writes providers/brand_data.blood from model-icons.json. Not
 # ported: building that file from the models.dev catalog.
 [[port]]
 upstream = "src/freehand/modelicons.py"
 blood = ["providers/brands.blood", "app/logos.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 [[port]]
 upstream = "src/freehand/model-icons.json"
 blood = ["providers/brand_data.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
-# The window's look: colours, sizes, icons, layout and the names of its pages. The side panel has no web preview
-# yet, and diffs are not shown side by side. The usage page does not show what a plan has left.
+# The window's look: colours, sizes, icons, layout and the names of its pages.
 [[port]]
 upstream = "src/freehand/web/app.css"
 blood = ["app/theme.blood", "app/view.blood", "app/chat.blood", "app/menus.blood", "app/settings.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
+# Not ported: looking for new releases, downloading them and starting again, as BloodyHands publishes none.
 [[port]]
 upstream = "src/freehand/web/app.js"
 blood = [
     "app/icons.blood", "app/view.blood", "app/chat.blood", "app/conversation.blood", "app/review.blood",
     "app/ask.blood", "app/diff.blood", "app/connections.blood", "app/picks.blood", "app/manage.blood",
-    "app/usage.blood", "app/keys.blood", "app/notify.blood",
+    "app/usage.blood", "app/keys.blood", "app/notify.blood", "app/links.blood", "app/pasted.blood",
 ]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # The Models, Workspaces and About pages. A model's own settings are
 # edited one model at a time, and its limits are not filled in from the catalog: the conversation finds them by itself
@@ -135,24 +136,24 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 upstream = "src/freehand/web/workbench.js"
 blood = ["app/connections.blood", "app/picks.blood", "app/logos.blood", "app/storage.blood", "app/about.blood",
          "app/network.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 [[port]]
 upstream = "src/freehand/web/workbench.css"
 blood = ["app/menus.blood", "app/settings.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # Servers given by an editor over ACP are not ported. Persistent servers are reached over a port on this computer, with a
 # secret, instead of a Unix socket, so they work on Windows too.
 [[port]]
 upstream = "src/freehand/mcp.py"
 blood = ["mcp/servers.blood", "mcp/talk.blood", "mcp/stdio.blood", "mcp/http.blood", "mcp/running.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 [[port]]
 upstream = "src/freehand/mcp_oauth.py"
 blood = ["mcp/oauth.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # What `freehand mcp` does for the model: list, tools, call and login; and what `freehand gc` removes, which here is a
 # button. There are no traces and no web.log to remove, and a conversation in the Trash without a date gets one instead
@@ -160,168 +161,175 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 [[port]]
 upstream = "src/freehand/cli.py"
 blood = ["mcp/command.blood", "app/storage.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # Left out: remembering pull requests for a minute, and telling related worktrees apart.
 [[port]]
 upstream = "src/freehand/gitflow.py"
 blood = ["git/flow.blood", "git/status.blood", "git/run.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # Left out: the index kept warm between turns, stores made by older FreeHand versions, giving up on a folder after
 # repeated timeouts, links on Windows, and the check of free disk space there.
 [[port]]
 upstream = "src/freehand/snapshots.py"
-blood = ["git/snapshots.blood", "git/restore.blood", "git/gate.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+blood = ["git/snapshots.blood", "git/borrowed.blood", "git/restore.blood", "git/gate.blood"]
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 [[port]]
 upstream = "src/freehand/snapshot_gc.py"
 blood = ["git/sweep.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 [[port]]
 upstream = "src/freehand/gitpaths.py"
 blood = ["git/run.blood", "git/status.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 [[port]]
 upstream = "src/freehand/safepath.py"
 blood = ["git/restore.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # Its Git actions, the workspaces and their removal, the service's health and the repair of damaged settings. A question
 # stands where upstream has the workspace's id typed.
 [[port]]
 upstream = "src/freehand/workbench.py"
 blood = ["git/actions.blood", "git/status.blood", "app/storage.blood", "app/about.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # The terminal. Blood's own libraries (pty, vt and ui.terminal) stand in for winpty.py and for most of terminal.js;
 # what is ours follows upstream's rules, limits, colours and keys.
 [[port]]
 upstream = "src/freehand/terminals.py"
 blood = ["terminal/terminals.blood", "terminal/shells.blood", "terminal/shell.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 [[port]]
 upstream = "src/freehand/winpty.py"
 blood = ["terminal/shells.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 [[port]]
 upstream = "src/freehand/web/terminal.js"
 blood = ["terminal/keys.blood", "terminal/terminals.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # The terminal drawer, the Git action and its menu. Project scripts are not in it.
 [[port]]
 upstream = "src/freehand/web/panels.js"
 blood = ["terminal/drawer.blood", "terminal/terminals.blood", "app/git_page.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 [[port]]
 upstream = "src/freehand/web/panels.css"
 blood = ["terminal/drawer.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 [[port]]
 upstream = "src/freehand/runtime/imagefiles.py"
 blood = ["agent/images.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 [[port]]
 upstream = "src/freehand/attachments.py"
 blood = ["app/attach.blood", "app/pictures.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # Only messages that wait for the model. Here they are files in the session's .state/inbox.
 [[port]]
 upstream = "src/freehand/control.py"
 blood = ["agent/inbox.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # Undo, going back to a message and the record of what a turn changed. Branching is in app/manage.blood.
 [[port]]
 upstream = "src/freehand/control.py"
 blood = ["app/jobs.blood", "app/turns.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
-# Its Git page only. Feedback on a file and opening one in an editor are not ported.
+# Its Git page, with the commit messages that are not used yet.
 [[port]]
 upstream = "src/freehand/web/workbench.js"
-blood = ["app/git_page.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+blood = ["app/git_page.blood", "app/commit_drafts.blood"]
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # As Markdown and as a web page.
 [[port]]
 upstream = "src/freehand/export.py"
 blood = ["app/export.blood", "app/page.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # Reminders to say how the work goes.
 [[port]]
 upstream = "src/freehand/runtime/progress.py"
 blood = ["agent/progress.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # What the agent asks the person, and the answers. The window draws them in app/questions.blood.
 [[port]]
 upstream = "src/freehand/questions.py"
 blood = ["agent/questions.blood", "app/questions.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # The suggested next message.
 [[port]]
 upstream = "src/freehand/suggestions.py"
 blood = ["app/asides.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # Names that conversations get after their first exchange.
 [[port]]
 upstream = "src/freehand/session.py"
 blood = ["app/asides.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # Replies as rich text. Code is coloured by Blood's own `syntax` package, which knows fewer languages, and formulas are
 # written on one line of Unicode. Left out: the preview of a ```markdown block.
 [[port]]
 upstream = "src/freehand/web/md.js"
 blood = ["app/markdown.blood", "app/formulas.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # The header's menu, scripts of projects and their editor.
 [[port]]
 upstream = "src/freehand/web/panels.js"
 blood = ["app/tools.blood", "app/panel.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # The Preview page. Upstream shows a site in a frame of its own page; here a browser without a window draws it.
 [[port]]
 upstream = "src/freehand/web/workbench.js"
 blood = ["preview/site.blood", "preview/browser.blood", "app/web.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 [[port]]
 upstream = "src/freehand/web/app.js"
 blood = ["app/find.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 [[port]]
 upstream = "src/freehand/session_search.py"
 blood = ["app/seek.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
+
+# Which file a link in a reply means. Unlike upstream, temporary folders and the project's other worktrees are not open
+# to it. The rest of the server has no counterpart here.
+[[port]]
+upstream = "src/freehand/server.py"
+blood = ["app/links.blood"]
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # The texts of the interface. words/build.py takes the translations from the catalogs, so run it after an update. Only
 # French has all of this app's own texts (words/own); other languages show those in English.
 [[port]]
 upstream = "src/freehand/web/i18n.js"
 blood = ["words/words.blood", "words/build.py", "app/language.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
 # Drafts that outlive the app, back to the latest reply, the branch below the box, and copying a workspace to a project.
 # Moving its files, which empties the workspace, is not ported.
 [[port]]
 upstream = "src/freehand/workbench.py"
 blood = ["app/keep.blood"]
-commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"

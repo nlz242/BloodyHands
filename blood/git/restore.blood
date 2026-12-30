@@ -164,7 +164,7 @@ priv fn Snapshots.diff_held(s: Snapshots, from: str, to: str, max: u64, path: st
 // ---- planning
 
 /// Those of `paths` that a commit has.
-priv fn Snapshots.tree(s: Snapshots, commit: str, paths: Vec<str>) -> Map<str, Version>
+pub fn Snapshots.tree(s: Snapshots, commit: str, paths: Vec<str>) -> Map<str, Version>
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Trouble } {
     let out: Map<str, Version> = Map.new()
     for args in s.groups(["ls-tree", "-r", "-z", "--full-tree", commit.clone(), "--"], paths, false)? {
@@ -450,8 +450,12 @@ priv fn Snapshots.apply(s: Snapshots, now: str, steps: Vec<Step>, force: bool) -
     let plan: Vec<Vec<str>> = []
     let sources: Vec<str> = []
     for x in steps { if x.result is .Stored { .. } && !sources.contains(x.source) { sources.push(x.source.clone()) } }
-    for from in sources {
-        let paths: Vec<str> = [x.path.clone() for x in steps if x.result is .Stored { .. } && x.source == from]
+    let by_source: Vec<(str, Vec<str>)> = [
+        (from.clone(), [x.path.clone() for x in steps if x.result is .Stored { .. } && x.source == from])
+        for from in sources
+    ]
+    s.check_saved(by_source)?
+    for (from, paths) in by_source {
         for g in s.groups(["checkout", from.clone(), "--"], paths)? { plan.push(g.clone()) }
     }
     try {
@@ -584,6 +588,7 @@ pub fn Snapshots.restore_files(mut s: Snapshots, commit: str, paths: Vec<str>, e
         }
     }
     let back: Vec<str> = [c.path.clone() for c in changes if c.status != "A"]
+    s.check_saved([(commit.clone(), back.clone())])?
     let plan = s.groups(["checkout", commit.clone(), "--"], back)?
     try {
         for c in changes { if c.status == "A" { s.remove(c.path)? } }

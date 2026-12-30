@@ -47,7 +47,7 @@ pub fn State.show_panel(mut s: State, page: Panel) {
     s.panel = page
     if !(page is .None | .Activity | .Context) { s.tab = page }
     match page {
-        .Activity => s.todo.push(.Refresh),
+        .Activity => { s.active_rows = ACTIVE_ROWS; s.todo.push(.Refresh) },
         .Context => s.todo.push(.Inside),
         .Changes => s.read_changes(),
         .Files => s.list_files(),

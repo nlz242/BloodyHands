@@ -59,7 +59,7 @@ pub fn State.pictures_in_view(s: State) -> Vec<str> {
         if s.entries[i] is .Reply { text, .. } && text.contains("![") {
             for x in pieces(text) {
                 if x.part is .Picture { path, .. } {
-                    let file = linked_file(s.work_folder(), path)
+                    let file = s.picture_key(path)
                     if !out.contains(file) { out.push(file) }
                 }
             }

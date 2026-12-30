@@ -1,0 +1,116 @@
+/// Where relative links lead: from a reply to the working folder, then to the conversation's own folder; from a document
+/// in the Files page to the folder that it is in.
+namespace bloodyhands
+
+/// Between a folder and the link that starts from it. No link has one, and a folder's name may have a "#" or a ":".
+const FROM: str = "\n"
+
+/// Whether a link says from where only by the text that it is in.
+pub fn is_relative(to: str) -> bool {
+    if to.is_empty() || is_web(to) || to.contains(FROM) { return false }
+    let first = to.byte(0)
+    !(first == '/' || first == '\\' || first == '~' || (to.len() > 1 && to.byte(1) == ':'))
+}
+
+/// A document's parts, whose relative links start from its folder.
+pub fn from_folder(all: Vec<Chunk>, folder: str) -> Vec<Chunk> {
+    [Chunk { part: match x.part {
+        .Text { runs, level } => .Text { runs: led(runs, folder), level },
+        .Table { head, rows, sides } => .Table { head: [led(c, folder) for c in head],
+            rows: [[led(c, folder) for c in r] for r in rows], sides: sides.clone() },
+        .Quote(inside) => .Quote(from_folder(inside, folder)),
+        .Picture { path, label } => .Picture { path: starting(path, folder), label: label.clone() },
+        _ => x.part.clone(),
+    }, ..x.clone() } for x in all]
+}
+
+priv fn led(runs: Vec<Run>, folder: str) -> Vec<Run> {
+    [Run { link: starting(r.link, folder), ..r.clone() } for r in runs]
+}
+
+priv fn starting(to: str, folder: str) -> str {
+    // A picture between words has a mark before its path.
+    let path = if to.starts_with("!") { to[1..].clone() } else { to.clone() }
+    if is_relative(path) { "$folder$FROM$path" } else { to.clone() }
+}
+
+/// What a link says to a person who hears or copies it.
+pub fn told_link(to: str) -> str {
+    let parts = to.split(FROM)
+    if parts.len() > 1 { parts[1].clone() } else { to.clone() }
+}
+
+/// A link without the line that it may point to.
+pub fn link_path(to: str) -> str {
+    let parts = to.split("#")[0].split(":")
+    let n = parts.len()
+    while n > 1 && is_place(parts[n - 1]) { n -= 1 }
+    std.text.join(parts.slice(0, n), ":")
+}
+
+/// The file that a link in a conversation names.
+pub fn linked_file(folder: str, to: str) -> str {
+    let parts = to.split(FROM)
+    if parts.len() > 1 { return std.path.normalize_in(std.path.host_flavor(), linked_file(parts[0], parts[1])) }
+    let path = link_path(to)
+    let whole = path.starts_with("/") || path.starts_with("\\") || (path.len() > 1 && path.byte(1) == ':')
+    agent.native(if whole { path } else {
+        while path.starts_with("./") { path = path[2..].clone() }
+        "$folder/$path"
+    })
+}
+
+/// The file of a conversation's own folder that a relative link names, when there is one. "../" and the conversation's
+/// id may come first: models write that from their working folder. No other link leads up or out.
+pub fn session_file(dir: str, link: str) -> Option<str> needs { std.sys.Fs } {
+    if !is_relative(link) { return .None }
+    let windows = std.os.target() is .Windows
+    let path = link_path(link)
+    let parts = [p.clone() for p in (if windows { path.replace("\\", "/") } else { path }).split("/")
+        if !p.is_empty() && p != "."]
+    if parts.len() > 2 && parts[0] == ".." && parts[1] == folder_name(dir) { parts = parts.slice(2, parts.len()) }
+    if parts.is_empty() || parts.any({ p => p == ".." || (windows && p.contains(":")) }) { return .None }
+    let file = agent.native("$dir/${std.text.join(parts, "/")}")
+    if inside(dir, file) && is_file(file) { .Some(file) } else { .None }
+}
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.kind is .File } catch { std.sys.IoError { .. } => false }
+}
+
+/// A link inside the folder can lead out of it, so both paths are resolved first.
+pub fn inside(root: str, path: str) -> bool needs { std.sys.Fs } {
+    if root.is_empty() { return false }
+    try { is_under(std.sys.Fs.resolve(root)?, std.sys.Fs.resolve(path)?) } catch { std.sys.IoError { .. } => false }
+}
+
+/// The folder that lets a file be shown: the one in the Files page, the working folder or the conversation's own.
+pub fn State.home_of(s: State, path: str) -> Option<str> needs { std.sys.Fs } {
+    let roots: Vec<str> = [s.files.root.clone(), s.work_folder()]
+    if !s.current.is_empty() { roots.push(session_dir(s.home, s.current)) }
+    for r in roots { if inside(r, path) { return .Some(r.clone()) } }
+    .None
+}
+
+/// Opens what a link leads to in the Files page.
+pub fn State.follow_link(mut s: State, to: str) {
+    if is_web(to) { s.todo.push(.OpenSite(to.clone())); return }
+    if !(s.panel is .Files) { s.list_files() }
+    s.panel = .Files
+    s.on_files(.Look(linked_file(s.work_folder(), to)))
+    if is_relative(to) && s.files.at is .Some(i) { s.files.pages[i].link = to.clone() }
+}
+
+/// The name that the gallery has a picture under. The same words can mean another file in another conversation.
+pub fn State.picture_key(s: State, to: str) -> str {
+    if is_relative(to) { "${s.work_folder()}$FROM$to$FROM${s.current}" } else { linked_file(s.work_folder(), to) }
+}
+
+/// The file behind such a name.
+pub fn State.picture_file(s: State, key: str) -> str needs { std.sys.Fs } {
+    let parts = key.split(FROM)
+    if parts.len() < 3 { return key.clone() }
+    let file = linked_file(parts[0], parts[1])
+    if is_file(file) || parts[2].is_empty() { return file }
+    session_file(session_dir(s.home, parts[2]), parts[1]) ?? file
+}

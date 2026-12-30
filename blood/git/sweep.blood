@@ -50,7 +50,10 @@ pub fn maintain(home: str, git_dir: str, cutoff: f64)
         let _ = s.git(["update-ref", "-d", parts[0].clone(), parts[1].clone()])?
         removed = true
     }
-    if removed { let _ = s.git(["gc", "--quiet", "--prune=1.day.ago"])? }
+    if removed {
+        s.keep_live(needed)?
+        let _ = s.git(["gc", "--quiet", "--prune=1.day.ago"])?
+    }
 }
 
 priv fn older(path: str, cutoff: f64) -> bool needs { std.sys.Fs } {

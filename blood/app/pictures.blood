@@ -35,8 +35,9 @@ pub fn Gallery.missing(mut g: Gallery, wanted: Vec<str>) -> Option<str> {
     .None
 }
 
-pub fn Gallery.look_at(mut g: Gallery, path: str) needs { std.sys.Fs } {
-    let found: Option<image.Image> = try { small(upright(std.sys.Fs.read(path)?.view_of())?, SHOWN_SIDE)? }
+/// Reads a picture from its file, which `path` stands for.
+pub fn Gallery.look_at(mut g: Gallery, path: str, file: str) needs { std.sys.Fs } {
+    let found: Option<image.Image> = try { small(upright(std.sys.Fs.read(file)?.view_of())?, SHOWN_SIDE)? }
     match move found {
         .Some(p) => {
             let (w, h) = (p.w.to_u64(), p.h.to_u64())

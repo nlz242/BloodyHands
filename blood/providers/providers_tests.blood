@@ -159,6 +159,34 @@ test "a gateway sends each model where it is spoken, with one key" {
     }
 }
 
+priv fn rules_fit(rules: str) -> bool {
+    let gateway = "{\"api_base\":\"https://g.example/v1\",\"model_providers\":$rules}"
+    try { check_gateway(parse(gateway))?; true } catch { Refused.Invalid { .. } => false }
+}
+
+priv fn budget_fits(budget: str) -> bool {
+    try { check_advanced(parse("{\"retry_budget_s\":$budget}"))?; true } catch { Refused.Invalid { .. } => false }
+}
+
+test "a gateway follows the person's rules, then the names of the models" {
+    let rules = "{\"gpt-x\":\"openai-chat\",\"gpt-*\":\"openai-responses\",\"gpt-oss*\":\"anthropic\"}"
+    let g = parse("{\"api_base\":\"https://g.example/v1\",\"model_providers\":$rules}")
+    for (model, api) in [("gpt-x", agent.CHAT), ("gpt-xy", RESPONSES), ("gpt-oss-120b", agent.ANTHROPIC),
+        ("team/Qwen3-Coder", agent.CHAT), ("gw-kimi-k3@acct", agent.CHAT), ("qwen/gpt-7", RESPONSES),
+        ("philosophy-1", RESPONSES), ("o9", RESPONSES), ("CLAUDE-x", agent.ANTHROPIC)] {
+        assert agent.field(gateway_route(g, model), "provider") == api
+    }
+    assert rules_fit(rules) && rules_fit("{}")
+    for bad in ["[]", "{\"a*b\":\"anthropic\"}", "{\"\":\"anthropic\"}", "{\"a\":\"gemini\"}", "{\" a\":\"anthropic\"}"] {
+        assert !rules_fit(bad)
+    }
+}
+
+test "retries may wait for no time or part of a second" {
+    for n in ["0", "0.5", "100000"] { assert budget_fits(n) }
+    for n in ["-1", "true", "\"5\""] { assert !budget_fits(n) }
+}
+
 test "Google's sign-in is only for Vertex AI" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("vertex")?

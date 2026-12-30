@@ -3,8 +3,8 @@
 /// Every folder worked in has one private Git repository under the app's home, shared by all its conversations: its
 /// work tree is the folder, and each checkpoint is a commit of the files as they are. A conversation only keeps the list of
 /// its own checkpoints (snapshots.json). In a Git repository the private one borrows the project's objects, so that
-/// what the project has committed is not stored again. Nothing is ever written to the project's own repository, index
-/// or branches. Files that .gitignore excludes are not saved, and so not restored; a checkpoint lists them, so that
+/// what the project has committed is not stored again (borrowed.blood). Nothing is ever written to the project's own
+/// repository, index or branches. Files that .gitignore excludes are not saved, and so not restored; a checkpoint lists them, so that
 /// undo does not take one for a new file once the rules change.
 namespace gitflow
 
@@ -178,7 +178,7 @@ pub fn Snapshots.clear_index_lock(s: Snapshots) needs { std.sys.Fs } {
 /// are. The repository is on the file system of the app's home, which may treat case differently from the folder: Git
 /// must compare names as the folder does, or a rename in case only looks like a new file beside the old one, and undo
 /// deletes the only copy. Snapshots keep the exact bytes, whatever Git for Windows does to line ends elsewhere.
-priv fn Snapshots.command(s: Snapshots, tree: str) -> Vec<str> {
+pub fn Snapshots.command(s: Snapshots, tree: str) -> Vec<str> {
     let out = words(["git", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false"])
     if s.ignore_case { out = words(out, ["-c", "core.ignorecase=true"]) }
     words(out, ["-c", "core.autocrlf=false", "--git-dir=${s.git_dir}", "--work-tree=$tree",
@@ -225,7 +225,7 @@ pub fn Snapshots.git(s: Snapshots, args: Vec<str>, tree: str = "") -> str
     std.text.from_utf8_lossy(out.stdout.view_of())
 }
 
-priv fn Snapshots.expired(s: Snapshots) -> bool needs { std.sys.Fs } {
+pub fn Snapshots.expired(s: Snapshots) -> bool needs { std.sys.Fs } {
     !s.gate.is_empty() && (std.sys.Fs.exists(s.gate) ?? false)
 }
 
@@ -386,6 +386,7 @@ priv fn Snapshots.stage_paths(mut s: Snapshots, scratch: str, changed: Vec<str>,
     let copies = join(scratch, "files")
     std.sys.Fs.make_dir_all(copies)?
     let added = std.bytes.Bytes.new()
+    let names: Set<str> = Set.new()
     let skipped: Vec<str> = []
     let links: Vec<(str, str)> = []
     for name in changed {
@@ -429,6 +430,7 @@ priv fn Snapshots.stage_paths(mut s: Snapshots, scratch: str, changed: Vec<str>,
         }
         added.push_str(":(literal)$path")
         added.push_byte(0)
+        let _ = names.insert(path)
     }
     let removed = gone.items()
     if !removed.is_empty() {
@@ -441,6 +443,7 @@ priv fn Snapshots.stage_paths(mut s: Snapshots, scratch: str, changed: Vec<str>,
         let list = join(scratch, "list")
         std.sys.Fs.write_atomic(list, added.view_of())?
         let _ = s.git(["add", "-f", "--pathspec-from-file=$list", "--pathspec-file-nul"], copies)?
+        s.keep_uncommitted(names)?
     }
     s.read = budget - left
     skipped

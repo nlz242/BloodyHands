@@ -229,7 +229,7 @@ priv fn unescaped(s: str) -> str {
 }
 
 /// Whether this is a line, a line and a column, or some lines: "12", "12:5", "3-9".
-priv fn is_place(s: str) -> bool {
+pub fn is_place(s: str) -> bool {
     for i in 0..s.len() {
         let c = s.byte(i)
         if !std.text.is_ascii_digit(c) && c != ':' && c != '-' { return false }
@@ -240,20 +240,6 @@ priv fn is_place(s: str) -> bool {
 priv fn hex_value(b: u8) -> u8 {
     if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 }
     else if b >= 'A' && b <= 'F' { b - 'A' + 10 } else { 255 }
-}
-
-/// The file that a link in a conversation names, without the line it may point to.
-pub fn linked_file(folder: str, to: str) -> str {
-    let path = to.split("#")[0].clone()
-    let parts = path.split(":")
-    let n = parts.len()
-    while n > 1 && is_place(parts[n - 1]) { n -= 1 }
-    path = std.text.join(parts.slice(0, n), ":")
-    let whole = path.starts_with("/") || path.starts_with("\\") || (path.len() > 1 && path.byte(1) == ':')
-    agent.native(if whole { path } else {
-        while path.starts_with("./") { path = path[2..].clone() }
-        "$folder/$path"
-    })
 }
 
 // ---- drawing
@@ -437,7 +423,7 @@ priv fn rich(mut v: ui.View<Msg>, key: str, runs: Vec<Run>, room: f32, t: Type, 
                         v.row("in", b) { mut v =>
                             if !r.link.is_empty() {
                                 v.on_click(.Follow(r.link.clone()))
-                                v.describe_label("Open ${r.link}")
+                                v.describe_label("Open ${told_link(r.link)}")
                             }
                             v.text_box("text", f.text, .Hug, .Hug, looks[f.run])
                         }
@@ -466,9 +452,11 @@ priv fn is_even(runs: Vec<Run>) -> bool {
     runs.is_empty() || (runs.len() == 1 && (Run { text: "", ..runs[0].clone() }) == (Run { text: "" }))
 }
 
-/// Draws a text in a column `room` points wide.
-pub fn markdown(s: State, text: str, room: f32, k: Look, mut v: ui.View<Msg>, find: Sought = Sought {}) {
-    draw_pieces(s, lit(pieces(text), find), room, k.p.ink, k, mut v)
+/// Draws a text in a column `room` points wide. That of a file has the `folder` which its relative links start from.
+pub fn markdown(s: State, text: str, room: f32, k: Look, mut v: ui.View<Msg>, find: Sought = Sought {},
+    folder: str = "") {
+    let all = if folder.is_empty() { pieces(text) } else { from_folder(pieces(text), folder) }
+    draw_pieces(s, lit(all, find), room, k.p.ink, k, mut v)
 }
 
 priv fn draw_pieces(s: State, all: Vec<Chunk>, room: f32, ink: ui.Color, k: Look, mut v: ui.View<Msg>) {
@@ -512,8 +500,7 @@ priv fn draw_part(s: State, part: Shape, room: f32, size: f32, ink: ui.Color, k:
             v.col("said", ui.Box {}) { mut v => draw_pieces(s, inside, room - 15.0, k.p.muted, k, mut v) }
         },
         .Picture { path, label } => {
-            let file = linked_file(s.work_folder(), path)
-            if s.gallery.find(file) is .Some(shot) && shot.wide > 0.0 {
+            if s.gallery.find(s.picture_key(path)) is .Some(shot) && shot.wide > 0.0 {
                 let scale: f32 = if shot.wide > room { room / shot.wide } else { 1.0 }
                 v.row("picture", ui.Box { w: .Hug }) { mut v =>
                     v.on_click(.Follow(path.clone()))

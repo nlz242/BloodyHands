@@ -1,7 +1,7 @@
 /// Written by words/build.py from upstream's catalogs and words/own: change those, not this file.
 namespace words
 
-const KEYS: [str; 1030] = [
+const KEYS: [str; 1032] = [
     "$$$$1 at API prices",
     "$$1 $$2% on $$3",
     "$$1 (in the Trash)",
@@ -346,7 +346,8 @@ const KEYS: [str; 1030] = [
     "Gateway",
     "Gateway (JSON)",
     "Gateway accounts must map model prefixes to account names.",
-    "Gateway uses api_base, api_key_env, accounts and optional anthropic_api_base.",
+    "Gateway model_providers must map model names, or beginnings of them that end in *, to openai-responses, openai-chat or anthropic.",
+    "Gateway uses api_base, api_key_env, accounts, anthropic_api_base and model_providers.",
     "General",
     "Get brief progress updates while the model works.",
     "Git",
@@ -458,6 +459,7 @@ const KEYS: [str; 1030] = [
     "More",
     "More actions…",
     "More services",
+    "More…",
     "Most local servers need none.",
     "Move files",
     "Move to project…",
@@ -810,7 +812,7 @@ const KEYS: [str; 1030] = [
     "The program is downloaded once from npm (about $$1 MB).",
     "The question cannot be read.",
     "The reply limit is a whole number of tokens, from 1 to 100000000.",
-    "The retry wait budget is from 1 to 86400 seconds.",
+    "The retry wait budget is 0 seconds or more.",
     "The service account's key in $$1 cannot be read.",
     "The service could not be reached. Check the address.",
     "The service could not list its models (HTTP $$1).",
@@ -857,7 +859,7 @@ const KEYS: [str; 1030] = [
     "This file could not be read: $$1.",
     "This file is empty.",
     "This file is too large to preview (limit $$1 MB).",
-    "This file no longer exists, or is outside the working folder.",
+    "This file no longer exists, or is outside the folders of this conversation.",
     "This file was added after your last message. Deleting it removes all manual edits too.",
     "This folder cannot be opened: $$1",
     "This folder does not exist: $$1",
@@ -1035,9 +1037,9 @@ const KEYS: [str; 1030] = [
 ]
 
 /// The keys with places in them, those with most words first.
-const FILLED: [u64; 166] = [146, 145, 43, 750, 842, 850, 160, 32, 781, 144, 780, 770, 1028, 761, 22, 773, 751, 18, 547, 340, 762, 816, 338, 637, 805, 24, 775, 865, 811, 854, 103, 809, 834, 368, 48, 317, 9, 129, 833, 65, 846, 162, 256, 753, 756, 182, 337, 8, 49, 128, 752, 757, 969, 30, 33, 213, 294, 336, 964, 1003, 70, 170, 400, 817, 852, 857, 28, 477, 832, 858, 45, 104, 13, 225, 339, 802, 1026, 697, 993, 31, 60, 303, 837, 845, 663, 21, 38, 696, 23, 204, 395, 0, 2, 39, 273, 628, 660, 692, 15, 44, 708, 47, 442, 446, 664, 707, 125, 698, 726, 803, 11, 40, 51, 203, 646, 944, 34, 36, 37, 46, 184, 279, 640, 651, 1025, 1027, 41, 691, 972, 1024, 12, 35, 217, 440, 555, 1007, 17, 19, 26, 50, 154, 302, 478, 625, 902, 1, 10, 14, 20, 25, 42, 97, 719, 16, 27, 244, 310, 543, 550, 3, 29, 5, 6, 7, 995, 4]
+const FILLED: [u64; 166] = [146, 145, 43, 752, 844, 852, 160, 32, 783, 144, 782, 772, 1030, 763, 22, 775, 753, 18, 549, 340, 764, 818, 338, 639, 807, 24, 777, 867, 813, 856, 103, 811, 836, 369, 48, 317, 9, 129, 835, 65, 848, 162, 256, 755, 758, 182, 337, 8, 49, 128, 754, 759, 971, 30, 33, 213, 294, 336, 966, 1005, 70, 170, 401, 819, 854, 859, 28, 479, 834, 860, 45, 104, 13, 225, 339, 804, 1028, 699, 995, 31, 60, 303, 839, 847, 665, 21, 38, 698, 23, 204, 396, 0, 2, 39, 273, 630, 662, 694, 15, 44, 710, 47, 443, 447, 666, 709, 125, 700, 728, 805, 11, 40, 51, 203, 648, 946, 34, 36, 37, 46, 184, 279, 642, 653, 1027, 1029, 41, 693, 974, 1026, 12, 35, 217, 441, 557, 1009, 17, 19, 26, 50, 154, 302, 480, 627, 904, 1, 10, 14, 20, 25, 42, 97, 721, 16, 27, 244, 310, 545, 552, 3, 29, 5, 6, 7, 997, 4]
 
-const ZH: [str; 1030] = [
+const ZH: [str; 1032] = [
     "",
     "",
     "",
@@ -1383,6 +1385,7 @@ const ZH: [str; 1030] = [
     "网关（JSON）",
     "",
     "",
+    "",
     "通用",
     "在执行任务时简短汇报工作进展。",
     "Git",
@@ -1494,6 +1497,7 @@ const ZH: [str; 1030] = [
     "",
     "更多操作…",
     "更多服务",
+    "更多…",
     "",
     "移动文件",
     "迁移到项目…",
@@ -2070,7 +2074,7 @@ const ZH: [str; 1030] = [
     "",
 ]
 
-const ZH_TW: [str; 1030] = [
+const ZH_TW: [str; 1032] = [
     "",
     "",
     "",
@@ -2416,6 +2420,7 @@ const ZH_TW: [str; 1030] = [
     "閘道器（JSON）",
     "",
     "",
+    "",
     "通用",
     "執行工作時簡短回報進度。",
     "Git",
@@ -2527,6 +2532,7 @@ const ZH_TW: [str; 1030] = [
     "",
     "更多操作…",
     "更多服務",
+    "更多…",
     "",
     "移動檔案",
     "遷移到專案…",
@@ -3103,7 +3109,7 @@ const ZH_TW: [str; 1030] = [
     "",
 ]
 
-const JA: [str; 1030] = [
+const JA: [str; 1032] = [
     "",
     "",
     "",
@@ -3449,6 +3455,7 @@ const JA: [str; 1030] = [
     "ゲートウェイ（JSON）",
     "",
     "",
+    "",
     "一般",
     "作業中に進捗を簡潔に報告します。",
     "Git",
@@ -3560,6 +3567,7 @@ const JA: [str; 1030] = [
     "",
     "その他の操作…",
     "その他のサービス",
+    "その他…",
     "",
     "ファイルを移動",
     "プロジェクトに移動…",
@@ -4136,7 +4144,7 @@ const JA: [str; 1030] = [
     "",
 ]
 
-const KO: [str; 1030] = [
+const KO: [str; 1032] = [
     "",
     "",
     "",
@@ -4482,6 +4490,7 @@ const KO: [str; 1030] = [
     "게이트웨이(JSON)",
     "",
     "",
+    "",
     "일반",
     "모델이 작업하는 동안 간단한 진행 상황을 받습니다.",
     "Git",
@@ -4593,6 +4602,7 @@ const KO: [str; 1030] = [
     "",
     "추가 작업…",
     "더 많은 서비스",
+    "더 보기…",
     "",
     "파일 이동",
     "프로젝트로 이동…",
@@ -5169,7 +5179,7 @@ const KO: [str; 1030] = [
     "",
 ]
 
-const ES: [str; 1030] = [
+const ES: [str; 1032] = [
     "",
     "",
     "",
@@ -5515,6 +5525,7 @@ const ES: [str; 1030] = [
     "Puerta de enlace (JSON)",
     "",
     "",
+    "",
     "General",
     "Recibe breves informes de progreso mientras trabaja el modelo.",
     "Git",
@@ -5626,6 +5637,7 @@ const ES: [str; 1030] = [
     "",
     "Más acciones…",
     "Más servicios",
+    "Más…",
     "",
     "Mover archivos",
     "Mover a un proyecto…",
@@ -6202,7 +6214,7 @@ const ES: [str; 1030] = [
     "",
 ]
 
-const FR: [str; 1030] = [
+const FR: [str; 1032] = [
     "$$$$1 aux tarifs de l’API",
     "$$1 $$2 % par rapport à $$3",
     "$$1 (dans la corbeille)",
@@ -6547,7 +6559,8 @@ const FR: [str; 1030] = [
     "Passerelle",
     "Passerelle (JSON)",
     "Les comptes de la passerelle associent des préfixes de modèles à des noms de comptes.",
-    "La passerelle prend api_base, api_key_env, accounts et, si besoin, anthropic_api_base.",
+    "model_providers associe des noms de modèles, ou des débuts de noms terminés par *, à openai-responses, openai-chat ou anthropic.",
+    "La passerelle prend api_base, api_key_env, accounts, anthropic_api_base et model_providers.",
     "Général",
     "Recevez de brefs points d’avancement pendant le travail du modèle.",
     "Git",
@@ -6659,6 +6672,7 @@ const FR: [str; 1030] = [
     "Plus",
     "Plus d’actions…",
     "Autres services",
+    "Plus…",
     "La plupart des serveurs locaux n’en ont pas besoin.",
     "Déplacer les fichiers",
     "Déplacer vers un projet…",
@@ -7011,7 +7025,7 @@ const FR: [str; 1030] = [
     "Le programme est téléchargé une seule fois depuis npm (environ $$1 Mo).",
     "Impossible de lire la question.",
     "La limite de réponse est un nombre entier de tokens, de 1 à 100000000.",
-    "Le temps d’attente total des nouvelles tentatives va de 1 à 86400 secondes.",
+    "Le temps d’attente total des nouvelles tentatives est de 0 seconde ou plus.",
     "La clé du compte de service dans $$1 est illisible.",
     "Le service est injoignable. Vérifiez l’adresse.",
     "Le service n’a pas pu donner la liste de ses modèles (HTTP $$1).",
@@ -7058,7 +7072,7 @@ const FR: [str; 1030] = [
     "Impossible de lire ce fichier : $$1.",
     "Ce fichier est vide.",
     "Ce fichier est trop volumineux pour un aperçu (limite : $$1 Mo).",
-    "Ce fichier n’existe plus ou se trouve hors du dossier de travail.",
+    "Ce fichier n’existe plus ou se trouve hors des dossiers de cette conversation.",
     "Ce fichier a été ajouté après votre dernier message. Sa suppression effacera aussi toutes les modifications manuelles.",
     "Impossible d’ouvrir ce dossier : $$1",
     "Ce dossier n’existe pas : $$1",
@@ -7235,7 +7249,7 @@ const FR: [str; 1030] = [
     "↑↓ pour choisir · Entrée pour ouvrir · Échap pour fermer",
 ]
 
-const DE: [str; 1030] = [
+const DE: [str; 1032] = [
     "",
     "",
     "",
@@ -7581,6 +7595,7 @@ const DE: [str; 1030] = [
     "Gateway (JSON)",
     "",
     "",
+    "",
     "Allgemein",
     "Erhalte kurze Fortschrittsmeldungen, während das Modell arbeitet.",
     "Git",
@@ -7692,6 +7707,7 @@ const DE: [str; 1030] = [
     "",
     "Weitere Aktionen…",
     "Weitere Dienste",
+    "Mehr…",
     "",
     "Dateien verschieben",
     "In Projekt verschieben…",
@@ -8268,7 +8284,7 @@ const DE: [str; 1030] = [
     "",
 ]
 
-const PT_BR: [str; 1030] = [
+const PT_BR: [str; 1032] = [
     "",
     "",
     "",
@@ -8614,6 +8630,7 @@ const PT_BR: [str; 1030] = [
     "Gateway (JSON)",
     "",
     "",
+    "",
     "Geral",
     "Receba atualizações breves do progresso enquanto o modelo trabalha.",
     "Git",
@@ -8725,6 +8742,7 @@ const PT_BR: [str; 1030] = [
     "",
     "Mais ações…",
     "Mais serviços",
+    "Mais…",
     "",
     "Mover arquivos",
     "Mover para o projeto…",
@@ -9301,7 +9319,7 @@ const PT_BR: [str; 1030] = [
     "",
 ]
 
-const RU: [str; 1030] = [
+const RU: [str; 1032] = [
     "",
     "",
     "",
@@ -9647,6 +9665,7 @@ const RU: [str; 1030] = [
     "Шлюз (JSON)",
     "",
     "",
+    "",
     "Общие",
     "Получайте краткие сообщения о ходе работы модели.",
     "Git",
@@ -9758,6 +9777,7 @@ const RU: [str; 1030] = [
     "",
     "Другие действия…",
     "Другие сервисы",
+    "Ещё…",
     "",
     "Переместить файлы",
     "Переместить в проект…",
@@ -10334,7 +10354,7 @@ const RU: [str; 1030] = [
     "",
 ]
 
-const IT: [str; 1030] = [
+const IT: [str; 1032] = [
     "",
     "",
     "",
@@ -10680,6 +10700,7 @@ const IT: [str; 1030] = [
     "Gateway (JSON)",
     "",
     "",
+    "",
     "Generali",
     "Ricevi brevi aggiornamenti mentre il modello lavora.",
     "Git",
@@ -10791,6 +10812,7 @@ const IT: [str; 1030] = [
     "",
     "Altre azioni…",
     "Altri servizi",
+    "Altro…",
     "",
     "Sposta file",
     "Sposta nel progetto…",
@@ -11367,7 +11389,7 @@ const IT: [str; 1030] = [
     "",
 ]
 
-const TR: [str; 1030] = [
+const TR: [str; 1032] = [
     "",
     "",
     "",
@@ -11713,6 +11735,7 @@ const TR: [str; 1030] = [
     "Ağ geçidi (JSON)",
     "",
     "",
+    "",
     "Genel",
     "Model çalışırken kısa ilerleme bildirimleri alın.",
     "Git",
@@ -11824,6 +11847,7 @@ const TR: [str; 1030] = [
     "",
     "Diğer işlemler…",
     "Diğer hizmetler",
+    "Diğer…",
     "",
     "Dosyaları taşı",
     "Projeye taşı…",
@@ -12400,7 +12424,7 @@ const TR: [str; 1030] = [
     "",
 ]
 
-const VI: [str; 1030] = [
+const VI: [str; 1032] = [
     "",
     "",
     "",
@@ -12746,6 +12770,7 @@ const VI: [str; 1030] = [
     "Cổng kết nối (JSON)",
     "",
     "",
+    "",
     "Chung",
     "Nhận thông báo ngắn về tiến độ khi mô hình làm việc.",
     "Git",
@@ -12857,6 +12882,7 @@ const VI: [str; 1030] = [
     "",
     "Thao tác khác…",
     "Dịch vụ khác",
+    "Thêm…",
     "",
     "Di chuyển tệp",
     "Chuyển đến dự án…",
@@ -13433,7 +13459,7 @@ const VI: [str; 1030] = [
     "",
 ]
 
-const ID: [str; 1030] = [
+const ID: [str; 1032] = [
     "",
     "",
     "",
@@ -13779,6 +13805,7 @@ const ID: [str; 1030] = [
     "Gateway (JSON)",
     "",
     "",
+    "",
     "Umum",
     "Terima kabar singkat tentang kemajuan saat model bekerja.",
     "Git",
@@ -13890,6 +13917,7 @@ const ID: [str; 1030] = [
     "",
     "Tindakan lainnya…",
     "Layanan lainnya",
+    "Lainnya…",
     "",
     "Pindahkan file",
     "Pindahkan ke proyek…",
@@ -14466,7 +14494,7 @@ const ID: [str; 1030] = [
     "",
 ]
 
-const PL: [str; 1030] = [
+const PL: [str; 1032] = [
     "",
     "",
     "",
@@ -14812,6 +14840,7 @@ const PL: [str; 1030] = [
     "Brama (JSON)",
     "",
     "",
+    "",
     "Ogólne",
     "Otrzymuj krótkie informacje o postępach pracy modelu.",
     "Git",
@@ -14923,6 +14952,7 @@ const PL: [str; 1030] = [
     "",
     "Więcej akcji…",
     "Więcej usług",
+    "Więcej…",
     "",
     "Przenieś pliki",
     "Przenieś do projektu…",
@@ -15499,7 +15529,7 @@ const PL: [str; 1030] = [
     "",
 ]
 
-const UK: [str; 1030] = [
+const UK: [str; 1032] = [
     "",
     "",
     "",
@@ -15845,6 +15875,7 @@ const UK: [str; 1030] = [
     "Шлюз (JSON)",
     "",
     "",
+    "",
     "Загальні",
     "Отримуйте короткі повідомлення про перебіг роботи моделі.",
     "Git",
@@ -15956,6 +15987,7 @@ const UK: [str; 1030] = [
     "",
     "Інші дії…",
     "Інші сервіси",
+    "Ще…",
     "",
     "Перемістити файли",
     "Перемістити до проєкту…",

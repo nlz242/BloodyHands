@@ -1,0 +1,154 @@
+/// What came with FreeHand's changes of December 2026: links, commit messages, long lists, copied links, narrow windows.
+namespace bloodyhands
+
+test "a relative link falls back to the conversation's own folder" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("links")?
+        defer std.test.TempDir.close_quiet(move t)
+        let s = sample()
+        s.home = agent.native("${t.path()}/home")
+        let work = agent.native("${t.path()}/work")
+        s.current = "a"
+        let id = "a"
+        for x in mut s.sessions { x.folder = work.clone() }
+        let dir = session_dir(s.home, id)
+        for d in [agent.native("$dir/out"), agent.native("$work/out")] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.write_text(agent.native("$dir/out/both.md"), "in the session")?
+        std.sys.write_text(agent.native("$dir/out/only.md"), "in the session")?
+        std.sys.write_text(agent.native("$dir/../secret.md"), "no")?
+        std.sys.write_text(agent.native("$work/out/both.md"), "at work")?
+        let cmds = ui.Cmds.new<Msg>()
+        let seen: Vec<(str, str)> = [("out/both.md", "at work"), ("out/only.md#L2", "in the session"),
+            ("../$id/out/only.md", "in the session"), ("./out/only.md", "in the session")]
+        for x in seen {
+            s.todo = []
+            update(mut s, .Follow(x.0.clone()), mut cmds)
+            for task in s.todo.clone() { if task is .Files(f) && f is .Read(_) { do_files(mut s, f)? } }
+            let page = s.files.pages[s.files.at ?? 99].clone()
+            assert page.text == x.1
+        }
+        // The same file never has two pages, and its page can be read again.
+        assert s.files.pages.len() == 2 && s.files.pages.any({ p => p.path == agent.native("$dir/out/only.md") })
+        do_files(mut s, .Read(agent.native("$dir/out/only.md")))?
+        assert s.files.pages.any({ p => p.text == "in the session" })
+        for bad in ["../secret.md", "out/../../secret.md", "../other/out/only.md", "out", "$dir/out/only.md", "~/a.md"] {
+            assert session_file(dir, bad).is_none()
+        }
+        let (own, both) = (s.picture_key("out/only.md"), s.picture_key("out/both.md"))
+        assert s.picture_file(own) == agent.native("$dir/out/only.md")
+        assert s.picture_file(both) == agent.native("$work/out/both.md")
+    }
+}
+
+test "links of a document start from its own folder" {
+    let raw = "[a](b.md#L3) [w](https://a.org) [r](/etc/hosts) ![p](p.png)\n\n![q](q.png)\n\n> [up](../c%20d.md)\n\n| [t](t.md) |\n|--|\n| [u](u.md) |"
+    let all = from_folder(pieces(raw), "/work/do#cs:1")
+    let found: Vec<str> = []
+    for x in all {
+        match x.part {
+            .Text { runs, .. } => for r in runs { if !r.link.is_empty() { found.push(r.link.clone()) } },
+            .Picture { path, label } => { found.push(path.clone()); assert label == "q" },
+            .Quote(inside) => if inside[0].part is .Text { runs, .. } { found.push(runs[0].link.clone()) },
+            .Table { head, rows, .. } => { found.push(head[0][0].link.clone()); found.push(rows[0][0][0].link.clone()) },
+            _ => (),
+        }
+    }
+    let files = [if is_web(x) { x.clone() } else { linked_file("/other", if x.starts_with("!") { x[1..].clone() } else { x }) }
+        for x in found]
+    for name in ["/work/do#cs:1/b.md", "/work/do#cs:1/p.png", "/etc/hosts", "/work/do#cs:1/q.png", "/work/c d.md", "/work/do#cs:1/t.md",
+        "/work/do#cs:1/u.md"] { assert files.contains(agent.native(name)) }
+    assert files.contains("https://a.org") && told_link(found[0]) == "b.md#L3"
+}
+
+priv fn rows_of(w: ui.Scene<Msg>) -> u64 {
+    let list = ui.key("root").child("app").child("panel").child("list")
+    let n = 0u64
+    for i in 0..120 { if w.rect_of(list.child("work-s$i")) is .Some(_) { n += 1 } }
+    n
+}
+
+test "the activity page lists fifty, then more" {
+    let s = sample()
+    s.sessions = [Session { id: "s$i", title: "T$i", folder: "/work" } for i in 0..120]
+    s.current = ""
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Activity, mut cmds)
+    update(mut s, .Show(.All), mut cmds)
+    let w = scene(s)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert rows_of(w) == 50
+    update(mut s, .MoreActive, mut cmds)
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert rows_of(w) == 100
+    update(mut s, .Show(.All), mut cmds)
+    assert s.active_rows == 50
+}
+
+priv fn go_to(mut s: State, folder: str) {
+    s.git = GitPage { folder: folder.clone() }
+    let st = gitflow.Status { repo: true, root: folder.clone(), branch: "main" }
+    s.take_git(Job { chore: .Status, folder: folder.clone() }, Answer { status: .Some(st) })
+}
+
+test "a commit message stays with its repository until it is committed" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("notes")?
+        defer std.test.TempDir.close_quiet(move t)
+        let s = sample()
+        s.home = t.path()
+        go_to(mut s, "/one")
+        s.git.message.set("half a mess")
+        s.keep_note()
+        assert s.unsaved
+        go_to(mut s, "/two")
+        assert s.git.message.value.is_empty()
+        s.git.message.set("other")
+        s.keep_note()
+        save_drafts(mut s)?
+        let next = sample()
+        next.home = t.path()
+        load_drafts(mut next)
+        go_to(mut next, "/one")
+        assert next.git.message.value == "half a mess"
+        // The commit ends after the person went to another folder.
+        let done = Job { chore: .Act, folder: "/one", path: "/one",
+            request: .Some(gitflow.Request { action: "commit", message: "half a mess" }) }
+        go_to(mut next, "/two")
+        next.take_git(done, Answer { problem: "hook failed" })
+        assert next.note_of("/one") == "half a mess"
+        next.take_git(done, Answer { done: .Some(gitflow.Done {}) })
+        assert next.note_of("/one").is_empty() && next.git.message.value == "other"
+        next.git.message.set("")
+        next.keep_note()
+        save_drafts(mut next)?
+        assert !std.sys.Fs.exists(agent.native("${t.path()}/commit-drafts.json"))?
+    }
+}
+
+test "a copied link gives its address, and other text stays" {
+    let one = "Version:0.9\r\nStartHTML:0001\r\n<html><head><title>x</title><style>a>b{}</style></head><body>\r\n<!--StartFragment--><a class=\"x>y\" HREF='https://a.org/?a=1&amp;b=2'><b>Issue</b> 12 &amp; more</a><!--EndFragment-->\r\n</body></html>"
+    assert copied_link("Issue 12 & more", one) == "https://a.org/?a=1&b=2"
+    assert copied_link("Issue 12", one) == ""
+    assert copied_link("me", "<a href=mailto:a@b.c>me</a>") == "mailto:a@b.c"
+    for raw in ["", "plain", "<p>see <a href=\"https://a.org\">it</a></p>", "<a name=x>it</a>", "<a href=\"/x\">it</a>",
+        "<a href=\"javascript:x\">it</a>", "<a href=\"https://a.org\">it</a><a href=\"https://b.org\"></a>", "<a href=\"https://a"] {
+        assert copied_link("it", raw) == ""
+    }
+    assert copied_link("https://a.org", "<a href=\"https://a.org\">https://a.org</a>") == ""
+}
+
+test "a long word at the bottom of a narrow window leaves its button in view" {
+    let s = sample()
+    s.toast = .Some(Toast { n: 1, act: "Undo", msg: .Some(.Settle),
+        text: "The conversation with quite a long name that goes on and on is in the trash now" })
+    let sh = ui.FakeShell {}
+    for wide in [340.0f32, 520.0, 1200.0] {
+        let w = ui.Scene.open<Msg>(512, wide, 700.0)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let line = ui.key("root").child("toast").child("box")
+        let at = w.rect_of(line.child("act"))
+        assert at is .Some(r) && r.x >= 0.0 && r.x + r.w <= wide
+    }
+}

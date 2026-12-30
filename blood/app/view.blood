@@ -99,11 +99,13 @@ priv fn sidebar(s: State, k: Look, mut v: ui.View<Msg>) {
 priv fn nav(mut v: ui.View<Msg>, key: str, picture: str, label: str, keys: str, on: bool, k: Look, move msg: Msg) {
     let st = v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(10.0, 0.0), hover_bg: .Some(k.p.hover),
         bg: if on { .Some(k.p.press) } else { .None } })
+    // The quietest grey is too weak on a filled row.
+    let filled = on || v.hover_within(v.scope_id().child(key))
     v.row(key, ui.Box { h: .Fixed(38.0), gap: 10.0, align: .Center, style: st }) { mut v =>
         v.on_click(msg.clone())
         icon(mut v, "icon", picture, 16.0, k.p.muted)
         one_line(mut v, "label", k.say(label), if on { k.t13_strong } else { k.t13 })
-        if !keys.is_empty() { v.text_box("keys", keys, .Hug, .Hug, k.t11_mono) }
+        if !keys.is_empty() { v.text_box("keys", keys, .Hug, .Hug, if filled { k.t11_mono_muted } else { k.t11_mono }) }
     }
 }
 
@@ -219,7 +221,13 @@ pub fn activity_page(s: State, k: Look, mut v: ui.View<Msg>) {
             quiet_link(mut v, "all-read", "Mark all as read", k, .Manage(.ReadAll))
         }
         if shown.is_empty() { nothing(s, k, mut v) }
-        for x in shown { activity_row(s, x, k, mut v) }
+        let end = std.num.min(shown.len(), s.active_rows)
+        for i in 0..end { activity_row(s, shown[i], k, mut v) }
+        if end < shown.len() {
+            v.row("more", ui.Box { justify: .Center }) { mut v =>
+                push_button(mut v, "button", "More…", .Quiet, k, .MoreActive)
+            }
+        }
     }
 }
 

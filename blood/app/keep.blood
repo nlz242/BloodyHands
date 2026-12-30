@@ -32,6 +32,7 @@ priv fn unsent(s: State) -> std.json.Value {
 /// Saves the messages that are not sent yet. The window's timer calls this, so that not each key writes a file.
 pub fn save_drafts(mut s: State) needs { std.sys.Fs } fails { std.sys.IoError } {
     s.unsaved = false
+    save_notes(mut s)?
     let path = agent.native("${s.home}/drafts.json")
     let all = unsent(s)
     let raw = all.encode()
@@ -42,6 +43,7 @@ pub fn save_drafts(mut s: State) needs { std.sys.Fs } fails { std.sys.IoError } 
 
 /// Reads them again. Those of conversations that are gone, and files that are not there any more, are left out.
 pub fn load_drafts(mut s: State) needs { std.sys.Fs } {
+    load_notes(mut s)
     for v in agent.elements(json_at(agent.native("${s.home}/drafts.json"))) {
         let id = agent.field(v, "id")
         if !id.is_empty() && s.session(id).is_none() { continue }

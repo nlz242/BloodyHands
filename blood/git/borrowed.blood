@@ -1,0 +1,178 @@
+/// What a snapshot borrows from the project's repository. The project may drop what it has not committed, such as a file
+/// that was staged and then unstaged, so the snapshots keep copies of that.
+namespace gitflow
+
+/// Git in the private repository, with something to read. `objects`: another store to look into than its own.
+priv fn Snapshots.feed(s: Snapshots, args: Vec<str>, input: Vec<u8>, objects: str = "") -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Trouble } {
+    if s.expired() { fail Trouble { cause: .Timeout, message: "The turn did not wait for this snapshot." } }
+    let all = words(s.command(s.work), args)
+    let c = std.sys.command(all[0])
+    for i in 1..all.len() { std.sys.arg(mut c, all[i]) }
+    std.sys.in_dir(mut c, s.work)
+    std.sys.timeout(mut c, TIMEOUT_S * 1_000_000_000)
+    let env = clean_env()
+    if !objects.is_empty() { env.push("GIT_OBJECT_DIRECTORY=$objects") }
+    c.env = .Some(env)
+    let out = try {
+        let child = std.sys.spawn_stdin(c)?
+        // Git may end before it has read everything. Its status then says why.
+        let _ = try child.write_all(input.view_of())
+        child.close_stdin()
+        (move child).close()?
+    } catch {
+        std.sys.IoError { kind, .. } => if kind is .TimedOut {
+            fail Trouble { cause: .Timeout, message: "The file snapshot took longer than ${TIMEOUT_S} s." }
+        } else { fail trouble("Git could not run: ${kind.message()}.") },
+    }
+    if !succeeded(out.status) {
+        let said = out.stderr.trim()
+        fail trouble(if said.is_empty() { "Git failed." } else { beginning(said, 500) })
+    }
+    out.stdout.clone()
+}
+
+priv fn id_lines(ids: Vec<str>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for id in ids {
+        out.push_str(id)
+        out.push_byte('\n')
+    }
+    out.view_of().to_vec()
+}
+
+/// The project's object store, or "" when nothing is borrowed.
+priv fn Snapshots.lender(s: Snapshots) -> str needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read(join(s.git_dir, "objects/info/alternates")) catch { std.sys.IoError { .. } => return "" }
+    let path = raw.into_str_lossy().trim()
+    if !path.is_empty() && (std.sys.Fs.exists(path) ?? false) { path } else { "" }
+}
+
+/// Which of `ids` cannot be read, here or in the store `objects`.
+priv fn Snapshots.missing(s: Snapshots, ids: Vec<str>, objects: str = "") -> Set<str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Trouble } {
+    let out: Set<str> = Set.new()
+    if ids.is_empty() { return out }
+    for row in s.feed(["cat-file", "--batch-check"], id_lines(ids), objects)?.lines() {
+        if row.ends_with(" missing") { let _ = out.insert(row.split(" ")[0].clone()) }
+    }
+    out
+}
+
+/// Which of `ids` the project's repository has. Git never stores those here by itself.
+priv fn Snapshots.borrowed(s: Snapshots, ids: Vec<str>, objects: str) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Trouble } {
+    let gone = s.missing(ids, objects)?
+    [id.clone() for id in ids if !gone.contains(id)]
+}
+
+/// Copies what `paths` borrow and the project has not committed. What is in HEAD stays borrowed: the reflog holds it for
+/// 30 days even when the commit is amended away.
+pub fn Snapshots.keep_uncommitted(s: Snapshots, paths: Set<str>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Trouble, std.sys.IoError } {
+    let objects = s.lender()
+    if objects.is_empty() { return }
+    let ids: Set<str> = Set.new()
+    for row in entries_of(s.git(["ls-files", "--stage", "-z"])?) {
+        let tab = row.find("\t") ?? continue
+        let meta = row[0..tab].clone().split(" ")
+        // A nested repository's commit is no object of this one.
+        if meta.len() == 3 && meta[0] != "160000" && paths.contains(row[tab + 1..row.len()].clone()) {
+            let _ = ids.insert(meta[1].clone())
+        }
+    }
+    let found = s.borrowed(ids.items(), objects)?
+    if found.is_empty() { return }
+    let committed: Set<str> = Set.new()
+    let tree = ask(s.work, ["rev-parse", "--verify", "-q", "HEAD:./"])
+    if !tree.is_empty() {
+        for row in entries_of(s.git(["ls-tree", "-r", "-z", "--full-tree", tree])?) {
+            let meta = row.split("\t")[0].clone().split(" ")
+            if meta.len() == 3 { let _ = committed.insert(meta[2].clone()) }
+        }
+    }
+    let _ = s.keep([id.clone() for id in found if !committed.contains(id)])?
+}
+
+/// Packs copies of `ids` here, and returns the name of the pack's mark. `git gc` drops an object that the project has
+/// too, unless its pack is marked.
+priv fn Snapshots.keep(s: Snapshots, ids: Vec<str>) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Trouble, std.sys.IoError } {
+    if ids.is_empty() { return "" }
+    let sorted = ids.clone()
+    sorted.sort()
+    let packs = join(s.git_dir, "objects/pack")
+    std.sys.Fs.make_dir_all(packs)?
+    let name = s.feed(["pack-objects", "-q", join(packs, "pack")], id_lines(sorted))?.trim()
+    let mark = "pack-$name.keep"
+    std.sys.write_text(join(packs, mark), "")?
+    mark
+}
+
+/// Before a `git gc` here: marks only the copies that `commits` need, so that it reclaims the others.
+pub fn Snapshots.keep_live(s: Snapshots, commits: Set<str>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Trouble, std.sys.IoError } {
+    let objects = s.lender()
+    let kept = if objects.is_empty() || commits.is_empty() { "" } else {
+        s.keep(s.borrowed(s.own(commits)?, objects)?)?
+    }
+    let packs = join(s.git_dir, "objects/pack")
+    if !std.sys.Fs.exists(packs)? { return }
+    for e in std.sys.Fs.list(packs)? {
+        if e.name.starts_with("pack-") && e.name.ends_with(".keep") && e.name != kept {
+            std.sys.Fs.remove(join(packs, e.name))?
+        }
+    }
+}
+
+/// The objects of `commits` that are stored here, whether or not the project has them too.
+priv fn Snapshots.own(s: Snapshots, commits: Set<str>) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Trouble, std.sys.IoError } {
+    let objects = join(s.git_dir, "objects")
+    let here: Set<str> = Set.new()
+    for d in std.sys.Fs.list(objects)? {
+        if !(d.kind is .Dir) || d.name.len() != 2 || !is_hex(d.name) { continue }
+        for f in std.sys.Fs.list(join(objects, d.name))? { let _ = here.insert("${d.name}${f.name}") }
+    }
+    let packs = join(objects, "pack")
+    if std.sys.Fs.exists(packs)? {
+        for f in std.sys.Fs.list(packs)? {
+            if !f.name.starts_with("pack-") || !f.name.ends_with(".idx") { continue }
+            let index = std.sys.Fs.read(join(packs, f.name))?
+            for row in s.feed(["show-index"], index.view_of().to_vec())?.lines() {
+                let parts = row.split(" ")
+                if parts.len() > 1 { let _ = here.insert(parts[1].clone()) }
+            }
+        }
+    }
+    let out: Set<str> = Set.new()
+    let ids = commits.items()
+    ids.sort()
+    for args in s.groups(["rev-list", "--objects", "--no-walk", "--missing=allow-any"], ids, false)? {
+        for row in s.git(args)?.lines() {
+            let id = row.split(" ")[0].clone()
+            if here.contains(id) { let _ = out.insert(id) }
+        }
+    }
+    out.items()
+}
+
+/// Fails when a file that is to come back can no longer be read: Git deletes the present one before it finds that out.
+pub fn Snapshots.check_saved(s: Snapshots, sources: Vec<(str, Vec<str>)>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Trouble } {
+    let lost: Vec<str> = []
+    for (commit, paths) in sources {
+        let tree = s.tree(commit, paths)?
+        let saved: Vec<(str, str)> = []
+        for p in paths {
+            if version(tree, p) is .Stored { mode, id } && mode != "160000" { saved.push((p.clone(), id.clone())) }
+        }
+        let gone = s.missing([x.1.clone() for x in saved])?
+        for (path, id) in saved { if gone.contains(id) { lost.push(path.clone()) } }
+    }
+    if lost.is_empty() { return }
+    fail trouble(std.text.join([
+        "Cannot restore ${listed(lost)}: the saved content is gone,",
+        "probably because Git cleaned up the project's repository. $KEPT",
+    ], " "))
+}
