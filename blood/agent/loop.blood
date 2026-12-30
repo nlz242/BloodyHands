@@ -167,11 +167,11 @@ pub fn Agent.save(mut a: Agent) needs { std.sys.Clock, std.sys.Fs } fails { std.
 
 /// Repairs what the service rejected when it can. None: call again. Otherwise the turn ends.
 pub fn Agent.recover(mut a: Agent, e: ModelError) -> Option<Outcome>
-    needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    needs { agent.Machine } fails { std.sys.IoError } {
     if e.status == 400 && matches("\\beffort\\b|\\breasoning_effort\\b", e.body) {
         return .Some(outcome("error", a.failure_text(e)))
     }
-    if e.overflows() { return .Some(a.context_full()) }
+    if e.overflows() { return if a.compact(true)? { .None } else { .Some(a.context_full()) } }
     if e.code == USAGE_LIMIT {
         return .Some(outcome("stopped_usage_limit", joined([
             "Usage limit reached on your ChatGPT plan (or on BloodyHands' share of it). Manage usage: ",
@@ -180,7 +180,9 @@ pub fn Agent.recover(mut a: Agent, e: ModelError) -> Option<Outcome>
     }
     if e.status == 413 { return .Some(outcome("error", a.failure_text(e))) }
     let good = read_optional("${a.home}/.state/transcript.last_good.json")?
-    if a.edited_pending && e.rejects_edit() && good.is_some() {
+    // Only an edit goes back at once. What is wrong after a summary may be a picture or a call
+    // in the part that was kept, which the repairs below take care of without paying for another one.
+    if a.replaced.is_none() && a.edited_pending && e.rejects_edit() && good.is_some() {
         let items = transcript_items(good ?? "") catch { BadTranscript { .. } => a.items.clone() }
         for it in a.edit_tail { items.push(it.clone()) }
         a.items = items
@@ -223,6 +225,7 @@ pub fn Agent.recover(mut a: Agent, e: ModelError) -> Option<Outcome>
         a.save()?
         return .None
     }
+    if a.replaced.is_some() && e.rejects_edit() { return .Some(a.undo_summary(e)?) }
     if matches("context (length|window)", e.body) { return .Some(a.context_full()) }
     .Some(outcome("error", a.failure_text(e)))
 }
@@ -231,6 +234,7 @@ pub fn Agent.recover(mut a: Agent, e: ModelError) -> Option<Outcome>
 pub fn Agent.run_turn(mut a: Agent) -> Outcome needs { agent.Machine } fails { std.sys.IoError } {
     let first = whole(a.meta, "turn")
     let empty: u64 = 0
+    a.replaced = .None
     loop {
         let most = whole(a.cfg, "max_turns")
         if most > 0 && whole(a.meta, "turn") - first >= most {
@@ -243,8 +247,22 @@ pub fn Agent.run_turn(mut a: Agent) -> Outcome needs { agent.Machine } fails { s
         // A picture may have been added by its path since the last request.
         if a.keep_pictures() { a.save_transcript(true)? }
         a.flush_notes()
+        let known = a.items.len()
         if a.watched { a.take_steps()? }
+        // What the person sent while a summary was made is not lost when that summary has to go.
+        let sent = a.items.slice(known, a.items.len())
+        if a.replaced is .Some(old) {
+            let items = old.items.clone()
+            for it in sent { items.push(it.clone()) }
+            a.replaced = .Some(Replaced { items, edited: old.edited })
+        }
         add(mut a.meta, "turn", 1)
+        let _ = a.compact(false)?
+        if a.stopping() { return outcome("interrupted", "") }
+        // The summary may have spent the rest of the budget.
+        stop = a.budget_stop()
+        if !stop.is_empty() { return outcome("stopped_max_cost", stop) }
+        let counted = if summaries_of(a.cfg).enabled { a.usage_checkpoint() } else { std.json.Value.Null }
         a.step_len = .Some(a.saved_len)
         let rejected: Option<ModelError> = .None
         let r = a.call_model() catch {
@@ -256,13 +274,20 @@ pub fn Agent.run_turn(mut a: Agent) -> Outcome needs { agent.Machine } fails { s
         }
         if rejected is .Some(e) {
             if a.stopping() { return outcome("interrupted", "") }
-            if a.recover(e)? is .Some(end) { return end.clone() }
+            let end = a.recover(e)?
+            if a.stopping() { return outcome("interrupted", "") }
+            if end is .Some(x) { return x.clone() }
             continue
         }
         // The API accepted what we sent.
         a.edited_pending = false
         a.edit_tail = []
+        a.meta = without(a.meta, "rejected_compaction")
         a.account(r)?
+        if truthy(counted) {
+            put(mut counted, "tokens", child(a.meta, "last_context_tokens"))
+            put(mut a.meta, "compaction_usage", counted)
+        }
         let refused = refusal_of(r.resp)
         if !refused.is_empty() {
             let o = std.json.object()
@@ -287,8 +312,10 @@ pub fn Agent.run_turn(mut a: Agent) -> Outcome needs { agent.Machine } fails { s
             for it in d.kept { if field(it, "role") == "user" { a.items.push(it.clone()) } }
             prune_transformations(mut a.items, dropped, [])
             a.save()?
+            if a.compact(true)? { continue }
             return a.context_full()
         }
+        a.replaced = .None
         if d.calls.is_empty() && d.reply.trim().is_empty() && !incomplete {
             // A finished request can still hold no answer. Ask again without adding an empty turn.
             empty += 1

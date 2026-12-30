@@ -39,7 +39,14 @@ pub struct Agent {
     /// Notes to the model, delivered with the next message.
     priv notes: Vec<str> = [],
     priv retry_waited: f64 = 0.0,
+    /// The request under way asks for a summary, not for the next step.
+    priv summarizing: bool = false,
+    /// What a summary replaced, until the service has accepted the result, and what that summary was made from.
+    priv replaced: Option<Replaced> = .None,
+    priv summary_key: str = "",
 }
+
+priv struct Replaced { items: Vec<std.json.Value>, edited: bool }
 
 pub struct BadTranscript { pub reason: str }
 pub struct SessionBusy { pub home: str }

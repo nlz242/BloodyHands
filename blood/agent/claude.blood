@@ -209,14 +209,14 @@ pub fn Agent.claude_body(a: Agent) -> std.json.Value needs { std.sys.Fs } {
     let model = field(cfg, "model")
     let old = thinks_by_budget(model)
     let messages = claude_messages(a.outgoing(), model)
-    let ends = [e.as_u64() ?? 0 for e in elements(child(a.meta, "request_ends"))]
+    let ends = [e.as_u64() ?? 0 for e in elements(child(a.meta, "request_ends")) if !a.summarizing]
     for i in cache_marks(ends, messages) {
         let blocks = elements(child(messages[i], "content"))
         put(mut blocks[blocks.len() - 1], "cache_control", thinking("ephemeral"))
         put(mut messages[i], "content", list(blocks))
     }
     let tools: Vec<std.json.Value> = []
-    for spec in elements(tool_specs(a.user, a.interactive)) {
+    for spec in elements(a.tools()) {
         let tool = std.json.object()
         tool.push("name", child(spec, "name"))
         tool.push("description", child(spec, "description"))

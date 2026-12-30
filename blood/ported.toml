@@ -6,7 +6,7 @@
 # blood = ["agent/loop.blood"]
 # commit = "<full upstream commit>"
 
-# Not ported yet: compaction, the trace, Persistent, WebSocket steering, keep-alive refreshes,
+# Not ported yet: the trace, Persistent, WebSocket steering, keep-alive refreshes,
 # sign-ins, model lists, and session locks shared with Python on Windows.
 [[port]]
 upstream = "src/freehand/runtime/agent.py"
@@ -18,6 +18,11 @@ commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 [[port]]
 upstream = "src/freehand/runtime/providers.py"
 blood = ["agent/responses.blood", "agent/chat.blood", "agent/claude.blood"]
+commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
+
+[[port]]
+upstream = "src/freehand/runtime/compaction.py"
+blood = ["agent/compaction.blood"]
 commit = "fc3c049be17dd60fd3f0ce834dee93ab6b105dbf"
 
 [[port]]

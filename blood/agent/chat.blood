@@ -322,7 +322,7 @@ pub fn Agent.chat_body(a: Agent, stream_options: bool) -> std.json.Value needs {
         mark_openrouter_cache(mut messages)
     }
     let tools: Vec<std.json.Value> = []
-    for spec in elements(tool_specs(a.user, a.interactive)) {
+    for spec in elements(a.tools()) {
         let tool = std.json.object()
         tool.push("type", text("function"))
         let f = std.json.object()

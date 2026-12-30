@@ -282,7 +282,7 @@ priv fn text_of(item: std.json.Value) -> str {
 pub fn cut_point(items: Vec<std.json.Value>, record: Option<Asked>, text: str, nth: u64) -> Option<u64> {
     let snippet = agent.head(text.trim(), 200)
     if snippet.is_empty() { return .None }
-    let found = [i for i in 0..items.len() if text_of(items[i]).contains(snippet)]
+    let found = [i for i in 0..items.len() if text_of(items[i]).contains(snippet) && !agent.is_summary(items[i])]
     if record is .Some(r) { for i in found { if i >= r.items && i <= r.items + 2 { return .Some(r.items) } } }
     if found.is_empty() { return .None }
     .Some(found[std.num.min(nth, found.len() - 1)])

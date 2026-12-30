@@ -251,6 +251,8 @@ pub fn Agent.call_model(mut a: Agent) -> Reply needs { agent.Machine } fails { M
 /// Keeps what the next request to the same service needs to know.
 priv fn Agent.remember(mut a: Agent, resp: std.json.Value)
     needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    if has(resp, "_no_stream_options") { put(mut a.meta, "no_stream_options", flag(true)) }
+    if a.summarizing { return }
     for it in elements(child(resp, "output")) {
         if field(it, "type") != "reasoning" { continue }
         let thoughts = [field(part, "text") for part in elements(child(it, "summary"))]
@@ -258,7 +260,6 @@ priv fn Agent.remember(mut a: Agent, resp: std.json.Value)
         thoughts.push(field(child(it, "block"), "thinking"))
         for t in thoughts { if !t.trim().is_empty() { a.journal_text("reasoning", "text", t)? } }
     }
-    if has(resp, "_no_stream_options") { put(mut a.meta, "no_stream_options", flag(true)) }
     if api_of(a.cfg) is .Claude {
         let sent = claude_messages(a.items, field(a.cfg, "model")).len()
         put(mut a.meta, "request_ends", with_request_end(child(a.meta, "request_ends"), sent))
@@ -348,6 +349,7 @@ pub fn Agent.account(mut a: Agent, r: Reply) needs { std.sys.Clock, std.sys.Fs }
     let o = std.json.object()
     o.push("model", child(r.resp, "model"))
     o.push("request_model", child(a.cfg, "model"))
+    if a.summarizing { o.push("purpose", text("compaction")) }
     o.push("status", child(r.resp, "status"))
     o.push("input_tokens", count(input))
     o.push("cached_tokens", count(cached))

@@ -158,6 +158,37 @@ def refuse_stream_options(handler, request):
         chunks({"content": f"reply {len(request['messages'])}"}, finish())(handler, request)
 
 
+def small(**settings):
+    """Settings under which a short conversation is already long enough to be summarized."""
+    return {"compaction": {"enabled": True, "threshold_tokens": 2000, "keep_recent_tokens": 20, **settings}}
+
+
+def summarized(summary=ok(say("the summary")), after=ok(say("ok"))):
+    """A long command and a short one, then `after` once the long one is summarized; `summary` answers for that."""
+    def step(handler, request):
+        sent = json.dumps(request["input"])
+        if not request["tools"]:
+            answer = summary if "Result]: xxxx" in sent or "xxxxxxxxxx" in sent else ok()
+        elif "<summary>" in sent:
+            answer = after
+        elif "echo 2" in sent:
+            answer = ok(say("not summarized"))
+        else:
+            number, command = (2, "echo 2") if "xxxxxxxxxx" in sent else (1, LONG)
+            answer = ok(call("bash", number, command=command))
+        answer(handler, request)
+    return [step]
+
+
+def too_long(handler, request):
+    """Refuses whatever still holds the long output, as a service with a small window would."""
+    sent = json.dumps(request["input"])
+    if "echo 2" in sent and request["tools"] and "<summary>" not in sent:
+        return error(400, "context_length_exceeded", "Your input exceeds the context window")(handler, request)
+    return summarized()[0](handler, request)
+
+
+LONG = "printf 'x%.0s' $(seq 1 9000)"
 FAST = {"unbounded_connection_retries": False}
 SCENARIOS = {
     "tool call, then reply": dict(fake=[[say("Creating it."), call("bash", 1, command="echo hello > hello.txt; ls")],
@@ -223,6 +254,22 @@ SCENARIOS = {
                       steps=[error(401, "invalid_api_key", "Incorrect API key provided")]),
     "unknown model": dict(rc=1, steps=[error(404, "model_not_found", "The model does not exist")]),
     "full context": dict(steps=[error(400, "context_length_exceeded", "Your input exceeds the context window")]),
+    "a summary at the limit": dict(config=small(), steps=summarized()),
+    "a summary of a summary": dict(config=small(), messages=["a" * 9000, "second", "third", "fourth"], fake=[
+        [say("y" * 9000)], [say("two")], [say("one")], [say("z" * 9000)], [say("two")], [say("ok")]]),
+    "a summary that comes back empty": dict(config=small(), steps=summarized(summary=ok())),
+    "a summary with a call": dict(config=small(), steps=summarized(
+        summary=ok(say("x"), call("bash", 9, command="ls")))),
+    "a summary that cannot be made": dict(config={**small(), "request_max_retries": 0, "stream_max_retries": 0},
+                                          steps=summarized(summary=error(500, "server_error", "oops"))),
+    "a summary near the window": dict(config={"context_window": 19000, "compaction": {"keep_recent_tokens": 20}},
+                                      steps=summarized()),
+    "a summary with a budget per model": dict(config=small(threshold_tokens=None, reserve_tokens=0, model_overrides={
+        "openai-responses/fake": {"threshold_tokens": 2000}}), steps=summarized()),
+    "a summary when the context is full": dict(config={"compaction": {"keep_recent_tokens": 10}}, steps=[too_long]),
+    "a summary the service refuses": dict(rc=1, config=small(), steps=summarized(
+        after=error(400, "invalid_value", "Invalid 'input[1]'"))),
+    "a summary that costs too much": dict(config={**small(), "max_cost_usd": 45}, steps=summarized()),
     "gateway errors": dict(rc=1, steps=[lambda h, r: send_json(h, 403, {"message": 'APIError: {"error": {"message": '
                                                                                    '"Blocked   by policy"}} group'})]),
     "refusal": dict(steps=[ok({"type": "message", "role": "assistant", "id": "m",
@@ -266,6 +313,9 @@ SCENARIOS = {
         chunks({"content": "ok"}, finish())]),
     "chat: a reply at its limit": dict(config=CHAT, steps=[
         chunks({"content": "half"}, finish("length")), chunks({"content": "rest"}, finish())]),
+    "chat: a summary": dict(config={**CHAT, **small(threshold_tokens=500)}, chat=[
+        {"tool_calls": [("bash", {"command": LONG})]}, {"content": "no use"}, RUN, {"content": "short"},
+        {"content": "ok"}]),
     "chat: refusal": dict(config=CHAT, steps=[chunks({"content": "x"}, finish("content_filter"))]),
     "chat: empty replies": dict(rc=1, config=CHAT, steps=[chunks(finish())]),
     "chat: a person's own key at a router": dict(config={**CHAT, "model": "x", "pricing_per_token": None}, steps=[
@@ -296,6 +346,10 @@ SCENARIOS = {
         [tool_use("bash", 1, command="true")], [text("ok")]]),
     "claude: shown thinking": dict(env=KEY, config={**CLAUDE, "reasoning_summary": "auto"}, claude=[[text("ok")]]),
     "claude: no key": dict(rc=1, config={**CLAUDE, "api_key_env": None}, claude=[[text("ok")]]),
+    "claude: a summary": dict(env=KEY, config={**CLAUDE, **small(threshold_tokens=500)}, claude=[
+        [thinking("a", "b"), tool_use("bash", 1, command=LONG)], [text("no use")],
+        [thinking("c", "d"), tool_use("bash", 2, command="true")],
+        [text("short")], [text("ok")]]),
     "claude: refusal": dict(env=KEY, config=CLAUDE, claude=[([text("x")], "refusal", {"category": "cyber"})]),
     "claude: a reply at its limit": dict(env=KEY, config=CLAUDE, claude=[
         ([text("half"), tool_use("bash", 1, command="echo no > ran.txt")], "max_tokens"), [text("rest")]]),
@@ -381,7 +435,9 @@ def observe(which, binary, scenario):
         "transcript": "" if provider else (home / "transcript.json").read_text("utf-8"),
         "counters": {k: session.get(k) for k in COUNTERS},
         "journal": [{k: v for k, v in j.items() if k in ("turn", "kind", "text", "tool", "args", "exit_code", "killed",
-                                                         "chars", "status", "summary", "cost_usd", "items_after")}
+                                                         "chars", "status", "summary", "cost_usd", "items_after",
+                                                         "error", "reason", "purpose", "new_items", "fallback") or (j["kind"] == "compaction" and not provider and
+                                                         k in ("tokens_before", "estimated_tokens_after", "old_items"))}
                     for j in journal],
         "result": (home / "log" / "result.md").read_text("utf-8") if not messages else "",
         "files": {p.name: p.read_text("utf-8", "replace") for p in sorted((folder / "work").iterdir()) if p.is_file()},

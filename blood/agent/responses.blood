@@ -205,6 +205,11 @@ pub fn tool_specs(user: str, interactive: bool) -> std.json.Value {
     list([tool.finish()])
 }
 
+/// The tools that a request offers: none when it asks for a summary.
+pub fn Agent.tools(a: Agent) -> std.json.Value {
+    if a.summarizing { list([]) } else { tool_specs(a.user, a.interactive) }
+}
+
 /// The kind of service that a session talks to.
 @derive(Copy, Eq)
 pub enum Api { Responses, Chat, Claude }
@@ -253,7 +258,7 @@ priv fn Agent.responses_body(a: Agent) -> std.json.Value needs { std.sys.Fs } {
     o.push("model", text(model))
     o.push("instructions", text(instructions))
     o.push("input", list(input))
-    o.push("tools", tool_specs(a.user, a.interactive))
+    o.push("tools", a.tools())
     o.push("parallel_tool_calls", flag(child(cfg, "parallel_tool_calls").as_bool() ?? true))
     o.push("reasoning", reasoning.finish())
     o.push("store", flag(false))
@@ -558,7 +563,8 @@ priv fn read_events(a: Agent, mut s: http.HttpStream, idle_ms: u64, move reply: 
     let events = Events {}
     let quiet = std.time.Timer.start()
     // What an attempt that failed half-way had shown is not part of the reply.
-    if a.watched { show_live(a, "", true) }
+    let shows = a.watched && !a.summarizing
+    if shows { show_live(a, "", true) }
     loop {
         let next = next_chunk(a, mut s, idle_ms)?
         let ended = next.is_none()
@@ -576,7 +582,7 @@ priv fn read_events(a: Agent, mut s: http.HttpStream, idle_ms: u64, move reply: 
             shown.push(more)
             if reply.whole is .Some(done) { return done.clone() }
         }
-        if a.watched && !shown.is_empty() { show_live(a, shown, false) }
+        if shows && !shown.is_empty() { show_live(a, shown, false) }
         if ended { return reply.at_end()? }
         // Keep-alives alone get longer than silence, enough for any reply, but not forever.
         if quiet.elapsed_ms() > idle_ms * 4 { fail .Cut { detail: "only keep-alives and no reply data" } }
