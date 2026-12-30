@@ -130,7 +130,7 @@ priv fn chat_menu(s: State, k: Look, mut v: ui.View<Msg>) {
         let use = [x.clone() for x in [s.room.clone(), s.cost.clone()] if !x.is_empty()]
         if !use.is_empty() {
             v.row("use", ui.Box { h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-                one_line(mut v, "text", std.text.join(use, " · "), k.t12_muted)
+                one_line(mut v, "text", k.say(std.text.join(use, " · ")), k.t12_muted)
             }
         }
         session_menu(s, x, true, k, mut v)
