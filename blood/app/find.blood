@@ -138,7 +138,7 @@ pub fn State.show_hit(mut s: State) {
 
 /// The place on the screen that a match is in.
 pub fn hit_id(s: State, h: Hit) -> ui.Id {
-    let at = main_id().child("talk").child("middle").child("column").index(h.entry)
+    let at = middle_id().child("column").index(h.entry)
     let e = s.entries[h.entry].clone()
     if h.inside is .Some(j) && e is .Worked { inside, .. } {
         at = at.child("work").index(j)
@@ -160,6 +160,11 @@ pub fn State.sought(s: State, entry: u64, inside: Option<u64>) -> Sought {
     if inside.is_some() && !s.finder.work { return Sought {} }
     if h.entry != entry || h.inside != inside { return Sought { words } }
     Sought { words, part: .Some(h.part), nth: h.nth }
+}
+
+/// The same for a command, which is searched only with the work.
+pub fn State.sought_step(s: State, entry: u64, inside: Option<u64>) -> Sought {
+    if inside.is_some() || s.finder.work { s.sought(entry, inside) } else { Sought {} }
 }
 
 /// The parts of a text with their matches marked.
@@ -337,7 +342,7 @@ priv fn reveal_hit(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) {
     let h = s.finder.hits[s.finder.at].clone()
     let .Some(ix) = r.find_slot(ui.app.MAIN) else { return }
     let .Some(slot) = r.take_slot(ix) else { return }
-    let id = main_id().child("talk")
+    let id = talk_id()
     let now = slot.session.scene.now_ns
     // While it still moves, the places are not where they will be.
     if !slot.session.scene.eph.scroll_busy(now) {

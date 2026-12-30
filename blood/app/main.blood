@@ -69,12 +69,14 @@ priv fn window() -> u8 needs { ClipHtml, Files, pty.PtySys, std.os.Libc, std.sys
         }
         use_clipboard(mut r, mut s)
         if w.run(mut s) {
+            s.keep_selected()
             r.invalidate(ui.app.MAIN)
             r.wake_now()
         }
         let wait = serve_terminals(mut r, mut s, mut shells)
         serve_web(mut r, mut s, mut browser)
         r.set_idle_wait_ms(std.num.min(wait, browser.wait_ms(std.sys.Clock.now()) ?? wait))
+        select_text(mut r, mut s)
         last = follow(mut r, mut s, last)
         if s.over is .Row && s.menu_y.is_none() { place_row_menu(mut r, mut s) }
         if s.finder.reveal > 0 { reveal_hit(mut r, mut s) }
@@ -177,7 +179,7 @@ priv fn show_found(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) {
 priv fn follow(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, last: f32) -> f32 {
     let .Some(ix) = r.find_slot(ui.app.MAIN) else { return last }
     let .Some(slot) = r.take_slot(ix) else { return last }
-    let id = main_id().child("talk")
+    let id = talk_id()
     let most = last
     if slot.session.scene.scroll_range_of(id) is .Some(range) {
         most = range.most

@@ -1,0 +1,647 @@
+/// Selecting the text of a conversation with the mouse, to copy it. In FreeHand the browser does this. `ui` has nothing
+/// like it, so the texts of a conversation are listed here in the order in which they are drawn, each with the id that
+/// it is drawn under. The window finds the letter under the pointer, and each text marks the part of it that is
+/// selected.
+namespace bloodyhands
+
+/// A text that can be selected, such as a paragraph, a cell of a table or the output of a command.
+pub struct Passage {
+    pub id: ui.Id,
+    pub text: str,
+    /// What comes between it and the one before it in a copy.
+    pub gap: str = "\n\n",
+}
+
+/// A place between two letters. The passage's text tells whether it is still the same one after a change.
+pub struct Spot { pub id: ui.Id, pub at: u64, pub text: str }
+
+/// What a press takes hold of, by how many clicks it is.
+@derive(Copy, Eq)
+pub enum Unit { Letter, Word, Passage }
+
+@derive(Copy)
+pub enum Touch { Press { unit: Unit, extend: bool }, Drag }
+
+pub enum SelectMsg {
+    Press { x: f32, y: f32, clicks: u32, extend: bool }
+    Drag { x: f32, y: f32 }
+    /// The button is up. What was pressed and not dragged does what a click on it does.
+    Release(Vec<Msg>)
+    Menu { x: f32, y: f32 }
+    Copy
+}
+
+pub struct Selected {
+    /// The pointer did something at this place, which only the window can look up.
+    pub touch: Option<Touch> = .None,
+    pub x: f32 = 0.0,
+    pub y: f32 = 0.0,
+    pub held: bool = false,
+    unit: Unit = .Letter,
+    /// The conversation was pressed last, and not the message box, so Ctrl+A is about it.
+    pub here: bool = false,
+    /// The first and the last place of what was pressed, and of what the pointer is at.
+    first: Vec<Spot> = [],
+    last: Vec<Spot> = [],
+    /// The selected bytes of each passage, by its id.
+    parts: Map<u64, (u64, u64)> = Map.new(),
+    /// When a drag past the edge scrolled last.
+    pub scrolled_ns: u64 = 0,
+}
+
+pub fn Selected.is_empty(x: Selected) -> bool { x.parts.len() == 0 }
+
+/// The selected part of the passage that is drawn under `id`.
+pub fn Selected.part(x: Selected, id: ui.Id) -> Option<(u64, u64)> { x.parts.get_cloned(id.bits) }
+
+/// The same for a text that may be drawn where nothing can be selected.
+pub fn State.part_of(s: State, id: ui.Id, k: Look) -> Option<(u64, u64)> {
+    if k.selects { s.selected.part(id) } else { .None }
+}
+
+pub fn State.unselect(mut s: State) { s.selected = Selected { x: s.selected.x, y: s.selected.y } }
+
+pub fn State.on_select(mut s: State, move m: SelectMsg, mut cmds: ui.Cmds<Msg>) {
+    match move m {
+        .Press { x, y, clicks, extend } => {
+            let unit: Unit = if clicks == 2 { .Word } else if clicks >= 3 { .Passage } else { .Letter }
+            s.selected.touch = .Some(.Press { unit, extend })
+            s.selected.x = x
+            s.selected.y = y
+            s.selected.held = true
+            s.selected.here = true
+            s.selected.scrolled_ns = 0
+            // As in FreeHand, what is typed next goes into the message.
+            s.draft.anchor = s.draft.caret
+            cmds.focus(draft_id())
+        },
+        .Drag { x, y } => {
+            if !s.selected.held { return }
+            // A press that the window has not looked up yet goes first, from where it was.
+            if s.selected.touch is .Some(.Press { .. }) { return }
+            s.selected.touch = .Some(.Drag)
+            s.selected.x = x
+            s.selected.y = y
+        },
+        .Release(then) => {
+            s.selected.held = false
+            for next in then { update(mut s, next.clone(), mut cmds) }
+        },
+        .Menu { x, y } => {
+            if s.selected.is_empty() { return }
+            s.selected.x = x
+            s.selected.y = y
+            s.over = .Selected
+        },
+        .Copy => {
+            if s.over is .Selected { s.over = .None; cmds.focus(draft_id()) }
+            let text = s.selected_text()
+            if !text.is_empty() { s.todo.push(.Copy(text)) }
+        },
+    }
+}
+
+/// Selects the whole conversation, as far as it is shown.
+pub fn State.select_all(mut s: State) {
+    let all = passages(s)
+    if all.is_empty() { return }
+    let end = all[all.len() - 1].text.len()
+    s.selected.first = [spot(all, 0, 0), spot(all, 0, 0)]
+    s.selected.last = [spot(all, all.len() - 1, end), spot(all, all.len() - 1, end)]
+    s.mark_selected(all)
+}
+
+priv fn spot(all: Vec<Passage>, i: u64, at: u64) -> Spot { Spot { id: all[i].id, at, text: all[i].text.clone() } }
+
+/// Does what the pointer did, now that the letter under it is known: the one at `at` in passage `i`.
+pub fn State.touched(mut s: State, all: Vec<Passage>, i: u64, at: u64) {
+    let .Some(touch) = s.selected.touch else { return }
+    s.selected.touch = .None
+    let extend = touch is .Drag
+    if touch is .Press { unit, extend: more } {
+        s.selected.unit = unit
+        extend = more && !s.selected.first.is_empty()
+    }
+    let text = all[i].text
+    let (from, to) = match s.selected.unit {
+        .Letter => (at, at),
+        .Word => word_around(text, at),
+        .Passage => (0u64, text.len()),
+    }
+    s.selected.last = [spot(all, i, from), spot(all, i, to)]
+    if !extend { s.selected.first = [spot(all, i, from), spot(all, i, to)] }
+    s.mark_selected(all)
+}
+
+/// The word at a place, or the one letter there when it is not in a word.
+pub fn word_around(text: str, at: u64) -> (u64, u64) {
+    let (from, to) = (at, at)
+    while from > 0 && is_word(text.byte(from - 1)) { from -= 1 }
+    while to < text.len() && is_word(text.byte(to)) { to += 1 }
+    if from == to && to < text.len() && text.byte(to) != '\n' { to = std.text.next_grapheme(text, to) }
+    (from, to)
+}
+
+/// Finds the selection again after the conversation changed. It goes when what it began or ended in is gone.
+pub fn State.keep_selected(mut s: State) {
+    if s.selected.first.is_empty() { return }
+    s.mark_selected(passages(s))
+}
+
+/// Where a place is among the passages now. A reply that has just ended is drawn under another id than while it came.
+priv fn find_spot(all: Vec<Passage>, x: Spot) -> Option<(u64, u64)> {
+    let before = x.text[0..x.at].clone()
+    for i in 0..all.len() { if all[i].id == x.id && all[i].text.starts_with(before) { return .Some((i, x.at)) } }
+    for back in 0..all.len() {
+        let i = all.len() - 1 - back
+        if all[i].text.starts_with(x.text) { return .Some((i, x.at)) }
+    }
+    .None
+}
+
+/// The selection from its start to its end: a passage's place in the list and an offset in it, for both.
+priv fn State.ends(s: State, all: Vec<Passage>) -> Option<((u64, u64), (u64, u64))> {
+    let low: Option<(u64, u64)> = .None
+    let high: Option<(u64, u64)> = .None
+    for side in [s.selected.first.clone(), s.selected.last.clone()] {
+        for x in side {
+            let .Some(at) = find_spot(all, x) else { return .None }
+            if low is .None { low = .Some(at) }
+            if high is .None { high = .Some(at) }
+            if low is .Some(l) && (at.0 < l.0 || (at.0 == l.0 && at.1 < l.1)) { low = .Some(at) }
+            if high is .Some(h) && (at.0 > h.0 || (at.0 == h.0 && at.1 > h.1)) { high = .Some(at) }
+        }
+    }
+    .Some((low?, high?))
+}
+
+priv fn State.mark_selected(mut s: State, all: Vec<Passage>) {
+    s.selected.parts = Map.new()
+    let .Some((low, high)) = s.ends(all) else {
+        s.selected.first = []
+        s.selected.last = []
+        return
+    }
+    for i in low.0..high.0 + 1 {
+        let from = if i == low.0 { low.1 } else { 0 }
+        let to = if i == high.0 { high.1 } else { all[i].text.len() }
+        if from < to { s.selected.parts.insert(all[i].id.bits, (from, to)) }
+    }
+}
+
+/// What a copy of the selection holds.
+pub fn State.selected_text(s: State) -> str {
+    let out = std.text.Builder.new()
+    let begun = false
+    for x in passages(s) {
+        let .Some((from, to)) = s.selected.part(x.id) else { continue }
+        if begun { out.push_str(x.gap) }
+        if to <= x.text.len() { out.push_str(x.text[from..to]) }
+        begun = true
+    }
+    out.to_str()
+}
+
+// ---- the texts of a conversation
+
+pub fn talk_id() -> ui.Id { main_id().child("talk") }
+pub fn middle_id() -> ui.Id { talk_id().child("middle") }
+
+/// Everything in the conversation that can be selected. The ids are those that `talk` draws under.
+pub fn passages(s: State) -> Vec<Passage> {
+    let out: Vec<Passage> = []
+    if s.current.is_empty() { return out }
+    let column = middle_id().child("column")
+    for i in s.first_shown()..s.entries.len() { add_entry(s, s.entries[i], i, .None, column.index(i), mut out) }
+    if !s.live.is_empty() { add_chunks(pieces(s.live), column.child("live").child("md"), mut out) }
+    out
+}
+
+priv fn add(mut out: Vec<Passage>, id: ui.Id, text: str, gap: str) {
+    if !text.is_empty() { out.push(Passage { id, text: text.clone(), gap: gap.clone() }) }
+}
+
+priv fn add_entry(s: State, e: Entry, i: u64, inside: Option<u64>, at: ui.Id, mut out: Vec<Passage>) {
+    let place = words.place_of(s.settings.language_now())
+    match e {
+        .User { text, pictures, .. } => {
+            let bubble = at.child("user").child("sent").child("bubble")
+            add(mut out, bubble.child("text"), sent_words(s, text, pictures, i).0, "\n\n")
+        },
+        .Reply { text, .. } => add_chunks(pieces(text), at.child("reply").child("md"), mut out),
+        .Command(c) => {
+            let id = at.child("command")
+            add(mut out, id.child("top").child("said"), command_line(c), "\n\n")
+            add(mut out, id.child("code").child("text"), step_text(s, c, s.sought_step(i, inside)), "\n")
+        },
+        .Worked { id, inside: all, .. } => if s.opened.contains(id) {
+            for j in 0..all.len() { add_entry(s, all[j], i, .Some(j), at.child("work").index(j), mut out) }
+        },
+        .Asked { word, titles } => {
+            let id = at.child("asked")
+            add(mut out, id.child("word"), words.translated(place, word), "\n\n")
+            for j in 0..titles.len() { add(mut out, id.index(j).child("title"), titles[j], "\n") }
+        },
+        .Answered { pairs } => {
+            let id = at.child("answered").child("bubble")
+            for j in 0..pairs.len() {
+                add(mut out, id.index(j).child("question"), pairs[j].0, "\n\n")
+                add(mut out, id.index(j).child("answer"), pairs[j].1, "\n")
+            }
+        },
+        .Note { text } => add(mut out, at.child("note"), words.translated(place, text), "\n\n"),
+        .Problem { text } => add(mut out, at.child("problem"), words.translated(place, text), "\n\n"),
+        .Changed { .. } | .Edited { .. } => (),
+    }
+}
+
+/// The parts of a text in Markdown. As in the browser, the marks of a list are not copied.
+priv fn add_chunks(all: Vec<Chunk>, md: ui.Id, mut out: Vec<Passage>) {
+    for i in 0..all.len() {
+        let body = md.child("part").index(i).child("body")
+        let near = i > 0 && all[i].tight && all[i - 1].depth > 0
+        let gap = if near { "\n" } else { "\n\n" }
+        match all[i].part {
+            .Text { runs, .. } => add(mut out, body.child("text"), words_of_runs(runs), gap),
+            .Code { text, .. } => add(mut out, body.child("code").child("body"), code_text(text), gap),
+            .Table { head, rows, .. } => {
+                for r in 0..rows.len() + 1 {
+                    let count = if r == 0 { head.len() } else { std.num.min(rows[r - 1].len(), head.len()) }
+                    for c in 0..count {
+                        let before = if c > 0 { "\t" } else if r > 0 { "\n" } else { gap }
+                        let id = body.child("table").index(r).child("cell").index(c).child("text")
+                        // An empty cell still has its place in the row.
+                        let text = words_of_runs(if r == 0 { head[c] } else { rows[r - 1][c] })
+                        out.push(Passage { id, text, gap: before.clone() })
+                    }
+                }
+            },
+            .Quote(inside) => add_chunks(inside, body.child("quote").child("said").child("md"), mut out),
+            .Picture { .. } | .Rule => (),
+        }
+    }
+}
+
+pub fn words_of_runs(runs: Vec<Run>) -> str {
+    let out = std.text.Builder.new()
+    for r in runs { out.push_str(r.text) }
+    out.to_str()
+}
+
+/// Code as it is copied, with line breaks of one kind.
+pub fn code_text(text: str) -> str { std.text.join(text.lines(), "\n") }
+
+// ---- where drawn words are in their passage
+
+priv fn is_space(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' }
+
+/// Goes along a passage and the words `drawn` of it, which begin at `from`, until one of the two ends is reached.
+/// Returns how far that is in both. Drawn words have one space for several, or four for a tab.
+priv fn along(text: str, from: u64, drawn: str, text_end: u64, drawn_end: u64) -> Option<(u64, u64)> {
+    let (i, j) = (0u64, from)
+    while i < drawn_end && j < text_end && i < drawn.len() && j < text.len() {
+        let (a, b) = (drawn.byte(i), text.byte(j))
+        if a == b { i += 1; j += 1 } else if a == ' ' && b == '\t' {
+            let to = i + 4
+            while i < to && i < drawn.len() && drawn.byte(i) == ' ' { i += 1 }
+            j += 1
+        } else if a == ' ' && b == '\n' { i += 1; j += 1 } else { return .None }
+        if a == ' ' && i < drawn.len() && !is_space(drawn.byte(i)) {
+            while j < text_end && j < text.len() && is_space(text.byte(j)) { j += 1 }
+        }
+    }
+    .Some((i, j))
+}
+
+/// Where words that were drawn are in their passage, looked for from `at` on.
+pub fn drawn_at(text: str, at: u64, drawn: str) -> Option<(u64, u64)> {
+    let lead = 0u64
+    while lead < drawn.len() && is_space(drawn.byte(lead)) { lead += 1 }
+    if lead == drawn.len() { return .None }
+    let from = at
+    while from < text.len() && is_space(text.byte(from)) { from += 1 }
+    while lead > 0 && from > at && text.byte(from - 1) != '\n' {
+        lead -= if text.byte(from - 1) == '\t' { std.num.min(lead, 4) } else { 1 }
+        from -= 1
+    }
+    let (i, to) = along(text, from, drawn, text.len(), drawn.len())?
+    if i == drawn.len() { .Some((from, to)) } else { .None }
+}
+
+/// Words of one look in a line, `x` points from its start, and where they are in their passage.
+pub struct Leaf { pub x: f32, pub wide: f32, pub text: str, pub font: ui.Font, pub from: u64, pub to: u64 }
+
+/// The width of the start of a line. A space at its end alone would measure as nothing.
+pub fn width_to(mut v: ui.View<Msg>, text: str, font: ui.Font) -> f32 {
+    if text.is_empty() { 0.0 } else { v.measure_text("${text}n", font) - v.measure_text("n", font) }
+}
+
+/// How far from the start of a line an offset is.
+priv fn leaf_x(mut v: ui.View<Msg>, line: Vec<Leaf>, text: str, at: u64) -> f32 {
+    for i in 0..line.len() {
+        let l = line[i]
+        // Before the first words are the spaces that indent them.
+        if at < l.from && i == 0 { return 0.0 }
+        if at <= l.from { return l.x }
+        if at < l.to {
+            let to = (along(text, l.from, l.text, at, l.text.len()) ?? (0, 0)).0
+            return l.x + width_to(mut v, l.text[0..to], l.font)
+        }
+        if at == l.to { return l.x + l.wide }
+    }
+    end_of(line)
+}
+
+/// Where the last words of a line end.
+pub fn end_of(line: Vec<Leaf>) -> f32 {
+    if line.is_empty() { 0.0 } else { line[line.len() - 1].x + line[line.len() - 1].wide }
+}
+
+/// The colour of selected text over `under`: that of FreeHand's `--select`.
+pub fn select_ink(under: ui.Color, k: Look) -> ui.Color {
+    let (ink, much): (ui.Color, f32) = if k.p.light { (rgb(0x6b3ff2), 0.18) } else { (rgb(0xa48bff), 0.28) }
+    ui.Color.over_srgb(under, ink, much)
+}
+
+/// Marks a stretch of the row that is open, before anything is put in it.
+pub fn mark_row(mut v: ui.View<Msg>, x: f32, wide: f32, high: f32, ink: ui.Color) {
+    if wide > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y: 0.0, w: wide, h: high }, fill: ink }) }
+}
+
+/// Marks the part of a line that is selected. `line` holds the words of the row that is open.
+pub fn mark_line(mut v: ui.View<Msg>, line: Vec<Leaf>, text: str, part: (u64, u64), high: f32, under: ui.Color,
+    k: Look) {
+    if line.is_empty() || part.1 <= line[0].from || part.0 >= line[line.len() - 1].to { return }
+    let from = leaf_x(mut v, line, text, part.0)
+    let to = leaf_x(mut v, line, text, part.1)
+    mark_row(mut v, from, to - from, high, select_ink(under, k))
+}
+
+/// How wide each letter of a text is. A tab is drawn as four spaces.
+pub fn letter_widths(mut v: ui.View<Msg>, text: str, font: ui.Font) -> Vec<f32> {
+    let plain: Vec<f32> = Vec.filled(128, -1.0f32)
+    let known: Vec<(str, f32)> = []
+    let out: Vec<f32> = []
+    let next = 0u64
+    let pair = v.measure_text("nn", font)
+    while next < text.len() {
+        let at = next
+        next = std.text.next_grapheme(text, at)
+        let b = text.byte(at)
+        let ascii = next == at + 1 && b < 128
+        let wide: Option<f32> = .None
+        if ascii { if plain[b.to_u64()] >= 0.0 { wide = .Some(plain[b.to_u64()]) } } else {
+            for x in known { if x.0 == text[at..next] { wide = .Some(x.1); break } }
+        }
+        if wide is .Some(x) { out.push(x); continue }
+        let one = if b == '\t' { "    " } else { text[at..next].clone() }
+        // A space alone would measure as nothing.
+        let x = v.measure_text("n${one}n", font) - pair
+        if ascii { plain[b.to_u64()] = x } else { known.push((one, x)) }
+        out.push(x)
+    }
+    out
+}
+
+/// Draws a text with its spaces and line breaks as they are, wrapped at `room` points, in the group that is open, whose
+/// id is the passage's. `found` are the stretches that the find bar marks.
+pub fn plain_lines(mut v: ui.View<Msg>, text: str, room: f32, t: Type, under: ui.Color, s: State, k: Look,
+    found: Vec<(u64, u64, u8)> = []) {
+    let font = ui.Font.sized(t.size, t.face)
+    let rows = wrap(text, letter_widths(mut v, text, font), room).rows
+    let ink = v.style(ui.Style { color: .Some(t.ink), font: face(t.size, t.face, t.line) })
+    let part = s.selected.part(v.scope_id())
+    for i in 0..rows.len() {
+        let r = rows[i]
+        v.row_ix(i, ui.Box { w: .Hug, h: .Fixed(t.line), align: .Center }) { mut v =>
+            for f in found {
+                let (from, to) = (std.num.max(f.0, r.from), std.num.min(f.1, r.to))
+                if from < to { mark_letters(mut v, text, r.from, from, to, font, t.line, hit_ink(f.2, under, k), 0.0) }
+            }
+            if part is .Some(p) {
+                let (from, to) = (std.num.max(p.0, r.from), std.num.min(p.1, r.to))
+                // A selected line break shows as a little room after the line.
+                let breaks = p.0 <= r.to && p.1 > r.to && r.to < text.len() && text.byte(r.to) == '\n'
+                let more: f32 = if breaks { 5.0 } else { 0.0 }
+                if from < to || more > 0.0 {
+                    mark_letters(mut v, text, r.from, from, to, font, t.line, select_ink(under, k), more)
+                }
+            }
+            // A space may stand past the edge, and would have the end of the row cut off.
+            let shown = text[r.from..r.to].clone().trim_end().replace("\t", "    ")
+            if !shown.is_empty() { v.text_box("w", shown, .Hug, .Hug, ink) }
+        }
+    }
+}
+
+priv fn mark_letters(mut v: ui.View<Msg>, text: str, start: u64, from: u64, to: u64, font: ui.Font, high: f32,
+    ink: ui.Color, more: f32) {
+    let left = width_to(mut v, text[start..from].clone().replace("\t", "    "), font)
+    let right = width_to(mut v, text[start..to].clone().replace("\t", "    "), font)
+    mark_row(mut v, left, right - left + more, high, ink)
+}
+
+/// `plain_lines` in a group of its own.
+pub fn plain(mut v: ui.View<Msg>, key: str, text: str, room: f32, t: Type, under: ui.Color, s: State, k: Look,
+    found: Vec<(u64, u64, u8)> = []) {
+    v.col(key, ui.Box { w: .Hug }) { mut v => plain_lines(mut v, text, room, t, under, s, k, found) }
+}
+
+pub fn small_type(size: f32, ink: ui.Color) -> Type { Type { size, line: size * 1.45, face: ui.FACE_REGULAR, ink } }
+pub fn code_type(k: Look) -> Type { Type { size: 12.0, line: 18.0, face: ui.FACE_MONO, ink: k.p.soft } }
+pub fn body_type(s: State, ink: ui.Color) -> Type {
+    let size = s.settings.size.to_f64().to_f32()
+    Type { size, line: size * 1.55, face: ui.FACE_REGULAR, ink }
+}
+
+/// The stretches of a text that the find bar marks.
+pub fn found_in(text: str, find: Sought) -> Vec<(u64, u64, u8)> {
+    let at = matches_in(text, find.words)
+    let out: Vec<(u64, u64, u8)> = []
+    for n in 0..at.len() {
+        out.push((at[n], at[n] + find.words.len(), if find.part.is_some() && find.nth == n { 2 } else { 1 }))
+    }
+    out
+}
+
+// ---- the pointer
+
+/// Takes what the mouse does over the conversation. For the row that was just closed.
+pub fn selectable(s: State, mut v: ui.View<Msg>) {
+    let down = ui.InputMask.of(.Down)
+    // Every event that is asked for draws the window once more, so moves are only asked for while they matter.
+    let mask = if s.selected.held { down.with(.Move).with(.Up).with(.Cancel) } else { down }
+    v.on_input_masked(mask) { move e =>
+        let (x, y) = (e.rect.x + e.x, e.rect.y + e.y)
+        match e.kind {
+            .Down { button, clicks } => if button is .Left {
+                .Send(Msg.Select(.Press { x, y, clicks, extend: e.mods.shift }))
+            } else if button is .Right && !s.selected.is_empty() { .Send(Msg.Select(.Menu { x, y })) } else { .Pass },
+            .Move => if s.selected.held { .Send(Msg.Select(.Drag { x, y })) } else { .Pass },
+            .Up { .. } | .Cancel => .Send(Msg.Select(.Release([]))),
+            _ => .Pass,
+        }
+    }
+}
+
+/// Lets a drag that begins on something with a click of its own select, too. For the group that is open.
+pub fn select_from(k: Look, mut v: ui.View<Msg>, move click: Msg) {
+    if !k.selects { return }
+    v.on_drag { e =>
+        match e.kind {
+            .Start => .Some(Msg.Select(.Press { x: e.x, y: e.y, clicks: 1, extend: false })),
+            .Move => .Some(Msg.Select(.Drag { x: e.x, y: e.y })),
+            .End => .Some(Msg.Select(.Release(if e.dx.abs() + e.dy.abs() < 4.0 { [click.clone()] } else { [] }))),
+            .Cancel => .Some(Msg.Select(.Release([]))),
+        }
+    }
+}
+
+/// Words in the window, with where they are in passage `passage`.
+pub struct Near { pub passage: u64, pub text: str, pub from: u64, pub to: u64, pub font: ui.Font, pub x: f32,
+    /// The offset for a point before the words or after them, where the letters need not be looked at.
+    pub sure: Option<u64> = .None }
+
+priv fn off(at: f32, from: f32, size: f32) -> f32 {
+    if at < from { from - at } else if at > from + size { at - from - size } else { 0.0 }
+}
+
+/// The words nearest to a point: those of its line, or else of the line that is nearest above or below.
+pub fn nearest(scene: ui.Scene<Msg>, all: Vec<Passage>, x: f32, y: f32) -> Option<Near> {
+    let places: Map<u64, u64> = Map.new()
+    for i in 0..all.len() { if !all[i].text.is_empty() { places.insert(all[i].id.bits, i) } }
+    let d = scene.slab.v.decl
+    let shown = scene.slab.shown
+    let best: Option<(u64, u64)> = .None
+    let (best_y, best_x) = (0.0f32, 0.0f32)
+    let (top, bottom): (Option<(f32, u64)>, Option<(f32, u64)>) = (.None, .None)
+    for n in 0..std.num.min(d.id.len(), shown.presented.len()) {
+        let .Some(i) = places.get_cloned(d.id[n].bits) else { continue }
+        let r = shown.presented[n]
+        let (dy, dx) = (off(y, r.y, r.h), off(x, r.x, r.w))
+        if best is .None || dy < best_y || (dy == best_y && dx < best_x) {
+            best = .Some((n, i))
+            best_y = dy
+            best_x = dx
+        }
+        if top is .None || top is .Some(t) && r.y < t.0 { top = .Some((r.y, i)) }
+        if bottom is .None || bottom is .Some(b) && r.y + r.h >= b.0 { bottom = .Some((r.y + r.h, i)) }
+    }
+    let (node, passage) = best?
+    let blank = Near { passage, text: "", from: 0, to: 0, font: ui.Font.sized(12.0, ui.FACE_REGULAR), x: 0.0 }
+    // Past either end of the conversation is that end, wherever in the line the pointer is.
+    if top is .Some(t) && y < t.0 { return .Some(Near { passage: t.1, sure: .Some(0), ..blank }) }
+    if bottom is .Some(b) && y > b.0 {
+        return .Some(Near { passage: b.1, sure: .Some(all[b.1].text.len()), ..blank })
+    }
+    let text = all[passage].text
+    let out: Option<Near> = .None
+    let at = 0u64
+    for n in node..d.end[node].to_u64() {
+        if !(d.kind[n] is .Text) || d.text_len[n] == 0 { continue }
+        let begin = d.text_at[n].to_u64()
+        let drawn = std.text.from_utf8_lossy(d.bytes.view_of()[begin..begin + d.text_len[n].to_u64()])
+        let .Some((from, to)) = drawn_at(text, at, drawn) else { continue }
+        at = to
+        let r = shown.presented[n]
+        let (dy, dx) = (off(y, r.y, r.h), off(x, r.x, r.w))
+        if out is .None || dy < best_y || (dy == best_y && dx < best_x) {
+            best_y = dy
+            best_x = dx
+            let sure: Option<u64> = if x <= r.x { .Some(line_start(text, from, r.x - x)) }
+                else if x >= r.x + r.w { .Some(to) } else { .None }
+            out = .Some(Near { passage, text: drawn, from, to, font: d.font[n], x: x - r.x, sure })
+        }
+    }
+    .Some(out ?? blank)
+}
+
+/// Left of the first words of a line, the spaces that indent them are meant, too.
+priv fn line_start(text: str, from: u64, left: f32) -> u64 {
+    if left < 3.0 { return from }
+    let at = from
+    while at > 0 && (text.byte(at - 1) == ' ' || text.byte(at - 1) == '\t') { at -= 1 }
+    if at == 0 || text.byte(at - 1) == '\n' { at } else { from }
+}
+
+/// The offset in the passage that is nearest to the point. `width` tells how wide a text is in the font of the words.
+pub fn Near.place(n: Near, passage: str, width: str -> f32) -> u64 {
+    if n.sure is .Some(at) { return at }
+    let stops: Vec<u64> = [0]
+    let next = 0u64
+    while next < n.text.len() { next = std.text.next_grapheme(n.text, next); stops.push(next) }
+    // The first stop that is not left of the point.
+    let (low, high) = (0u64, stops.len() - 1)
+    while low < high {
+        let mid = (low + high) / 2
+        if width(n.text[0..stops[mid]].clone()) < n.x { low = mid + 1 } else { high = mid }
+    }
+    if low > 0 {
+        let (before, after) = (width(n.text[0..stops[low - 1]].clone()), width(n.text[0..stops[low]].clone()))
+        if n.x - before < after - n.x { low -= 1 }
+    }
+    (along(passage, n.from, n.text, passage.len(), stops[low]) ?? (0, n.from)).1
+}
+
+priv fn host_width(sh: ui.Window, text: str, font: ui.Font) -> f32 needs { ui.WindowHost } {
+    if text.is_empty() { return 0.0 }
+    let bytes: Vec<u8> = []
+    for i in 0..text.len() { bytes.push(text.byte(i)) }
+    bytes.push('n')
+    let n = bytes.len().to_u32()
+    let host = sh.host_text()
+    host.line(font, bytes, 0, n).w - host.line(font, bytes, n - 1, 1).w
+}
+
+/// How fast a drag scrolls, in points a second for each point that the pointer is past the edge, and at most.
+const DRAG_SPEED: f32 = 14.0
+const MOST_SPEED: f32 = 2400.0
+
+/// Finds the letter that the pointer is at, and scrolls when a drag goes past the edge.
+priv fn select_text(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } {
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return }
+    let .Some(slot) = r.take_slot(ix) else { return }
+    let over = slot.session.scene.hovered() == middle_id()
+    let _ = slot.sh.set_cursor(if s.selected.held || (over && s.over is .None) { .Text } else { .Default })
+    if s.selected.held && s.selected.touch is .None && slot.session.scene.rect_of(talk_id()) is .Some(view)
+        && slot.session.scene.scroll_range_of(talk_id()) is .Some(range) {
+        let y = s.selected.y
+        let past = if y < view.y { y - view.y } else if y > view.y + view.h { y - view.y - view.h } else { 0.0 }
+        let at = slot.session.scene.scroll_of(talk_id())
+        let can = (past < 0.0 && at > 0.0) || (past > 0.0 && at < range.most)
+        let now = slot.session.scene.now_ns
+        if can {
+            let ms: f32 = if s.selected.scrolled_ns == 0 || now <= s.selected.scrolled_ns { 0.0 } else {
+                std.num.min((now - s.selected.scrolled_ns) / 1000000, 50).to_f64().to_f32()
+            }
+            s.scroll_to = .Some(at + std.num.clamp(past * DRAG_SPEED, -MOST_SPEED, MOST_SPEED) * ms / 1000.0)
+            s.selected.scrolled_ns = std.num.max(now, 1)
+            s.selected.touch = .Some(.Drag)
+            slot.session.invalidate()
+            r.wake_now()
+        } else { s.selected.scrolled_ns = 0 }
+    }
+    if s.selected.touch.is_some() {
+        let all = passages(s)
+        // The pointer past the edge means the line at the edge, not one that is out of sight.
+        let y = s.selected.y
+        if slot.session.scene.rect_of(talk_id()) is .Some(view) { y = std.num.clamp(y, view.y, view.y + view.h) }
+        if nearest(slot.session.scene, all, s.selected.x, y) is .Some(n) {
+            let at = n.place(all[n.passage].text) { text => host_width(slot.sh, text, n.font) }
+            s.touched(all, n.passage, at)
+        }
+        s.selected.touch = .None
+        slot.session.invalidate()
+        r.wake_now()
+    }
+    r.restore_slot(ix, move slot)
+}
+
+/// What a right click on selected text offers.
+priv fn selected_menu(s: State, k: Look, mut v: ui.View<Msg>) {
+    let x = std.num.max(std.num.min(s.selected.x, v.width() - 190.0), 0.0)
+    let y = std.num.max(std.num.min(s.selected.y, v.height() - 56.0), 0.0)
+    over(mut v, "selected", x, y, false, ui.Box { w: .Fixed(180.0), pad: ui.Insets.all(6.0) }, k, .None) { mut v =>
+        choice_row(mut v, 0, "copy", "Copy", "Ctrl+C", false, k, .Select(.Copy))
+    }
+}

@@ -351,10 +351,8 @@ priv fn shot(s: State, path: str, most_w: f32, most_h: f32, k: Look, mut v: ui.V
 /// A message that was sent: its pictures, its words and the names of its files.
 priv fn sent(s: State, text: str, pictures: Vec<str>, at: u64, find: Sought, k: Look,
     mut v: ui.View<Msg>) {
-    let (words, files) = split_files(text)
-    if words == ONLY_PICTURES && !pictures.is_empty() { words = "" }
-    let id = "message$at"
-    let long = agent.char_count(words) > SENT_SHOWN && !s.opened.contains(id)
+    let files = split_files(text).1
+    let (shown, long) = sent_words(s, text, pictures, at)
     v.col("sent", ui.Box { w: .Hug, gap: 6.0, align: .End }) { mut v =>
         if !pictures.is_empty() {
             v.row("pictures", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
@@ -364,17 +362,15 @@ priv fn sent(s: State, text: str, pictures: Vec<str>, at: u64, find: Sought, k: 
                 }
             }
         }
-        if !words.is_empty() {
+        if !shown.is_empty() {
             let st = v.style(ui.Style { radius: 16.0, bg: .Some(k.p.strong), pad: ui.Insets.xy(15.0, 9.0) })
             v.col("bubble", ui.Box { w: .Hug, max_w: 600.0, style: st }) { mut v =>
-                let shown = if long { "${agent.head(words, SENT_SHOWN)}…" } else { words }
-                if matches_in(shown, find.words).is_empty() { v.text_box("text", shown, .Hug, .Hug, k.body) } else {
-                    let here: Option<u64> = if find.part.is_some() { .Some(find.nth) } else { .None }
-                    found_text(s, marked(plain_text(shown), find.words, here).0, k, mut v)
-                }
+                // Beside the bubble is the button that goes back to before the message.
+                let room = std.num.min(column(s, v.width()).1 - 32.0, 600.0) - 30.0
+                plain(mut v, "text", shown, room, body_type(s, k.p.ink), k.p.strong, s, k, found_in(shown, find))
             }
         }
-        if long { push_button(mut v, "more", "Show all", .Quiet, k, .Toggle(id)) }
+        if long { push_button(mut v, "more", "Show all", .Quiet, k, .Toggle("message$at")) }
         for i in 0..files.len() {
             v.row_at("file", i, ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 icon(mut v, "icon", "file", 14.0, k.p.muted)
@@ -385,3 +381,11 @@ priv fn sent(s: State, text: str, pictures: Vec<str>, at: u64, find: Sought, k: 
 }
 
 const SENT_SHOWN: u64 = 6000
+
+/// The words of a sent message that are shown, and whether there are more.
+pub fn sent_words(s: State, text: str, pictures: Vec<str>, at: u64) -> (str, bool) {
+    let words = split_files(text).0
+    if words == ONLY_PICTURES && !pictures.is_empty() { return ("", false) }
+    let long = agent.char_count(words) > SENT_SHOWN && !s.opened.contains("message$at")
+    (if long { "${agent.head(words, SENT_SHOWN)}…" } else { words }, long)
+}

@@ -6,7 +6,11 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let root = v.style(ui.Style { bg: .Some(k.p.bg) })
     v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
         // An open menu keeps keys from what is under it, so there it declares them itself.
-        if s.over is .None { shortcuts(k, mut v); find_keys(s, mut v) }
+        if s.over is .None {
+            shortcuts(k, mut v)
+            find_keys(s, mut v)
+            if !s.selected.is_empty() { v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .Select(.Copy)) }
+        }
         v.row("app", ui.Box { h: .Fill }) { mut v =>
             if s.sidebar { sidebar(s, k, mut v) }
             v.col("main", ui.Box { h: .Fill }) { mut v =>
@@ -31,6 +35,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             .Back => back_dialog(s, k, mut v),
             .GitMenu => git_menu(s, k, mut v),
             .Row => row_menu(s, k, mut v),
+            .Selected => selected_menu(s, k, mut v),
             .Tools | .Scripts => tools_menu(s, k, mut v),
             .EditScripts => script_dialog(s, k, mut v),
         }
