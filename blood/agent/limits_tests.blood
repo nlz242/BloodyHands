@@ -4,6 +4,11 @@ test "how much each model can have in view" {
     assert known_window("gpt-6-astra") == 272000 && known_window("gw-gpt-6-astra") == 272000
     assert known_window("anthropic/claude-haiku-4-5@eu") == 200000
     assert known_window("unheard-of") == 0 && known_window("") == 0 && known_window("gpt-6-astra gpt-6-sol") == 0
+    // A model only named after another one is priced and sized as the one it follows (FreeHand #1401).
+    assert known_window("claude-mythos-5-2") == 1000000 && known_window("anthropic/claude-mythos-5-2@eu") == 1000000
+    let m = builtin_price("claude-mythos-5-2") ?? std.json.object().finish()
+    let f = builtin_price("claude-fable-5-2") ?? std.json.object().finish()
+    assert !m.encode().is_empty() && m.encode() == f.encode()
 }
 
 test "the efforts to offer depend on the service" {
