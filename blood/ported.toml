@@ -12,14 +12,15 @@
 upstream = "src/freehand/runtime/agent.py"
 blood = ["agent/loop.blood", "agent/model.blood", "agent/session.blood", "agent/errors.blood", "agent/pricing.blood",
          "agent/keepalive.blood"]
-commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
+commit = "eeda8ef22492ac080264a37db9ededbc2ee8ef7c"
 
 # The Responses, Chat Completions and Messages APIs. Every transcript is kept as Responses items, and other APIs get a
-# translation.
+# translation. A stream that ends with no message, or that reports an error after HTTP 200, is retried as a cut reply or
+# as a stream failure, as upstream's #542 and #549 do (#1401's table lives in agent/limits.blood and agent/pricing.blood).
 [[port]]
 upstream = "src/freehand/runtime/providers.py"
 blood = ["agent/responses.blood", "agent/chat.blood", "agent/claude.blood", "agent/steer.blood"]
-commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
+commit = "0bea13edcc7f35c8f197fec181a722447014d7d2"
 
 [[port]]
 upstream = "src/freehand/runtime/compaction.py"
@@ -56,7 +57,7 @@ commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 [[port]]
 upstream = "src/freehand/session.py"
 blood = ["app/store.blood", "app/context.blood", "app/skills.blood"]
-commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
+commit = "eeda8ef22492ac080264a37db9ededbc2ee8ef7c"
 
 # Saved keys, the ChatGPT sign-in and its renewal, Google Cloud's sign-in, and the list of models of a service. Google's
 # library is not used, so the metadata server of a Google machine and federated sign-ins are not ported.
@@ -229,10 +230,12 @@ upstream = "src/freehand/web/panels.js"
 blood = ["terminal/drawer.blood", "terminal/terminals.blood", "app/git_page.blood"]
 commit = "5737644506e735826a7aca205d56581cb40aaaeb"
 
+# The terminal's scrollbar takes no room from the size being fitted (#1485): ui.terminal draws an overlay scrollbar,
+# and the rows are fitted to the full width of the pane.
 [[port]]
 upstream = "src/freehand/web/panels.css"
 blood = ["terminal/drawer.blood"]
-commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
+commit = "7e03582689beb0a696d5d593b6a59aee8b68107b"
 
 [[port]]
 upstream = "src/freehand/runtime/imagefiles.py"
@@ -290,7 +293,7 @@ commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 [[port]]
 upstream = "src/freehand/session.py"
 blood = ["app/asides.blood"]
-commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
+commit = "eeda8ef22492ac080264a37db9ededbc2ee8ef7c"
 
 # Replies as rich text. Code is coloured by Blood's own `syntax` package, which knows fewer languages, and formulas are
 # written on one line of Unicode. Left out: the preview of a ```markdown block.
