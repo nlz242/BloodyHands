@@ -132,6 +132,8 @@ priv fn add_diff(f: FileDiff, most: u64, split: bool, at: ui.Id, mut out: Vec<Pa
             let half = lines.index(i).child(key)
             let .Some(n) = side else { out.push(Passage { id: half, text: "", hole: true }); continue }
             if f.lines[n].mark is .Gap { continue }
+            // A note is drawn once, beside the old version, so it is copied once too.
+            if f.lines[n].mark is .Note && key == "new" { continue }
             let gap = if first { "\n\n" } else { "\n" }
             out.push(Passage { id: half.child("text"), text: f.lines[n].text.clone(), gap })
             first = false

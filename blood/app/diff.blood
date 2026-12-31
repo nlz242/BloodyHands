@@ -2,7 +2,7 @@
 namespace bloodyhands
 
 @derive(Copy, Eq)
-pub enum Mark { Same, Added, Removed, Gap }
+pub enum Mark { Same, Added, Removed, Gap, Note }
 
 /// One line of a file, with its number in the old and the new version; 0 where it is not in one.
 pub struct DiffLine { pub mark: Mark, pub old: u64 = 0, pub new: u64 = 0, pub text: str = "" }
@@ -60,6 +60,13 @@ pub fn read_patch(patch: str) -> Vec<FileDiff> {
         if out.is_empty() { continue }
         let f = out[out.len() - 1].clone()
         let i = out.len() - 1
+        if line.starts_with("\\") {
+            // A "\ No newline at end of file" line speaks of the line above it. It is a note, so it takes no
+            // number, and the counts of the hunk are untouched by it.
+            let text = if line.len() > 2 { line[2..line.len()].clone() } else { "" }
+            out[i].lines.push(DiffLine { mark: .Note, text })
+            continue
+        }
         if old_left > 0 || new_left > 0 {
             let text = if line.is_empty() { "" } else { line[1..line.len()].clone() }
             if line.starts_with("+") {
@@ -70,7 +77,7 @@ pub fn read_patch(patch: str) -> Vec<FileDiff> {
                 out[i].lines.push(DiffLine { mark: .Removed, old, text })
                 old += 1
                 old_left -= std.num.min(old_left, 1)
-            } else if !line.starts_with("\\") {
+            } else {
                 out[i].lines.push(DiffLine { mark: .Same, old, new, text })
                 old += 1
                 new += 1
@@ -98,7 +105,7 @@ pub fn read_patch(patch: str) -> Vec<FileDiff> {
 pub fn first_change(f: FileDiff) -> u64 {
     let last = 1u64
     for l in f.lines {
-        match l.mark { .Added => return l.new, .Removed => return last, .Same => last = l.new, .Gap => () }
+        match l.mark { .Added => return l.new, .Removed => return last, .Same => last = l.new, .Gap | .Note => () }
     }
     0
 }
@@ -108,7 +115,7 @@ pub fn paired(lines: Vec<DiffLine>) -> Vec<(Option<u64>, Option<u64>)> {
     let out: Vec<(Option<u64>, Option<u64>)> = []
     let i = 0u64
     while i < lines.len() {
-        if lines[i].mark is .Same | .Gap { out.push((.Some(i), .Some(i))); i += 1; continue }
+        if lines[i].mark is .Same | .Gap | .Note { out.push((.Some(i), .Some(i))); i += 1; continue }
         let gone = i
         while i < lines.len() && lines[i].mark is .Removed { i += 1 }
         let came = i
@@ -131,8 +138,11 @@ pub fn diff_lines(f: FileDiff, most: u64, room: f32, s: State, k: Look, mut v: u
         v.text("none", k.say(if f.note.is_empty() { "No textual difference." } else { f.note }), k.t12_muted)
         return
     }
-    let last = f.lines[f.lines.len() - 1]
-    let widest = std.num.max(last.old, last.new)
+    let widest = 0u64
+    for l in f.lines {
+        if l.mark is .Note { continue }
+        widest = std.num.max(widest, std.num.max(l.old, l.new))
+    }
     let digits = "$widest".len()
     let (green, red) = (ui.Color.over_srgb(k.p.codebg, k.p.ok, 0.13), ui.Color.over_srgb(k.p.codebg, k.p.red, 0.13))
     let pad = ui.Insets.xy(6.0, 0.0)
@@ -162,8 +172,10 @@ pub fn diff_lines(f: FileDiff, most: u64, room: f32, s: State, k: Look, mut v: u
             for i in 0..pairs.len() {
                 v.row_ix(i, ui.Box {}) { mut v =>
                     diff_side(f, pairs[i].0, "old", d, s, k, mut v)
-                    v.rect("middle", ui.Box { w: .Fixed(1.0), h: .Fill, style: middle })
-                    diff_side(f, pairs[i].1, "new", d, s, k, mut v)
+                    if !note_line(f, pairs[i].0) {
+                        v.rect("middle", ui.Box { w: .Fixed(1.0), h: .Fill, style: middle })
+                        diff_side(f, pairs[i].1, "new", d, s, k, mut v)
+                    }
                 }
             }
         } else {
@@ -179,6 +191,12 @@ pub fn diff_lines(f: FileDiff, most: u64, room: f32, s: State, k: Look, mut v: u
     }
 }
 
+/// Whether the line `at` points to is a note, such as "\ No newline at end of file".
+priv fn note_line(f: FileDiff, at: Option<u64>) -> bool {
+    let .Some(i) = at else { return false }
+    f.lines[i].mark is .Note
+}
+
 /// One half of a line in two columns, which is empty where the other version has nothing there.
 priv fn diff_side(f: FileDiff, at: Option<u64>, key: str, d: DiffLook, s: State, k: Look, mut v: ui.View<Msg>) {
     let .Some(i) = at else { v.row(key, ui.Box { h: .Fill, style: d.none }) { _v => () }; return }
@@ -187,19 +205,21 @@ priv fn diff_side(f: FileDiff, at: Option<u64>, key: str, d: DiffLook, s: State,
 }
 
 priv fn diff_row(mut v: ui.View<Msg>, key: str, path: str, l: DiffLine, number: u64, d: DiffLook, s: State, k: Look) {
-    let st = match l.mark { .Added => d.added, .Removed => d.removed, .Same | .Gap => d.same }
+    let st = match l.mark { .Added => d.added, .Removed => d.removed, .Same | .Gap | .Note => d.same }
     // In two columns the shorter half fills the height of the other.
     let h: ui.Sizing = if key.starts_with("line-") { .Hug } else { .Fill }
     v.row(key, ui.Box { h, gap: 8.0, style: st }) { mut v =>
         if l.mark is .Gap { v.text_box("gap", "⋯", .Hug, .Fixed(18.0), k.t12_faint); return }
+        // A note has no number and no sign: it speaks of the line above it, and clicking it comments on nothing.
+        if l.mark is .Note { v.text_box("note", l.text, .Hug, .Fixed(18.0), k.t12_faint); return }
         v.row("number", ui.Box { w: .Fixed(d.gutter), style: d.press }) { mut v =>
             v.on_click(.Review(.Comment { path: path.clone(), line: number, quote: l.text.clone() }))
             v.describe_label(k.say("Comment on line $number"))
             v.text_box("text", "$number", .Fill, .Fixed(18.0), d.right)
         }
-        let sign = match l.mark { .Added => "+", .Removed => "−", .Same | .Gap => " " }
+        let sign = match l.mark { .Added => "+", .Removed => "−", .Same | .Gap | .Note => " " }
         v.text_box("sign", sign, .Fixed(8.0), .Fixed(18.0), k.t11_mono)
-        let under = match l.mark { .Added => d.green, .Removed => d.red, .Same | .Gap => k.p.codebg }
+        let under = match l.mark { .Added => d.green, .Removed => d.red, .Same | .Gap | .Note => k.p.codebg }
         plain(mut v, "text", l.text, d.room, code_type(k), under, s, k)
     }
 }
