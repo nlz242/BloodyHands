@@ -1,9 +1,9 @@
 name: CI
 
+# FreeHand's own checks. Nothing in this repository starts them any more: a pull request is checked by the
+# BloodyHands workflow, which builds the port on Linux and Windows and compares it with the Python version.
+# A release workflow still calls this file, and that is the only way it runs.
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_call:
 
 permissions:
