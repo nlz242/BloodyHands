@@ -281,35 +281,103 @@ pub fn attach(mut s: State, paths: Vec<str>) needs { std.sys.Fs } {
 
 const CHIP_H: f32 = 52.0
 const QUEUED_H: f32 = 32.0
-/// More waiting messages than this are only counted.
-const QUEUED_SHOWN: u64 = 4
+
+/// The messages that wait, the ones for the next step first, as FreeHand's outbox lists them.
+priv fn waiting_rows(s: State) -> Vec<agent.Waiting> {
+    let out: Vec<agent.Waiting> = []
+    for m in s.waiting { if !m.after { out.push(m.clone()) } }
+    for m in s.waiting { if m.after { out.push(m.clone()) } }
+    out
+}
+
+/// How many of the waiting messages are drawn: the next one, and the rest once they are asked for.
+priv fn queued_shown(s: State) -> u64 {
+    if s.waiting.len() <= 1 || s.opened.contains("queue") { s.waiting.len() } else { 1 }
+}
 
 /// The height of the row of attachments, and of the messages that wait.
 pub fn State.extra_height(s: State) -> f32 {
-    let n = if s.waiting.len() > QUEUED_SHOWN { QUEUED_SHOWN + 1 } else { s.waiting.len() }
+    let n = queued_shown(s)
     (if s.attached.is_empty() { 0.0 } else { CHIP_H + 8.0 }) + n.to_f32() * QUEUED_H
 }
 
-/// The messages that the model has not read yet, above the box.
+/// The messages that the model has not read yet, above the box. The next one is drawn, and the rest behind its
+/// button; a row names the model and the effort of its turn only where they change from the row before it, which
+/// is how FreeHand's outbox shows them (#1013, #1189).
 priv fn queued(s: State, k: Look, mut v: ui.View<Msg>) {
-    for i in 0..s.waiting.len() {
-        if i == QUEUED_SHOWN {
-            v.row("others", ui.Box { h: .Fixed(QUEUED_H), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-                v.text_box("n", k.say("${s.waiting.len() - i} more"), .Hug, .Hug, k.t12_faint)
-            }
-            return
-        }
-        let m = s.waiting[i]
+    let rows = waiting_rows(s)
+    if rows.is_empty() { return }
+    let all = rows.len()
+    let shown = queued_shown(s)
+    let open = s.opened.contains("queue")
+    // What the row before names: the first is compared with the conversation's own choice.
+    let on = s.active()
+    let model = on.model.clone()
+    let effort = on.effort.clone()
+    for i in 0..shown {
+        let m = rows[i]
         let (words, files) = split_files(m.text)
         let first = words.trim().lines()
         let line = if first.is_empty() { std.text.join([f.name.clone() for f in files], ", ") } else {
             first[0].clone()
         }
+        let levels: Vec<str> = if m.model.is_empty() { [] } else { queue_levels(s, m) }
+        let named = !m.model.is_empty() && m.model != model
+        let level = if m.effort.is_empty() || levels.is_empty() { "" } else { agent.fit_effort(m.effort, levels) }
+        let kept = !level.is_empty() && (level != effort || named)
+        if named { model = m.model.clone() }
+        if !level.is_empty() { effort = m.effort.clone() }
         let b = ui.Box { h: .Fixed(QUEUED_H), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }
         v.row_at("queued", i, b) { mut v =>
-            v.text_box("how", k.say(if m.after { "After this turn" } else { "Next step" }), .Hug, .Hug, k.t12_faint)
+            if i == 0 {
+                v.row("lead", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+                    icon(mut v, "lead", "clock", 14.0, k.p.ink)
+                    v.text_box("t", k.say("Up next"), .Hug, .Hug, k.t13_strong)
+                }
+            } else {
+                v.text_box("n", "${i + 1}", .Hug, .Hug, k.t12_faint)
+            }
+            if named {
+                v.row("model", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+                    model_logo(s, mut v, m.model)
+                    v.text_box("t", model_label(m.model), .Hug, .Hug, k.t12)
+                }
+            }
+            if kept {
+                let st = v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(3.0, 7.0), hover_bg: .Some(k.p.hover) })
+                v.row("effort", ui.Box { gap: 4.0, align: .Center, style: st }) { mut v =>
+                    v.on_click(.QueueEffMenu { id: m.id.clone() })
+                    v.describe_label(k.say("Reasoning effort"))
+                    v.text_box("t", k.say(effort_name(level, levels)), .Hug, .Hug, k.t12)
+                    icon(mut v, "open", "down", 11.0, k.p.muted)
+                }
+            }
             one_line(mut v, "text", line, k.t13_muted)
-            push_button(mut v, "back", "Take back", .Quiet, k, .TakeBack(m.id.clone()))
+            icon_button(mut v, "back", "takeback", 28.0, "Take back", false, k, .TakeBack(m.id.clone()))
+            if i == 0 && all > 1 {
+                push_button(mut v, "more", if open { "Show less" } else { "${all - 1} more" }, .Quiet, k,
+                    .Toggle("queue"))
+            }
+        }
+    }
+}
+
+/// The efforts one waiting message can be given, to choose from beside its row (FreeHand #1189).
+pub fn queue_effort_menu(s: State, k: Look, mut v: ui.View<Msg>) {
+    let m = agent.Waiting {}
+    let found = false
+    for x in s.waiting { if x.id == s.queue_id { m = x.clone(); found = true } }
+    if !found { return }
+    let levels = queue_levels(s, m)
+    let current = agent.fit_effort(m.effort, levels)
+    let (left, wide) = column(s, v.width())
+    let b = ui.Box { w: .Fixed(212.0), pad: ui.Insets.all(6.0) }
+    over(mut v, "queue-effort", left + wide - 272.0, s.dock_height(v.height()) + 84.0 + s.extra_height(), true, b, k,
+        .None) { mut v =>
+        for i in 0..levels.len() {
+            let level = levels[i].clone()
+            choice_row(mut v, i, "", effort_name(level, levels), "", level == current, k,
+                .QueueEffort { id: m.id.clone(), effort: level.clone() })
         }
     }
 }
