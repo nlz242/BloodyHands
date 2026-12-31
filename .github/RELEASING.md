@@ -7,8 +7,8 @@ The notes give the exact FreeHand commit, which is the `commit` in [`blood/porte
 
 > [!CAUTION]
 > **Do not push a release tag, and do not create the release from your own computer.** FreeHand's `release.yml` starts
-> on every pushed tag that begins with `v`: it runs FreeHand's whole CI and then a job that publishes to PyPI. A release
-> made inside GitHub Actions with the workflow's own token starts no other workflow, so ours are made that way.
+> on every pushed tag that begins with `v`: it checks that the tag matches the version and then publishes to PyPI. A
+> release made inside GitHub Actions with the workflow's own token starts no other workflow, so ours are made that way.
 
 ## Steps
 

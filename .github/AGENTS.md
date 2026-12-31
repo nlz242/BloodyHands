@@ -14,7 +14,9 @@ model API in a test, no credentials in logs or fixtures, and no change to what t
 
 1. **Never edit FreeHand's files.** The port must take FreeHand's updates often, and that only stays easy while its
    files are untouched. Ours are `blood/`, and in `.github/`: `README.md`, `AGENTS.md`, `RELEASING.md` and
-   `workflows/bloodyhands.yml`. If FreeHand's code seems wrong, port it as it is and say so.
+   `workflows/bloodyhands.yml`. One change of ours sits inside FreeHand's files: the `on:` block of
+   `workflows/ci.yml`, whose checks no longer start on their own. Keep that block as small as it is, so that
+   FreeHand's updates merge. If FreeHand's code seems wrong, port it as it is and say so.
 2. **Python is the specification.** Read the original before you port or fix anything, and match what it does, its
    mistakes included. Write a difference made on purpose into `blood/ported.toml`, next to the file it concerns.
 3. **Branch from `blood`, and open pull requests into `blood`.** `main` is a copy of FreeHand's `main` and takes no work
@@ -141,9 +143,11 @@ workflow then builds and tests on Linux and Windows.
 
 - Keep FreeHand's [template](PULL_REQUEST_TEMPLATE.md), and write "N/A" where a line is about the Python code. Attach a
   picture when the window changes.
-- The `linux` and `windows` jobs of the BloodyHands workflow are the ones that count. FreeHand's own checks also run,
-  and some fail for reasons that are not ours, such as `desktop-dependencies` (npm advisories in `desktop/`). Read a
-  failure before you put it down to that.
+- Only the BloodyHands workflow runs for a pull request. Its `linux` and `windows` jobs build the app, run `blood test`,
+  compare it with the Python version, and check the workflow files themselves; those are the checks that count.
+- FreeHand's `CI` workflow starts only when someone runs it from the Actions tab. No pull request, push or release
+  starts it, so its jobs (macOS included) never wait on a change of ours; run it before merging an update from
+  FreeHand when the Python code needs checking. `tests/test_port_ci.py` keeps that routing in place.
 - Update "What works" and the known gaps in [`README.md`](README.md) when a feature arrives, and `ported.toml` when more
   of a FreeHand file is ported.
 - Pin every action in a workflow to a full commit, as FreeHand's checks ask.

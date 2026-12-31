@@ -26,13 +26,12 @@ def job(source, name):
 
 
 @pytest.mark.parametrize("workflow,publisher", [("release.yml", "pypi"), ("desktop-release.yml", "package")])
-def test_publishers_require_the_shared_checks_on_the_release_ref(workflow, publisher):
+def test_publishers_run_without_freehands_checks_and_never_another_revision(workflow, publisher):
+    # FreeHand's suite tests the Python code this repository only reads. The port is checked by its own workflow.
     source = (WORKFLOWS / workflow).read_text()
-    checks = job(source, "checks")
-    assert checks.strip() == "uses: ./.github/workflows/ci.yml"
+    assert "workflows/ci.yml" not in source
     publishing = job(source, publisher)
-    assert "    needs: checks\n" in publishing
-    assert not re.search(r"^    (if|continue-on-error):", publishing, re.MULTILINE)
+    assert not re.search(r"^    (if|continue-on-error|needs):", publishing, re.MULTILINE)
     assert "ref:" not in source
 
 
@@ -161,7 +160,6 @@ def test_one_required_result_checks_skips_and_failures_without_skipping_the_work
 def test_packaging_uses_validated_sources_and_smoke_tests_the_native_bundle_instead_of_repeating_pytest():
     source = (WORKFLOWS / "desktop-release.yml").read_text()
     package = job(source, "package")
-    assert "needs: checks" in package
     assert "pytest" not in package and "pyflakes" not in package
     for command in ("npm_audit.py", "npm run test:build-deps", "npm run bundle:cli", "npx electron-builder"):
         assert command in package
@@ -183,7 +181,7 @@ def test_desktop_publishing_joins_all_platforms_and_never_lets_builders_upload()
     assert "options: [preview, stable]" in source and "default: preview" in source
     assert "group: desktop-release" in source and "cancel-in-progress: false" in source
     publishing = job(source, "publish")
-    assert "needs: [checks, package]" in publishing
+    assert "needs: [package]" in publishing
     assert "if: inputs.publish" in publishing
     assert "always()" not in publishing and "continue-on-error" not in source
     assert "merge-multiple: true" not in publishing

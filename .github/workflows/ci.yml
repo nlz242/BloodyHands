@@ -1,9 +1,10 @@
 name: CI
 
+# FreeHand's own checks. Nothing starts them by itself: a pull request is checked by the BloodyHands workflow,
+# which builds the port on Linux and Windows and compares it with the Python version. Run this one from the Actions
+# tab when the Python code needs them, for instance before merging an update from FreeHand.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
   workflow_call:
 
 permissions:
