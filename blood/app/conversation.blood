@@ -7,8 +7,8 @@ const LOOKED: str = "The model looked at"
 
 pub enum Entry {
     /// `pictures` are the paths of the session's copies. `n` counts the messages that began a turn; one that was added
-    /// to a turn under way has none.
-    User { text: str, pictures: Vec<str> = [], n: Option<u64> = .None }
+    /// to a turn under way has none. `at` is the time of day it was sent, "" for an older record without one.
+    User { text: str, pictures: Vec<str> = [], n: Option<u64> = .None, at: str = "" }
     /// The files that a turn changed, from its checkpoint to its end.
     Changed { files: Vec<gitflow.FileChange>, commit: str, to: str }
     /// `at` is the time of day, for the last reply of a turn.
@@ -101,7 +101,8 @@ pub fn entries(dir: str, journal: str, working: bool) -> Vec<Entry>
                     continue
                 }
                 out.push(.User { text: without_context(agent.field(r, "text")), n,
-                    pictures: [agent.picture_path(dir, x) for x in names] })
+                    pictures: [agent.picture_path(dir, x) for x in names],
+                    at: if ts > 0.0 { time_of_day(ts) } else { "" } })
             },
             "rewind" => {
                 close(mut out, mut open)

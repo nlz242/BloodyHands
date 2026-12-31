@@ -113,14 +113,17 @@ upstream = "src/freehand/model-icons.json"
 blood = ["providers/brand_data.blood"]
 commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
-# The window's look: colours, sizes, icons, layout and the names of its pages.
+# The window's look: colours, sizes, icons, layout and the names of its pages. Not ported: a code block's Copy button
+# staying in view while the block scrolls (#1392) — the toolkit has no pinned child of a scroll, and the bar scrolls
+# with the code.
 [[port]]
 upstream = "src/freehand/web/app.css"
 blood = ["app/theme.blood", "app/view.blood", "app/chat.blood", "app/menus.blood", "app/settings.blood",
          "app/scroll_bar.blood"]
-commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
+commit = "c40513b32c72732ad2eed269481d1fde56ca4344"
 
-# Not ported: looking for new releases, downloading them and starting again, as BloodyHands publishes none.
+# Not ported: looking for new releases, downloading them and starting again, as BloodyHands publishes none. The send
+# time of a message is shown always, not only on hover (#1003), as the interface has no hover-revealed parts.
 [[port]]
 upstream = "src/freehand/web/app.js"
 blood = [
@@ -129,7 +132,7 @@ blood = [
     "app/usage.blood", "app/keys.blood", "app/notify.blood", "app/links.blood", "app/pasted.blood",
     "app/select.blood", "app/panel_text.blood",
 ]
-commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
+commit = "f78756d536d569fca54396898b9d52750f2e73aa"
 
 # The Models, Workspaces and About pages. A model's own settings are
 # edited one model at a time, and its limits are not filled in from the catalog: the conversation finds them by itself
@@ -138,7 +141,7 @@ commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 upstream = "src/freehand/web/workbench.js"
 blood = ["app/connections.blood", "app/picks.blood", "app/logos.blood", "app/storage.blood", "app/about.blood",
          "app/network.blood"]
-commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
+commit = "f78756d536d569fca54396898b9d52750f2e73aa"
 
 [[port]]
 upstream = "src/freehand/web/workbench.css"
@@ -198,7 +201,7 @@ commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 [[port]]
 upstream = "src/freehand/workbench.py"
 blood = ["git/actions.blood", "git/status.blood", "app/storage.blood", "app/about.blood"]
-commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
+commit = "e637897c85a2922f6b095099ce8dcfb66ba09d53"
 
 # The terminal. Blood's own libraries (pty, vt and ui.terminal) stand in for winpty.py and for most of terminal.js;
 # what is ours follows upstream's rules, limits, colours and keys.
@@ -212,16 +215,19 @@ upstream = "src/freehand/winpty.py"
 blood = ["terminal/shells.blood"]
 commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 
+# The screen's rules — the cursor, wrapping, and reflow on a resize — live in the vt package, whose page-based
+# screen already keeps saved cursors, pending wraps and clipped output across a resize. What we port is the keys,
+# the rules, the limits and the colours.
 [[port]]
 upstream = "src/freehand/web/terminal.js"
 blood = ["terminal/keys.blood", "terminal/terminals.blood"]
-commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
+commit = "709d50a2e3e445a5ffe2912a3945b27f80243a77"
 
 # The terminal drawer, the Git action and its menu. Project scripts are not in it.
 [[port]]
 upstream = "src/freehand/web/panels.js"
 blood = ["terminal/drawer.blood", "terminal/terminals.blood", "app/git_page.blood"]
-commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
+commit = "5737644506e735826a7aca205d56581cb40aaaeb"
 
 [[port]]
 upstream = "src/freehand/web/panels.css"
@@ -242,19 +248,19 @@ commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 [[port]]
 upstream = "src/freehand/control.py"
 blood = ["agent/inbox.blood"]
-commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
+commit = "9a51ef60db4139d41aed05ed8125a37c19688023"
 
 # Undo, going back to a message and the record of what a turn changed. Branching is in app/manage.blood.
 [[port]]
 upstream = "src/freehand/control.py"
 blood = ["app/jobs.blood", "app/turns.blood"]
-commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
+commit = "9a51ef60db4139d41aed05ed8125a37c19688023"
 
 # Its Git page, with the commit messages that are not used yet.
 [[port]]
 upstream = "src/freehand/web/workbench.js"
 blood = ["app/git_page.blood", "app/commit_drafts.blood"]
-commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
+commit = "f78756d536d569fca54396898b9d52750f2e73aa"
 
 # As Markdown and as a web page.
 [[port]]
@@ -291,24 +297,24 @@ commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 [[port]]
 upstream = "src/freehand/web/md.js"
 blood = ["app/markdown.blood", "app/formulas.blood"]
-commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
+commit = "956e950c8d57ba74f6e264f6eb82c8dedaa77a4d"
 
 # The header's menu, scripts of projects and their editor.
 [[port]]
 upstream = "src/freehand/web/panels.js"
 blood = ["app/tools.blood", "app/panel.blood"]
-commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
+commit = "5737644506e735826a7aca205d56581cb40aaaeb"
 
 # The Preview page. Upstream shows a site in a frame of its own page; here a browser without a window draws it.
 [[port]]
 upstream = "src/freehand/web/workbench.js"
 blood = ["preview/site.blood", "preview/browser.blood", "app/web.blood"]
-commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
+commit = "f78756d536d569fca54396898b9d52750f2e73aa"
 
 [[port]]
 upstream = "src/freehand/web/app.js"
 blood = ["app/find.blood"]
-commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
+commit = "f78756d536d569fca54396898b9d52750f2e73aa"
 
 [[port]]
 upstream = "src/freehand/session_search.py"
@@ -320,18 +326,18 @@ commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
 [[port]]
 upstream = "src/freehand/server.py"
 blood = ["app/links.blood"]
-commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
+commit = "9a51ef60db4139d41aed05ed8125a37c19688023"
 
 # The texts of the interface. words/build.py takes the translations from the catalogs, so run it after an update. Only
 # French has all of this app's own texts (words/own); other languages show those in English.
 [[port]]
 upstream = "src/freehand/web/i18n.js"
 blood = ["words/words.blood", "words/build.py", "app/language.blood"]
-commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
+commit = "6e9cf3db0b8fd8aa99058d6d9e4c1b4bc7cf46c6"
 
 # Drafts that outlive the app, back to the latest reply, the branch below the box, and copying a workspace to a project.
 # Moving its files, which empties the workspace, is not ported.
 [[port]]
 upstream = "src/freehand/workbench.py"
 blood = ["app/keep.blood"]
-commit = "8b7d30c6de336daa043fc203f3238b60e95a489d"
+commit = "e637897c85a2922f6b095099ce8dcfb66ba09d53"

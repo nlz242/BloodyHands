@@ -4,7 +4,8 @@ namespace bloodyhands
 
 /// What is open on top of the conversation.
 @derive(Copy, Eq)
-pub enum Over { None, Search, Models, Places, Menu, Settings, Trust, Ask, Back, GitMenu, Row, Tools, Scripts, EditScripts, Selected }
+pub enum Over { None, Search, Models, Places, Menu, Settings, Trust, Ask, Back, GitMenu, Row, Tools, Scripts,
+    EditScripts, Selected, QueueEffMenu }
 
 @derive(Copy, Eq)
 pub enum Section {
@@ -38,6 +39,10 @@ pub enum Msg {
     SendAfter
     /// Takes back a message that the model has not read.
     TakeBack(str)
+    /// Gives a message that waits for after the turn another effort of its model.
+    QueueEffort { id: str, effort: str }
+    /// Opens the effort choice of one waiting message.
+    QueueEffMenu { id: str }
     ChooseFiles
     Detach(u64)
     Stop
@@ -145,6 +150,7 @@ pub enum Task {
     /// Leaves the message for the model at work: for its next step, or `after` the turn.
     Leave { message: str, after: bool }
     TakeBack(str)
+    QueueEffort { id: str, effort: str }
     ChooseFiles
     /// Takes files or a picture from the clipboard.
     PasteFiles
@@ -325,6 +331,8 @@ pub struct State {
     pub choosing: bool = false,
     /// The commands whose output is shown.
     pub opened: Vec<str> = [],
+    /// The waiting message whose effort is being chosen.
+    pub queue_id: str = "",
     pub shown: u64 = PAGE,
     pub todo: Vec<Task> = [],
     /// Keep the end of the conversation in view as it grows.
@@ -564,6 +572,14 @@ priv fn State.follow_up(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .TakeBack(id) => {
             s.todo.push(.TakeBack(id))
             cmds.focus(draft_id())
+        },
+        .QueueEffMenu { id } => {
+            s.queue_id = id
+            s.over = .QueueEffMenu
+        },
+        .QueueEffort { id, effort } => {
+            s.todo.push(.QueueEffort { id, effort })
+            if s.over is .QueueEffMenu { s.over = .None }
         },
         .ChooseFiles => s.todo.push(.ChooseFiles),
         .Detach(i) => {

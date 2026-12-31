@@ -229,6 +229,25 @@ test "patches of files and commits" {
     }
 }
 
+test "patches name files as they are, whatever letters they have" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("flow")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let work = place(t, "work")?
+        repo(work)?
+        put(work, "привет.txt", "one\n")?
+        let _ = sh(work, ["add", "."])?
+        put(work, "привет.txt", "two\n")?
+        // Git would quote the name in a header (a\320\277...) unless asked not to.
+        let shown = file_patch(work, "привет.txt", false, false)?
+        assert shown.patch.contains("--- a/привет.txt") && shown.patch.contains("+++ b/привет.txt")
+        let _ = sh(work, ["commit", "-qam", "change"])?
+        let id = git_status(work)?.log[0].id
+        let commit = commit_patch(work, id)?
+        assert commit.patch.contains("b/привет.txt")
+    }
+}
+
 test "looking at a repository runs nothing that its configuration names" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("flow")?

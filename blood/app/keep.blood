@@ -4,6 +4,39 @@ namespace bloodyhands
 
 // ---- messages that are not sent yet
 
+/// One message that is being written, as it is saved.
+priv fn draft_json(d: Draft) -> std.json.Value {
+    let files: Vec<std.json.Value> = []
+    for x in d.attached {
+        let f = std.json.object().finish()
+        agent.put(mut f, "name", agent.text(x.name))
+        agent.put(mut f, "kind", agent.text(match x.kind { .Picture => "picture", .Text => "text", .Local => "local" }))
+        agent.put(mut f, "path", agent.text(x.path))
+        agent.put(mut f, "text", agent.text(x.text))
+        files.push(f)
+    }
+    let v = std.json.object().finish()
+    agent.put(mut v, "id", agent.text(d.id))
+    agent.put(mut v, "text", agent.text(d.text))
+    agent.put(mut v, "attached", agent.list(files))
+    v
+}
+
+/// A saved message, with the files that are there.
+priv fn draft_of(v: std.json.Value) -> Draft needs { std.sys.Fs } {
+    let files: Vec<Attached> = []
+    for x in agent.elements(agent.child(v, "attached")) {
+        let kind: AttachedKind = match agent.field(x, "kind") { "picture" => .Picture, "text" => .Text, _ => .Local }
+        let path = agent.field(x, "path")
+        // A text file's words are in the message already.
+        let there = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+        if there || kind is .Text {
+            files.push(Attached { name: agent.field(x, "name"), kind, path, text: agent.field(x, "text") })
+        }
+    }
+    Draft { id: agent.field(v, "id"), text: agent.field(v, "text"), attached: files }
+}
+
 /// Every message that is being written, with its conversation.
 priv fn unsent(s: State) -> std.json.Value {
     let all = [d.clone() for d in s.drafts if d.id != s.current]
@@ -11,22 +44,63 @@ priv fn unsent(s: State) -> std.json.Value {
     let out: Vec<std.json.Value> = []
     for d in all {
         if d.text.is_empty() && d.attached.is_empty() { continue }
-        let files: Vec<std.json.Value> = []
-        for x in d.attached {
-            let f = std.json.object().finish()
-            agent.put(mut f, "name", agent.text(x.name))
-            agent.put(mut f, "kind", agent.text(match x.kind { .Picture => "picture", .Text => "text", .Local => "local" }))
-            agent.put(mut f, "path", agent.text(x.path))
-            agent.put(mut f, "text", agent.text(x.text))
-            files.push(f)
-        }
-        let v = std.json.object().finish()
-        agent.put(mut v, "id", agent.text(d.id))
-        agent.put(mut v, "text", agent.text(d.text))
-        agent.put(mut v, "attached", agent.list(files))
-        out.push(v)
+        out.push(draft_json(d))
     }
     agent.list(out)
+}
+
+/// The entries of a drafts file.
+priv fn draft_entries(raw: str) -> Vec<std.json.Value> {
+    agent.elements(std.json.Value.parse(raw) ?? .Null)
+}
+
+priv fn entry_for(all: Vec<std.json.Value>, id: str) -> Option<std.json.Value> {
+    for x in all { if agent.field(x, "id") == id { return .Some(x.clone()) } }
+    .None
+}
+
+/// What another window wrote to a draft this window has not touched stays; the rest is this window's. This keeps a
+/// draft from being written back over what another window saved (FreeHand #1123).
+priv fn keep_written(move memory: Vec<std.json.Value>, disk: str, window: str) -> Vec<std.json.Value> {
+    if disk.is_empty() { return memory }
+    let was = draft_entries(window)
+    let now = draft_entries(disk)
+    let out: Vec<std.json.Value> = []
+    for m in memory {
+        let id = agent.field(m, "id")
+        let .Some(w) = entry_for(was, id) else { out.push(m.clone()); continue }
+        if w.encode() != m.encode() { out.push(m.clone()); continue }
+        let .Some(t) = entry_for(now, id) else { continue }
+        if t.encode() == w.encode() { out.push(m.clone()) } else { out.push(t) }
+    }
+    out
+}
+
+/// The draft of a conversation, with what another window wrote to it when this window has not touched it.
+priv fn taken(move d: Draft, disk: Vec<std.json.Value>, was: Vec<std.json.Value>) -> Draft needs { std.sys.Fs } {
+    let .Some(w) = entry_for(was, d.id) else { return d }
+    if w.encode() != draft_json(d).encode() { return d }
+    let .Some(now) = entry_for(disk, d.id) else { return d }
+    if now.encode() == w.encode() { return d }
+    draft_of(now)
+}
+
+/// Shows what another window wrote to the drafts of the conversations this window has not touched (FreeHand #1123).
+pub fn State.take_written(mut s: State) needs { std.sys.Fs } {
+    let path = agent.native("${s.home}/drafts.json")
+    let raw = agent.read_optional(path) catch { std.sys.IoError { .. } => .None } ?? ""
+    if raw.is_empty() || raw == s.saved { return }
+    let disk = draft_entries(raw)
+    let was = draft_entries(s.saved)
+    let out: Vec<Draft> = []
+    for d in s.drafts.clone() { if d.id != s.current { out.push(taken(d.clone(), disk, was)) } }
+    let mine = Draft { id: s.current.clone(), text: s.draft.text.clone(), attached: s.attached.clone() }
+    let now = taken(mine.clone(), disk, was)
+    if draft_json(now).encode() != draft_json(mine).encode() {
+        s.draft.set(now.text)
+        s.attached = now.attached.clone()
+    }
+    s.drafts = out
 }
 
 /// Saves the messages that are not sent yet. The window's timer calls this, so that not each key writes a file.
@@ -35,6 +109,10 @@ pub fn save_drafts(mut s: State) needs { std.sys.Fs } fails { std.sys.IoError } 
     save_notes(mut s)?
     let path = agent.native("${s.home}/drafts.json")
     let all = unsent(s)
+    // A draft this window has not touched keeps what another window wrote to it (FreeHand #1123).
+    let disk = agent.read_optional(path) catch { std.sys.IoError { .. } => .None } ?? ""
+    let kept = keep_written(agent.elements(all), disk, s.saved)
+    let all = agent.list(kept)
     let raw = all.encode()
     if raw == s.saved { return }
     if agent.elements(all).is_empty() { forget(path)? } else { let _ = agent.write_json(path, all)? }
@@ -47,17 +125,7 @@ pub fn load_drafts(mut s: State) needs { std.sys.Fs } {
     for v in agent.elements(json_at(agent.native("${s.home}/drafts.json"))) {
         let id = agent.field(v, "id")
         if !id.is_empty() && s.session(id).is_none() { continue }
-        let files: Vec<Attached> = []
-        for x in agent.elements(agent.child(v, "attached")) {
-            let kind: AttachedKind = match agent.field(x, "kind") { "picture" => .Picture, "text" => .Text, _ => .Local }
-            let path = agent.field(x, "path")
-            // A text file's words are in the message already.
-            let there = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
-            if there || kind is .Text {
-                files.push(Attached { name: agent.field(x, "name"), kind, path, text: agent.field(x, "text") })
-            }
-        }
-        s.drafts.push(Draft { id, text: agent.field(v, "text"), attached: files })
+        s.drafts.push(draft_of(v))
     }
     for d in s.drafts.clone() {
         if d.id != s.current { continue }

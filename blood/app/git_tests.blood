@@ -44,8 +44,10 @@ Binary files a/p.png and b/p.png differ
     let f = read_patch(patch)
     assert [x.path.clone() for x in f] == ["one two.sql", "gone.txt", "p.png"]
     let marks = [l.mark for l in f[0].lines]
-    assert marks == [Mark.Same, Mark.Removed, Mark.Added, Mark.Gap, Mark.Same, Mark.Added]
+    assert marks == [Mark.Same, Mark.Removed, Mark.Added, Mark.Gap, Mark.Same, Mark.Added, Mark.Note]
     assert f[0].lines[1].text == "-- a comment" && f[0].lines[1].old == 2
+    // The marker speaks of the line above it: a note with no number of its own.
+    assert f[0].lines[6].text == "No newline at end of file" && f[0].lines[6].new == 0
     assert f[0].lines[5].new == 10 && f[1].lines.len() == 1 && f[2].note == "Binary file"
 }
 

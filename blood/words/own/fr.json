@@ -545,5 +545,8 @@
  "The files of this conversation's own folder go to a new folder, which becomes a project with a conversation of its own. This conversation stays as it is. Moving leaves its folder empty, and links to its files may no longer work.": "Les fichiers du dossier de cette conversation vont dans un nouveau dossier, qui devient un projet avec sa propre conversation. Cette conversation reste telle quelle. Un déplacement laisse son dossier vide, et les liens vers ses fichiers peuvent ne plus fonctionner.",
  "Files can be moved once the model is done and this conversation's terminals are closed.": "Les fichiers pourront être déplacés quand le modèle aura terminé et que les terminaux de cette conversation seront fermés.",
  "The files could not be moved there: $1. Nothing has changed. To another disk, copy them instead.": "Les fichiers n’ont pas pu y être déplacés : $1. Rien n’a changé. Vers un autre disque, copiez-les plutôt.",
- "This folder is a worktree of another repository. Copy the files instead.": "Ce dossier est un arbre de travail d’un autre dépôt. Copiez plutôt les fichiers."
+ "This folder is a worktree of another repository. Copy the files instead.": "Ce dossier est un arbre de travail d’un autre dépôt. Copiez plutôt les fichiers.",
+ "Choose a reasoning effort supported by this model.": "Choisissez un effort de raisonnement que ce modèle prend en charge.",
+ "This message is no longer waiting for a separate turn.": "Ce message n’attend plus un tour séparé.",
+ "The saved connections cannot be read.": "Les connexions enregistrées ne peuvent pas être lues."
 }

@@ -380,17 +380,69 @@ pub fn change_model(home: str, id: str, model: str, effort: str, run: std.json.V
     let _ = agent.write_json(path, cfg)?
 }
 
+/// Gives the agent the model, the connection and the effort that a queued message kept for its turn. The chat's own
+/// choice stays in config.json: this changes the turn's process only, as FreeHand's `_borrow_model` and
+/// `_turn_with_effort` do. A message ends the work with its reason when what it kept cannot be set, and waits again.
+priv fn borrow_turn(mut a: agent.Agent, m: agent.Waiting) -> Option<str>
+    needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if m.model.is_empty() && m.effort.is_empty() { return .None }
+    let home = app_home()
+    let cfg0 = a.cfg.clone()
+    let here = agent.field(cfg0, "connection_id")
+    let want = if m.connection.is_empty() { here.clone() } else { m.connection.clone() }
+    let cfg = cfg0
+    if !m.model.is_empty() && (m.model != agent.field(cfg, "model") || want != here) {
+        if want == here {
+            // Another model of the connection in use: what change_model does between turns, for this turn only.
+            if !providers.gateway_of(cfg).is_null() {
+                run_with(mut cfg, providers.gateway_route(providers.gateway_of(cfg), m.model))
+            }
+            fit_model(mut cfg, m.model, told_window(home, agent.field(cfg, "connection_id"), m.model),
+                agent.read_catalog(home))
+            agent.put(mut cfg, "model", agent.text(m.model))
+        } else {
+            let all = providers.connections(home) catch {
+                providers.Refused.Invalid { .. } => return .Some("The saved connections cannot be read."),
+                _ => ?,
+            }
+            let .Some(c) = all.find(want) else { return .Some("Connection not found.") }
+            run_with(mut cfg, providers.session_settings(c, m.model))
+            cfg = agent.without(cfg, "model_defaults")
+            fit_model(mut cfg, m.model, told_window(home, agent.field(cfg, "connection_id"), m.model),
+                agent.read_catalog(home))
+            agent.put(mut cfg, "model", agent.text(m.model))
+        }
+    }
+    if !m.effort.is_empty() {
+        // The effort belongs to the turn alone, and is fitted to what the model now in use takes.
+        let levels = agent.read_catalog(home).efforts(agent.field(cfg, "api_base"), agent.field(cfg, "model"))
+        let level = agent.fit_effort(m.effort, levels)
+        if !levels.is_empty() && level != agent.field(cfg, "reasoning_effort") {
+            agent.put(mut cfg, "reasoning_effort", agent.text(level))
+        }
+    }
+    a.cfg = cfg
+    .None
+}
+
 pub fn forget(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
 }
 
-/// Starts a turn in a process of its own and returns that process's number.
-pub fn start_turn(dir: str, message: str, pictures: Vec<str> = []) -> u32
+/// Starts a turn in a process of its own and returns that process's number. `own` is what a message restarted from
+/// the queue kept of the model, the connection and the effort it was left with (FreeHand #1189).
+pub fn start_turn(dir: str, message: str, pictures: Vec<str> = [], own: agent.Waiting = agent.Waiting {}) -> u32
     needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     for name in ["stop", "done.json", "live.txt"] { forget("$dir/.state/$name")? }
     let o = std.json.object()
     o.push("text", agent.text(message))
     o.push("pictures", agent.list([agent.text(p) for p in pictures]))
+    if !own.model.is_empty() {
+        o.push("id", agent.text(own.id))
+        o.push("model", agent.text(own.model))
+        o.push("connection", agent.text(own.connection))
+        o.push("effort", agent.text(own.effort))
+    }
     std.sys.write_text("$dir/.state/message.json", o.finish().encode())?
     let c = std.sys.command(std.sys.Process.self_path()?)
     std.sys.arg(mut c, "--turn")
@@ -495,6 +547,9 @@ priv fn turn(dir: str) -> (str, str)
     let given = json_at(path)
     let message = agent.field(given, "text")
     let pictures = [p.as_str() ?? "" for p in agent.elements(agent.child(given, "pictures"))]
+    // A message restarted from the queue brings the model and the effort it was left with. FreeHand #1189.
+    let own = agent.Waiting { id: agent.field(given, "id"), model: agent.field(given, "model"),
+        connection: agent.field(given, "connection"), effort: agent.field(given, "effort") }
     let a = agent.Agent.open(dir)?
     defer (move a).close()
     a.watched = true
@@ -504,6 +559,12 @@ priv fn turn(dir: str) -> (str, str)
     let resumed = a.start()?
     choose_talk(app_home(), mut a)?
     take_notes(dir, mut a)?
+    let failed = borrow_turn(mut a, own.clone())?
+    if failed is .Some(why) {
+        if !own.id.is_empty() { agent.put_back(dir, own)? }
+        forget(path)?
+        return ("error", why)
+    }
     let saving = before_turn(dir, message, mut a)?
     // A conversation that went back to its first message starts over.
     if !resumed || a.items.is_empty() {
@@ -520,6 +581,13 @@ priv fn turn(dir: str) -> (str, str)
         // The person may have changed the model meanwhile.
         a.load_config()?
         choose_talk(app_home(), mut a)?
+        // A message queued for after the turn keeps the model and the effort it was left with, whatever the
+        // conversation chooses while it waits. FreeHand #1189.
+        let failed = borrow_turn(mut a, next.clone())?
+        if failed is .Some(why) {
+            agent.put_back(dir, next)?
+            return ("error", why)
+        }
         let saving = before_turn(dir, next.text, mut a)?
         end = a.submit(next.text, next.pictures)?
         agent.end_questions(dir, end.status)?

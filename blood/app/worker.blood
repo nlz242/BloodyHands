@@ -109,6 +109,21 @@ priv fn Worker.one(mut w: Worker, mut s: State, t: Task)
             }
             s.waiting = agent.waiting(dir)
         },
+        .QueueEffort { id, effort } => {
+            let dir = session_dir(s.home, s.current)
+            let said = ""
+            for m in s.waiting {
+                if m.id != id { continue }
+                if !m.after { said = "This message is no longer waiting for a separate turn."; break }
+                if !queue_levels(s, m).contains(effort.clone()) {
+                    said = "Choose a reasoning effort supported by this model."; break
+                }
+                if agent.set_effort(dir, m, effort)? { s.waiting = agent.waiting(dir) }
+                else { said = "This message is no longer waiting for a separate turn." }
+                break
+            }
+            if !said.is_empty() { s.notice = said }
+        },
         .ChooseFiles => {
             choose_files(s.home)?
             s.fetching = true
@@ -344,6 +359,13 @@ priv fn packed(s: State, dir: str, words: str) -> (str, Vec<str>) needs { std.sy
     (if text.is_empty() { ONLY_PICTURES.clone() } else { text }, pictures)
 }
 
+/// The effort levels offered for a queued message's model, on the service the conversation is on now, as
+/// FreeHand's `set_queue_effort` checks them against the controller's configuration.
+priv fn queue_levels(s: State, m: agent.Waiting) -> Vec<str> {
+    if m.model.is_empty() { return [] }
+    s.catalog.efforts(s.active().api_base.clone(), m.model.clone())
+}
+
 /// Puts a waiting message back in the box. False when the model has it.
 priv fn take_back(mut s: State, dir: str, m: agent.Waiting) -> bool needs { std.sys.Fs } {
     if !agent.take_message(dir, m.id) { return false }
@@ -359,7 +381,17 @@ priv fn leave(mut s: State, message: str, after: bool) needs { Files } fails { s
     }
     let dir = session_dir(s.home, s.current)
     let (text, pictures) = packed(s, dir, words)?
-    agent.leave_message(dir, agent.Waiting { after, text, pictures })?
+    if after {
+        // A message left for after the turn keeps the model and the effort chosen as it was left, though the
+        // conversation chooses another while it waits. FreeHand #1189.
+        let on = s.active()
+        let levels = s.catalog.efforts(on.api_base.clone(), on.model.clone())
+        let kept = agent.Waiting { after, text, pictures, model: on.model.clone(), connection: on.link.clone(),
+            effort: if levels.is_empty() { "" } else { agent.fit_effort(on.effort, levels) } }
+        agent.leave_message(dir, kept)?
+    } else {
+        agent.leave_message(dir, agent.Waiting { after, text, pictures })?
+    }
     s.draft.set("")
     s.attached = []
     s.unsaved = true
@@ -403,7 +435,7 @@ priv fn Worker.poll(mut w: Worker, mut s: State) needs { Files } fails { std.sys
         // A message can arrive just as the turn's process ends.
         if done && r.stop_ms == 0 && agent.field(json_at("$dir/.state/done.json"), "status") == "replied"
             && agent.next_message(dir) is .Some(m) {
-            let pid = start_turn(dir, m.text, m.pictures)?
+            let pid = start_turn(dir, m.text.clone(), m.pictures.clone(), m)?
             left.push(Running { id: r.id.clone(), pid, since_ms: now })
             continue
         }
@@ -583,6 +615,8 @@ priv fn load(mut s: State) needs { std.sys.Clock, std.sys.Fs } {
     if s.panel is .Context { read_inside(mut s) }
     let known = agent.child(meta, "cost_known").as_bool() ?? false
     s.cost = cost_text(s.chat.api_base, if known { .Some(agent.real(meta, "cost_usd")) } else { .None })
+    // A draft another window wrote, which this window has not touched, is taken up (FreeHand #1123).
+    s.take_written()
 }
 
 /// What a conversation cost. The amount comes from list prices for the model's name, so it means nothing at an address
