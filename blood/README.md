@@ -3,8 +3,9 @@
 [FreeHand](https://github.com/microsoft/FreeHand) rewritten in [Blood](https://github.com/anomalyco/blood) as a native
 desktop app. Not affiliated with or endorsed by Microsoft.
 
-Everything outside this folder, except `.github/README.md` (the page that visitors see) and
-`.github/workflows/bloodyhands.yml`, is upstream's and is never edited here, so upstream merges cleanly.
+Everything outside this folder is upstream's and is never edited here, so upstream merges cleanly. The exceptions are in
+`.github/`: `README.md` (the page that visitors see), `AGENTS.md` (the guide for coding agents), `RELEASING.md` and
+`workflows/bloodyhands.yml`.
 
 | Folder or file | What it holds |
 | --- | --- |
@@ -34,8 +35,7 @@ blood run upstream.main            # what changed on origin/main since each file
 The app keeps its settings, API keys and conversations in `~/.bloodyhands` (or `BLOODYHANDS_HOME`), apart from
 FreeHand's own folder. Closing the window stops the agent. Commands run in bash, so on Windows it needs Git for Windows.
 
-For a release, set `RELEASE` in `app/state.blood` to its name (the About page and the diagnostics show it), publish the
-builds of that commit, then empty it again so that later builds do not pass for the release.
+To publish a release, follow [`.github/RELEASING.md`](../.github/RELEASING.md).
 
 The window follows FreeHand's look. The logo is BloodyHands' own: its pictures are in `app/logo`, and
 `python3 app/logo/embed.py` puts them in the program after a change. The lettering is EB Garamond (SIL Open Font
