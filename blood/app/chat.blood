@@ -204,7 +204,8 @@ priv fn round_button(name: str, label: str, size: f32, ready: bool, k: Look, mut
 /// Draws one entry; `inside` is its place in the fold that is entry `i`.
 priv fn entry(s: State, e: Entry, i: u64, inside: Option<u64>, k: Look, mut v: ui.View<Msg>) {
     match e {
-        .User { text, pictures, n } => v.row("user", ui.Box { justify: .End, align: .Center, gap: 6.0 }) { mut v =>
+        .User { text, pictures, n, at } => v.row("user", ui.Box { justify: .End, align: .Center, gap: 6.0 }) { mut v =>
+            if !at.is_empty() { v.text_box("at", words.clock(k.place, at), .Hug, .Hug, k.t12_faint) }
             if n is .Some(at) && !s.is_working() {
                 let label = "Go back to before this message"
                 icon_button(mut v, "rewind", "rewind", 26.0, label, false, k, .Ask(.Back(at)))

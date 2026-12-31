@@ -32,6 +32,18 @@ test "a turn that is over folds its steps above the answer" {
     }
 }
 
+test "a user message shows the time it was sent, and an old record without one stays plain" {
+    provide { std.sys.Host } {
+        let journal = """
+            {"ts": 100, "kind": "user", "text": "go"}
+            {"kind": "user", "text": "older format without a timestamp"}
+        """
+        let e = entries("/nowhere", journal, false)
+        assert e[0] is .User { text, at, .. } && text == "go" && at != "" && at == time_of_day(100.0)
+        assert e[1] is .User { at, .. } && at == ""
+    }
+}
+
 test "a page holds the conversation, and nothing in it becomes markup" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("page")?
