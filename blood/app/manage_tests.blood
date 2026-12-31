@@ -78,7 +78,7 @@ test "deleting asks first, and what was deleted comes back with one click" {
 }
 
 test "pins, archives and names are kept, and a branch keeps the workspace that it shares" {
-    provide { std.sys.Host, http.tls.Live, http.DnsLookup, std.tasks.PoolTasks } {
+    provide { std.sys.Host, http.tls.Live, tls.Unaudited, http.DnsLookup, std.tasks.PoolTasks } {
         let t = std.test.TempDir.with_prefix("manage")?
         defer std.test.TempDir.close_quiet(move t)
         let home = agent.native("${t.path()}/home")

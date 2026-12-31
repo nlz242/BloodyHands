@@ -62,11 +62,11 @@ Builds of newer changes are under
 [Actions](https://github.com/nlz242/BloodyHands/actions/workflows/bloodyhands.yml?query=branch%3Ablood+is%3Asuccess), at
 the bottom of each run's page. Downloading those needs a GitHub account.
 
-**From source,** you need Blood **0.0.26**, because other versions may not compile this code:
+**From source,** you need Blood **0.0.28**, because other versions may not compile this code:
 
 - **Linux (x86-64):** the window also needs Clang 19, `wgpu-native` v29 and some system libraries. The `linux` job of
   [the build workflow](workflows/bloodyhands.yml) has the exact commands for Ubuntu 24.04. Set `BLOOD_CC=clang-19`.
-- **Windows (x86-64):** follow [Blood's Windows guide](https://github.com/anomalyco/blood/blob/v0.0.26/docs/windows-bootstrap.md)
+- **Windows (x86-64):** follow [Blood's Windows guide](https://github.com/anomalyco/blood/blob/v0.0.28/docs/windows-bootstrap.md)
   for the C++ tools. The `windows` job of the same workflow shows each step.
 
 ```sh

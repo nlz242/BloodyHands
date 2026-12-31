@@ -28,7 +28,7 @@ model API in a test, no credentials in logs or fixtures, and no change to what t
 
 | What | Used for |
 | --- | --- |
-| Blood **0.0.26**, pinned in `blood/workspace.blood` and in the workflow | All of the app. Other versions may not compile it |
+| Blood **0.0.28**, pinned in `blood/workspace.blood` and in the workflow | All of the app. Other versions may not compile it |
 | Blood's own packages: `ui`, `http`, `pty`, `vt`, `md`, `syntax`, `svg`... | Window, network, terminal, rich text. `blood/package.lock` pins them |
 | `wgpu-native` v29 and Clang 19 | Drawing and building on Linux. Windows draws with its own libraries, and builds with Visual Studio's tools |
 | Python 3, with FreeHand's code and its fake services from `tests/` | Tests, and the scripts that write data files. The app never runs it |
@@ -37,7 +37,7 @@ model API in a test, no credentials in logs or fixtures, and no change to what t
 | An installed Edge, Chrome or Chromium | The Preview page, driven without a window, because `ui` has no web view |
 
 Blood is young, so do not guess its syntax or library from other languages. Read `blood guide`, `blood guide std`, and
-the skill that comes with the toolchain: `~/.blood/toolchains/v0.0.26/share/skill/SKILL.md`.
+the skill that comes with the toolchain: `~/.blood/toolchains/v0.0.28/share/skill/SKILL.md`.
 
 ## Setting up
 
@@ -45,8 +45,8 @@ The two jobs of [`workflows/bloodyhands.yml`](workflows/bloodyhands.yml) are the
 Windows. For Blood alone, on Linux:
 
 ```sh
-curl -fsSL -o install.sh https://raw.githubusercontent.com/anomalyco/blood/v0.0.26/tools/install/install.sh
-sh install.sh --version 0.0.26
+curl -fsSL -o install.sh https://raw.githubusercontent.com/anomalyco/blood/v0.0.28/tools/install/install.sh
+sh install.sh --version 0.0.28
 export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC=clang-19
 ```
 
