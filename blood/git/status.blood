@@ -191,7 +191,10 @@ pub fn commit_patch(cwd: str, id: str) -> Patch
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refused } {
     require(id.len() >= 4 && id.len() <= 64 && is_hex(id), "Invalid commit ID.")?
     let root = git_root(cwd)?
-    let args: Vec<str> = ["show", "--no-ext-diff", "--no-textconv", "--no-color", id.clone(), "--"]
+    // Git quotes paths outside ASCII, so a header would name 说明.md as escaped bytes. The patch must show the file
+    // as the folder does.
+    let args: Vec<str> = ["-c", "core.quotePath=false", "show", "--no-ext-diff", "--no-textconv", "--no-color",
+                          id.clone(), "--"]
     patch_of(read_git(root, args, filters(root))?, "")
 }
 
@@ -209,7 +212,9 @@ pub fn file_patch(cwd: str, raw: str, staged: bool, untracked: bool) -> Patch
     let root = git_root(cwd)?
     let path = git_entry(root, raw)?
     if untracked { return patch_of(new_file(join(root, path))?, path) }
-    let args: Vec<str> = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=dirty"]
+    // As above: headers name the file as the folder does, whatever letters it has.
+    let args: Vec<str> = ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color",
+                          "--ignore-submodules=dirty"]
     if staged { args.push("--cached") }
     args.push("--")
     args.push(path.clone())
