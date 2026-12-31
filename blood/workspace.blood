@@ -2,8 +2,8 @@
 Workspace {
     members: ["agent", "app", "compare", "git", "mcp", "preview", "providers", "terminal", "upstream", "words"]
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
     ]
-    toolchain: "0.0.26"
+    toolchain: "0.0.28"
 }

@@ -19,7 +19,7 @@ Everything outside this folder is upstream's and is never edited here, so upstre
 | `upstream/` | Lists the ported upstream files that changed since they were ported |
 | `ported.toml` | Which upstream files are ported, and the commit each port matches |
 
-Run these from this folder, with Blood 0.0.26:
+Run these from this folder, with Blood 0.0.28:
 
 ```sh
 blood check && blood lint && blood test

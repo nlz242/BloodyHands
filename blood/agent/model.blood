@@ -3,7 +3,7 @@ namespace agent
 
 pub bundle agent.Machine = {
     http.Tls, http.HostLookup, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process,
-    std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, std.tasks.Tasks
+    std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, std.tasks.Tasks, tls.Tls
 }
 
 priv const RETRY_DELAY_S: f64 = 0.2
