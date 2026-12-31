@@ -96,7 +96,8 @@ The Python original is in [`src/`](../src), so you can read both versions of the
 
 ## How this repository is laid out
 
-- The `blood` branch has the port. Everything of ours is in `blood/`, apart from this page and its build workflow.
+- The `blood` branch has the port. Everything of ours is in `blood/`, apart from this page, its
+  build workflow, the [guide for coding agents](AGENTS.md) and [how to publish a release](RELEASING.md).
 - The `main` branch is a copy of FreeHand's.
 - FreeHand's own files stay unedited on both, so that its updates merge cleanly. That includes the
   [README at the root](../README.md) and the [docs](../docs), which describe the Python version.
