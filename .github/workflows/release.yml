@@ -2,6 +2,9 @@ name: Release
 
 # Push a tag vX.Y.Z matching freehand.__version__ to publish freehand-ai to PyPI through trusted publishing
 # (PyPI publisher: this repository, workflow release.yml, environment pypi).
+#
+# FreeHand's own checks do not run before publishing: this repository is checked by the BloodyHands workflow,
+# which builds and compares the port on Linux and Windows.
 on:
   push:
     tags: ["v*"]
@@ -10,11 +13,7 @@ permissions:
   contents: read
 
 jobs:
-  checks:
-    uses: ./.github/workflows/ci.yml
-
   pypi:
-    needs: checks
     runs-on: ubuntu-latest
     environment: pypi
     permissions:

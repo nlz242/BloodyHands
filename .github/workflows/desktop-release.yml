@@ -21,11 +21,7 @@ concurrency:
   group: desktop-release
   cancel-in-progress: false
 jobs:
-  checks:
-    uses: ./.github/workflows/ci.yml
-
   package:
-    needs: checks
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -168,7 +164,7 @@ jobs:
             desktop/dist/*.blockmap
 
   publish:
-    needs: [checks, package]
+    needs: [package]
     if: inputs.publish
     timeout-minutes: 15
     runs-on: ubuntu-24.04

@@ -17,10 +17,10 @@ def triggers(name):
     return [line.strip()[:-1] for line in block.group(1).splitlines() if re.match(r"^  \S+:$", line)]
 
 
-def test_freehands_checks_only_run_when_a_release_calls_them():
-    assert triggers("ci.yml") == ["workflow_call"]
+def test_freehands_checks_start_only_when_someone_asks_for_them():
+    assert triggers("ci.yml") == ["workflow_dispatch", "workflow_call"]
     for name in ("release.yml", "desktop-release.yml"):
-        assert "uses: ./.github/workflows/ci.yml" in source(name), name
+        assert "workflows/ci.yml" not in source(name), name
 
 
 def test_every_pull_request_is_checked_by_the_port():

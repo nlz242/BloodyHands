@@ -145,9 +145,9 @@ workflow then builds and tests on Linux and Windows.
   picture when the window changes.
 - Only the BloodyHands workflow runs for a pull request. Its `linux` and `windows` jobs build the app, run `blood test`,
   compare it with the Python version, and check the workflow files themselves; those are the checks that count.
-- FreeHand's `CI` workflow starts only when `release.yml` or `desktop-release.yml` calls it, so its jobs (macOS
-  included) never wait on a pull request. A release still runs all of them. `tests/test_port_ci.py` keeps this
-  routing in place; nothing else here may start FreeHand's checks again.
+- FreeHand's `CI` workflow starts only when someone runs it from the Actions tab. No pull request, push or release
+  starts it, so its jobs (macOS included) never wait on a change of ours; run it before merging an update from
+  FreeHand when the Python code needs checking. `tests/test_port_ci.py` keeps that routing in place.
 - Update "What works" and the known gaps in [`README.md`](README.md) when a feature arrives, and `ported.toml` when more
   of a FreeHand file is ported.
 - Pin every action in a workflow to a full commit, as FreeHand's checks ask.
