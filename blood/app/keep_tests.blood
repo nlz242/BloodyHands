@@ -35,6 +35,59 @@ test "a message that was not sent is there after a restart" {
     }
 }
 
+test "a draft another window wrote is kept when this window saves, and is shown when its chat is opened" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("drafts")?
+        defer std.test.TempDir.close_quiet(move t)
+        let home = agent.native("${t.path()}/home")
+        std.sys.Fs.make_dir_all(home)?
+        let path = agent.native("$home/drafts.json")
+        let s = sample()
+        s.home = home.clone()
+        s.turn_to("a")
+        s.draft.set("old")
+        save_drafts(mut s)?
+        // Another window writes to that draft.
+        std.sys.write_text(path, """
+            [{"id": "a", "text": "new", "attached": []}]
+        """)?
+        // This window has its own words to save; the other window's stay.
+        s.turn_to("b")
+        s.draft.set("mine")
+        save_drafts(mut s)?
+        let after = agent.read_optional(path) catch { std.sys.IoError { .. } => .None } ?? ""
+        assert after.contains("new") && after.contains("mine") && !after.contains("old")
+        // Opening a chat takes up what another window wrote, while what was typed here stays.
+        let w = sample()
+        w.home = home.clone()
+        w.current = "a"
+        w.draft.set("typed here")
+        w.drafts = [Draft { id: "b", text: "theirs old", attached: [] }]
+        w.saved = """
+            [{"id": "a", "text": "typed here", "attached": []},{"id": "b", "text": "theirs old", "attached": []}]
+        """
+        std.sys.write_text(path, """
+            [{"id": "a", "text": "typed elsewhere", "attached": []},
+            {"id": "b", "text": "theirs new", "attached": []}]
+        """)?
+        w.take_written()
+        assert w.draft.text == "typed elsewhere" && w.drafts[0].text == "theirs new"
+        // What this window typed itself is not taken back.
+        let x = sample()
+        x.home = home.clone()
+        x.current = "a"
+        x.draft.set("typed here")
+        x.saved = """
+            [{"id": "a", "text": "old", "attached": []}]
+        """
+        std.sys.write_text(path, """
+            [{"id": "a", "text": "theirs", "attached": []}]
+        """)?
+        x.take_written()
+        assert x.draft.text == "typed here"
+    }
+}
+
 test "the files of a conversation become a project, and nothing is overwritten" {
     provide { std.sys.Host } {
         let t = std.test.TempDir.with_prefix("promote")?

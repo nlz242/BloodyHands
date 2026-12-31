@@ -615,6 +615,8 @@ priv fn load(mut s: State) needs { std.sys.Clock, std.sys.Fs } {
     if s.panel is .Context { read_inside(mut s) }
     let known = agent.child(meta, "cost_known").as_bool() ?? false
     s.cost = cost_text(s.chat.api_base, if known { .Some(agent.real(meta, "cost_usd")) } else { .None })
+    // A draft another window wrote, which this window has not touched, is taken up (FreeHand #1123).
+    s.take_written()
 }
 
 /// What a conversation cost. The amount comes from list prices for the model's name, so it means nothing at an address
