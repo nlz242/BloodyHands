@@ -166,8 +166,8 @@ workflow then builds and tests on Linux and Windows.
 ## Releases
 
 A release is named after the FreeHand version it matches, and publishes the exact builds that CI tested. Read
-[`RELEASING.md`](RELEASING.md) before you create any tag: a pushed tag that begins with `v` starts FreeHand's own release
-to PyPI.
+[`RELEASING.md`](RELEASING.md) before you create any tag: a pushed tag that begins with `v` starts FreeHand's own
+release to PyPI.
 
 ## Known traps
 
