@@ -10,6 +10,8 @@ pub struct Site {
     pub problem: str = "",
     /// Whether the browser starts or the page has not been drawn yet.
     pub loading: bool = false,
+    /// Whether everything of the page has come, which can be long after it is first shown.
+    pub whole: bool = false,
     pub orders: Vec<Order> = [],
     /// The newest picture of the page, for the window to take.
     pub fresh: Option<Picture> = .None,
